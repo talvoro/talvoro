@@ -1,0 +1,83 @@
+---
+name: verify
+description: "Talvoro's mandatory verification gate. Run it on a committed feature branch before opening or updating a pull request. Runs the Rust and frontend checks plus headless Playwright E2E (en-US and pt-BR, Light/Dark, .webm proof) and writes artifacts/verification/<change-id>/proof-manifest.json."
+---
+
+# /verify: Talvoro verification gate
+
+Usage: `/verify <change-id>`. The change ID is the issue number or the branch slug (for example `feat/candidate-table` -> `candidate-table`). Run it on the feature branch, on a committed HEAD.
+
+A change is ready for review **only** when every check below passes on the current `HEAD` and the proof manifest says so.
+
+## 0. Preconditions
+
+1. Run `git status`. Commit everything first: the proof must describe exactly `HEAD`. Any later commit invalidates the proof and needs a new `/verify` run.
+2. Choose the ports and the test database for this run and export them as `API_PORT`, `WEB_PORT`, `PLAYWRIGHT_BASE_URL` and `DATABASE_URL`. Use a dedicated test database, never a development or production one. When several checkouts run in parallel, give each its own ports and database.
+
+## 1. Backend checks (Rust): all must pass
+
+Run from the workspace root. Zero warnings are allowed.
+
+| Key in `checks` | Command |
+|---|---|
+| `cargo_fmt` | `cargo fmt --all -- --check` |
+| `cargo_clippy_ce` | `cargo clippy --workspace --exclude ats-ee --no-default-features --all-targets -- -D warnings` |
+| `cargo_clippy` | `cargo clippy --workspace --all-features --all-targets -- -D warnings` |
+| `cargo_test_ce` | `cargo test --workspace --exclude ats-ee --no-default-features` (Community Edition parity) |
+| `cargo_test_ee` | `cargo test --workspace --all-features` (Enterprise Edition, `proptest` suites, `ats-diff-oracle`) |
+
+## 2. Frontend checks (TanStack + shadcn/ui): all must pass
+
+| Key in `checks` | Command |
+|---|---|
+| `frontend_typecheck` | `pnpm --dir frontend typecheck` |
+| `frontend_biome` | `npx @biomejs/biome check` |
+| `frontend_build` | `pnpm --dir frontend build` |
+
+While `frontend/package.json` does not exist yet, record these three keys as `"not_applicable"`. A change that touches anything under `frontend/` can never record them as `"not_applicable"`.
+
+## 3. Headless browser E2E (Playwright/Chromium)
+
+Required for every change that touches the UI, API behaviour visible in the UI, or i18n.
+
+1. Find the change's scenarios in `FEATURE_MAP.md`. If the mapping is missing, adding the row and the spec is part of the change.
+2. Start the API on `API_PORT` and the web app on `WEB_PORT`. Wait on readiness signals (health endpoint, `expect(...).toBeVisible()`, `waitForResponse`). Never sleep.
+3. Run the mapped scenarios headless with video recording on (`use: { video: 'on' }`): `pnpm --dir frontend exec playwright test`.
+4. Cover, for every mapped scenario:
+   - **`en-US`** (default locale): all visible strings come from the English default keys.
+   - **`pt-BR`** (through the locale switcher): translated text renders, and no raw i18n keys or English fallbacks leak where a translation exists.
+   - **Light and Dark themes**: text and interactive elements pass contrast in both (REL-07).
+5. Copy the recorded `.webm` files to `artifacts/verification/<change-id>/videos/`.
+
+Pure non-UI changes (backend or library work proven by `proptest` and unit tests) skip this section. A change that modifies any file under `frontend/` is never a pure non-UI change.
+
+## 4. Write the proof manifest
+
+Write it only after every check above has passed on the current `HEAD`. Set `checks_passed` to `true` only when every key in `checks` is `"passed"` or a legitimate `"not_applicable"`. Never write a manifest for a failing run, and never edit one by hand to make it look green.
+
+```bash
+id=<change-id>; dir=artifacts/verification/$id; mkdir -p "$dir/videos"
+jq -n --arg id "$id" --arg sha "$(git rev-parse HEAD)" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --argjson videos "$(find "$dir/videos" -name '*.webm' -size +0 | sort | jq -R . | jq -s .)" \
+  '{ticket_id: $id, commit_sha: $sha, timestamp: $ts, checks_passed: true,
+    checks: {cargo_fmt: "passed", cargo_clippy_ce: "passed", cargo_clippy: "passed",
+             cargo_test_ce: "passed", cargo_test_ee: "passed",
+             frontend_typecheck: "passed", frontend_biome: "passed", frontend_build: "passed", e2e: "passed"},
+    video_paths: $videos,
+    locale_checks: {"en-US": true, "pt-BR": true},
+    theme_checks: {light: true, dark: true}}' > "$dir/proof-manifest.json"
+```
+
+- `video_paths` are paths relative to the repo root. For a pure non-UI change use `[]`, set `e2e` to `"not_applicable"`, and omit the locale and theme checks.
+- `artifacts/verification/` and `*.webm` are gitignored. Never commit them; attach the videos to the PR instead.
+
+## 5. Open the pull request
+
+Push the feature branch and open a PR to `main` (`gh pr create --base main`). Never push to `main` directly. State the verified commit SHA in the PR description and attach the proof videos. CI re-runs the Rust, license and frontend checks on the PR.
+
+## 6. Hard rules (any violation = fail)
+
+- **Zero-sleep:** no `sleep`, `waitForTimeout`, `thread::sleep`, `tokio::time::sleep` or fixed timers in tests. Use event-, condition- or response-based waits.
+- **Zero-skip:** no `test.skip`, `test.only`, `test.fixme`, `describe.skip` or `#[ignore]`. Never "fix" a failing test by skipping, deleting or weakening it.
+- **3-round repair limit:** a round is one failed `/verify` run followed by one repair attempt. After **3 consecutive failed rounds**, stop. Write down the failing check, the hypothesis and what was tried, and escalate to a human maintainer. Do **not** keep looping.
+- **Tamper-proof governance:** never weaken, delete or bypass `REVIEW.md`, `FEATURE_MAP.md`, `RELIABILITY_CHECKLIST.yaml` (`REL-01` to `REL-09`), `.claude/settings.json` or this skill. Changes to them need a human-approved PR (see `.github/CODEOWNERS`).

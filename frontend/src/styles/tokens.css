@@ -1,0 +1,198 @@
+/* ==========================================================================
+   Talvoro Design System — Option 2: Nordic Precision (Dev-First & Open-Source)
+   Compatible with Tailwind CSS v4 + shadcn/ui (New York style)
+   ========================================================================== */
+
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Space Grotesk", "Inter", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 2px);
+  --radius-xl: calc(var(--radius) + 6px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  /* Sidebar semantic tokens (shadcn/ui Sidebar) */
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  /* Talvoro ATS domain semantic tokens */
+  --color-signal: var(--signal);
+  --color-signal-foreground: var(--signal-foreground);
+  --color-signal-subtle: var(--signal-subtle);
+  --color-warning: var(--warning);
+  --color-warning-subtle: var(--warning-subtle);
+  --color-info: var(--info);
+  --color-info-subtle: var(--info-subtle);
+
+  /* Charts */
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+}
+
+/* --------------------------------------------------------------------------
+   Light Mode — Gallery White (#F8FAFC / #FFFFFF) + Obsidian Ink (#09090B)
+   -------------------------------------------------------------------------- */
+:root {
+  --radius: 0.375rem; /* 6px — crisp Nordic architectural corners */
+
+  --background: #F8FAFC;
+  --foreground: #09090B;
+
+  --card: #FFFFFF;
+  --card-foreground: #09090B;
+
+  --popover: #FFFFFF;
+  --popover-foreground: #09090B;
+
+  --primary: #09090B;
+  --primary-foreground: #FAFAFA;
+
+  --secondary: #F1F5F9;
+  --secondary-foreground: #0F172A;
+
+  --muted: #F1F5F9;
+  --muted-foreground: #475569; /* >= 7:1 contrast on #FFFFFF */
+
+  --accent: #F0FDFA;
+  --accent-foreground: #115E59; /* Deep Signal Teal text >= 7.5:1 */
+
+  --destructive: #DC2626;
+  --destructive-foreground: #FFFFFF;
+
+  --border: #E2E8F0;
+  --input: #CBD5E1;
+  --ring: #0D9488;
+
+  --sidebar: #FFFFFF;
+  --sidebar-foreground: #09090B;
+  --sidebar-primary: #09090B;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #F1F5F9;
+  --sidebar-accent-foreground: #09090B;
+  --sidebar-border: #E2E8F0;
+  --sidebar-ring: #0D9488;
+
+  /* ATS Domain Signals */
+  --signal: #0D9488;            /* Signal Teal — active consent, high match, verified */
+  --signal-foreground: #115E59;
+  --signal-subtle: #CCFBF1;
+  --warning: #D97706;           /* Integrity signal review / pending consent */
+  --warning-subtle: #FEF3C7;
+  --info: #2563EB;              /* Country Pack / neutral metadata */
+  --info-subtle: #DBEAFE;
+
+  --chart-1: #0D9488;
+  --chart-2: #09090B;
+  --chart-3: #64748B;
+  --chart-4: #2563EB;
+  --chart-5: #D97706;
+}
+
+/* --------------------------------------------------------------------------
+   Dark Mode (Default for Dev/Engineering & Landing) — Obsidian (#09090B)
+   -------------------------------------------------------------------------- */
+.dark {
+  --background: #09090B;
+  --foreground: #F8FAFC;
+
+  --card: #111317;
+  --card-foreground: #F8FAFC;
+
+  --popover: #111317;
+  --popover-foreground: #F8FAFC;
+
+  --primary: #F8FAFC;
+  --primary-foreground: #09090B;
+
+  --secondary: #181B20;
+  --secondary-foreground: #E2E8F0;
+
+  --muted: #181B20;
+  --muted-foreground: #94A3B8; /* >= 6.8:1 contrast on #09090B */
+
+  --accent: #132A28;
+  --accent-foreground: #5EEAD4; /* High-contrast teal on dark */
+
+  --destructive: #EF4444;
+  --destructive-foreground: #FFFFFF;
+
+  --border: #27272A;
+  --input: #27272A;
+  --ring: #14B8A6;
+
+  --sidebar: #0D0F12;
+  --sidebar-foreground: #F8FAFC;
+  --sidebar-primary: #14B8A6;
+  --sidebar-primary-foreground: #042F2E;
+  --sidebar-accent: #181B20;
+  --sidebar-accent-foreground: #F8FAFC;
+  --sidebar-border: #27272A;
+  --sidebar-ring: #14B8A6;
+
+  /* ATS Domain Signals */
+  --signal: #14B8A6;
+  --signal-foreground: #5EEAD4;
+  --signal-subtle: #112A28;
+  --warning: #F59E0B;
+  --warning-subtle: #2B2009;
+  --info: #3B82F6;
+  --info-subtle: #172554;
+
+  --chart-1: #14B8A6;
+  --chart-2: #F8FAFC;
+  --chart-3: #94A3B8;
+  --chart-4: #3B82F6;
+  --chart-5: #F59E0B;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+  h1, h2, h3, h4 {
+    @apply font-display tracking-tight;
+  }
+  code, pre, kbd, .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}

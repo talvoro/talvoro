@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Bash(rm -rf /)",
+      "Bash(rm -rf /*)",
+      "Bash(rm -rf ~)",
+      "Bash(rm -rf ~/*)",
+      "Bash(rm -rf $HOME:*)",
+      "Bash(rm -rf --no-preserve-root:*)",
+      "Bash(mkfs:*)",
+      "Bash(mkfs.*)",
+      "Bash(dd:*)",
+      "Bash(shred:*)",
+      "Bash(sudo:*)",
+      "Bash(su:*)",
+      "Bash(chmod -R 777:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(git push --force-with-lease:*)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f*)",
+      "Bash(git push * +main*)",
+      "Bash(git push * +master*)",
+      "Bash(git push origin main:*)",
+      "Bash(git push origin master:*)",
+      "Bash(git push origin HEAD:main:*)",
+      "Bash(git push origin HEAD:master:*)",
+      "Bash(git branch -D main:*)",
+      "Bash(git branch -D master:*)",
+      "Read(~/.ssh/**)",
+      "Read(~/.claude/.credentials.json)",
+      "Read(//etc/shadow)",
+      "Read(//etc/gshadow)",
+      "Read(**/.env)",
+      "Read(**/.env*)",
+      "Edit(**/.env*)",
+      "Edit(~/.ssh/**)",
+      "Edit(.git/hooks/**)",
+      "Edit(.claude/settings.json)",
+      "Edit(.claude/hooks/**)",
+      "Edit(.claude/skills/verify/**)",
+      "Edit(REVIEW.md)",
+      "Edit(RELIABILITY_CHECKLIST.yaml)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "autoAllowBashIfSandboxed": true,
+    "allowUnsandboxedCommands": false,
+    "filesystem": {
+      "denyRead": [
+        "~/.ssh",
+        "~/.claude/.credentials.json",
+        "~/.aws",
+        "/etc/shadow",
+        "/etc/gshadow"
+      ],
+      "denyWrite": [
+        "~/.ssh",
+        "~/.bashrc",
+        "~/.zshrc",
+        "~/.profile",
+        "./.claude/settings.json",
+        "./.claude/hooks",
+        "./.claude/skills/verify",
+        "./REVIEW.md",
+        "./RELIABILITY_CHECKLIST.yaml"
+      ],
+      "allowWrite": [
+        "~/.cargo/registry",
+        "~/.cargo/git",
+        "~/.cache/pnpm",
+        "~/.local/share/pnpm"
+      ]
+    },
+    "network": {
+      "allowAllUnixSockets": true,
+      "allowedDomains": [
+        "localhost",
+        "127.0.0.1",
+        "github.com",
+        "*.github.com",
+        "*.githubusercontent.com",
+        "crates.io",
+        "*.crates.io",
+        "docs.rs",
+        "registry.npmjs.org",
+        "*.npmjs.org",
+        "cdn.playwright.dev",
+        "playwright.download.prss.microsoft.com"
+      ]
+    }
+  }
+}

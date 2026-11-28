@@ -1,0 +1,11 @@
+[package]
+name = "ats-diff-oracle"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ats-core = { path = "../ats-core", version = "0.1.0" }

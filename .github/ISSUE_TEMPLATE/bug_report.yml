@@ -1,0 +1,27 @@
+name: Bug Report
+description: Report a reproducible bug in Talvoro (English only)
+labels: ["bug", "triage"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear and concise summary of the bug in English.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Exact steps or API request to reproduce the issue.
+    validations:
+      required: true
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Edition
+      options:
+        - Community Edition (AGPL-3.0)
+        - Enterprise Edition (--features enterprise)
+    validations:
+      required: true

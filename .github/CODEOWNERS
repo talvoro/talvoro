@@ -1,0 +1,15 @@
+# Tamper-proof ownership: AI agents cannot self-approve changes to licenses,
+# CI workflows, or verification rubrics.
+/LICENSE @vandersoncostasantos @wagnercosta
+/crates/ats-ee/LICENSE @vandersoncostasantos @wagnercosta
+/TRADEMARK.md @vandersoncostasantos @wagnercosta
+/CONTRIBUTING.md @vandersoncostasantos @wagnercosta
+/SECURITY.md @vandersoncostasantos @wagnercosta
+/deny.toml @vandersoncostasantos @wagnercosta
+/.github/ @vandersoncostasantos @wagnercosta
+/CLAUDE.md @vandersoncostasantos @wagnercosta
+/REVIEW.md @vandersoncostasantos @wagnercosta
+/FEATURE_MAP.md @vandersoncostasantos @wagnercosta
+/RELIABILITY_CHECKLIST.yaml @vandersoncostasantos @wagnercosta
+/.claude/skills/verify/ @vandersoncostasantos @wagnercosta
+/crates/ats-diff-oracle/ @vandersoncostasantos @wagnercosta

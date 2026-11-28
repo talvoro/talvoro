@@ -1,0 +1,29 @@
+version: 1
+rules:
+  - id: REL-01
+    trigger_glob: "crates/ats-core/src/repo/**/*.rs"
+    check: "Every query on tenant-owned tables filters explicitly by organization_id."
+  - id: REL-02
+    trigger_glob: "crates/**/*.rs"
+    check: "New JSONB fields use #[serde(default)] or Option<T> for backward compatibility."
+  - id: REL-03
+    trigger_glob: "crates/ats-workers/**/*.rs"
+    check: "Workers verify active candidate consent and terminate cleanly without polling loops."
+  - id: REL-04
+    trigger_glob: "crates/ats-api/src/routes/**/*.rs"
+    check: "Routes return RFC 7807 Problem Details errors and keep OpenAPI schema in sync."
+  - id: REL-05
+    trigger_glob: "crates/ats-core/src/ai/**/*.rs"
+    check: "Untrusted candidate text is delimited and every AI citation is verified against source."
+  - id: REL-06
+    trigger_glob: "crates/ats-core/src/country_packs/**/*.rs"
+    check: "Country-specific legal rules remain isolated inside country_packs/<iso>/."
+  - id: REL-07
+    trigger_glob: "frontend/src/**/*.tsx"
+    check: "Interactive elements expose deterministic data-testid attributes and pass Light/Dark contrast."
+  - id: REL-08
+    trigger_glob: "crates/**/*.rs"
+    check: "Logs never emit PII, emails, phone numbers, API keys, or license keys."
+  - id: REL-09
+    trigger_glob: "**/*"
+    check: "English-Only Repo Policy: zero non-English strings outside locales/ and country_packs/."

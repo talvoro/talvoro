@@ -1,0 +1,37 @@
+# Build & dependencies
+/target/
+**/node_modules/
+**/dist/
+**/.vinxi/
+**/.output/
+**/.nitro/
+
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# Verification runtime artifacts (never commit)
+artifacts/proofs/
+artifacts/verification/
+*.webm
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Local databases
+*.db
+
+# Claude Code host-local settings (machine-specific; never commit)
+.claude/settings.local.json
+CLAUDE.local.md
+
+# Test & scratch output
+test-results/
+playwright-report/
+blob-report/
+.scratch/

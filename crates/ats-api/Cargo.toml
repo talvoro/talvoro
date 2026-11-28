@@ -1,0 +1,16 @@
+[package]
+name = "ats-api"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[features]
+default = []
+enterprise = ["dep:ats-ee"]
+
+[dependencies]
+ats-core = { path = "../ats-core", version = "0.1.0" }
+ats-workers = { path = "../ats-workers", version = "0.1.0" }
+ats-ee = { path = "../ats-ee", version = "0.1.0", optional = true }
