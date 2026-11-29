@@ -13,12 +13,58 @@ concurrency:
 permissions:
   contents: read
 
+# Integration tests get the same services and variable names as local test environments:
+# PostgreSQL 17 + pgvector, Mailpit (SMTP sink + API), and an S3-compatible store (SeaweedFS).
+# The S3 credentials below are throwaway values for this job's private container, not secrets.
+# Images and third-party actions added for this are pinned by digest / commit SHA (tag in a comment).
+env:
+  DATABASE_URL: postgres://talvoro:talvoro@localhost:5432/talvoro_test
+  TEST_DATABASE_URL: postgres://talvoro:talvoro@localhost:5432/talvoro_test
+  MAILPIT_SMTP_PORT: "1025"
+  MAILPIT_HTTP_PORT: "8025"
+  S3_ENDPOINT: http://127.0.0.1:8333
+  S3_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: talvoro-ci
+  AWS_SECRET_ACCESS_KEY: talvoro-ci-throwaway
+
 jobs:
   rust-ce-check:
     name: Rust Community Edition (--no-default-features)
     runs-on: ubuntu-latest
+    env:
+      S3_BUCKET: talvoro-test-ci-ce
+    services: &test-services
+      postgres:
+        image: pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd # pg17
+        env:
+          POSTGRES_USER: talvoro
+          POSTGRES_PASSWORD: talvoro
+          POSTGRES_DB: talvoro_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U talvoro -d talvoro_test"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      mailpit:
+        image: axllent/mailpit@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e # v1.34.0
+        ports: ["1025:1025", "8025:8025"]
     steps:
       - uses: actions/checkout@v4
+      - name: Start test S3 (SeaweedFS) and wait for every service
+        run: &start-s3 |
+          mkdir -p "$RUNNER_TEMP/s3"
+          printf '{"identities":[{"name":"ci","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}\n' \
+            "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" > "$RUNNER_TEMP/s3/s3.json"
+          # Bridge network: only the S3 port is published, and only on loopback. Image: chrislusf/seaweedfs:4.55.
+          docker run -d --name s3 -p 127.0.0.1:8333:8333 -v "$RUNNER_TEMP/s3:/etc/s3:ro" --entrypoint /usr/bin/weed \
+            chrislusf/seaweedfs@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9 \
+            mini -dir=/data -ip=127.0.0.1 -ip.bind=0.0.0.0 -s3.port=8333 \
+            -s3.config=/etc/s3/s3.json -admin.ui=false -s3.port.iceberg=0 -s3.port.lance=0 -webdav=false
+          # Ready means a signed ListBuckets succeeds (--fail: any HTTP error keeps retrying), not just any reply.
+          curl -sf -o /dev/null --max-time 5 --retry 60 --retry-connrefused --retry-delay 1 --retry-all-errors \
+            --aws-sigv4 "aws:amz:$S3_REGION:s3" --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" "$S3_ENDPOINT/" \
+            || { docker logs s3; exit 1; }
+          curl -sf -o /dev/null --max-time 5 --retry 30 --retry-connrefused --retry-delay 1 --retry-all-errors \
+            "http://127.0.0.1:$MAILPIT_HTTP_PORT/livez" || { echo "Mailpit did not become ready"; exit 1; }
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -29,8 +75,13 @@ jobs:
   rust-ee-check:
     name: Rust Enterprise Edition (--all-features)
     runs-on: ubuntu-latest
+    env:
+      S3_BUCKET: talvoro-test-ci-ee
+    services: *test-services
     steps:
       - uses: actions/checkout@v4
+      - name: Start test S3 (SeaweedFS) and wait for every service
+        run: *start-s3
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -51,17 +102,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - name: Detect the frontend
+        id: frontend
+        run: echo "present=$([ -f frontend/package.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      # The pnpm version comes from the `packageManager` field of frontend/package.json, so CI and
+      # local development always use the same pnpm and lockfile format.
+      - if: steps.frontend.outputs.present == 'true'
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
-          version: 9
-      - uses: actions/setup-node@v4
+          package_json_file: frontend/package.json
+      - if: steps.frontend.outputs.present == 'true'
+        uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - name: Run frontend checks (when package.json exists)
+          node-version: 24
+      - name: Typecheck and build
+        if: steps.frontend.outputs.present == 'true'
         run: |
-          if [ -f frontend/package.json ]; then
-            pnpm --dir frontend install --frozen-lockfile
-            pnpm --dir frontend build
-          else
-            echo "Frontend not bootstrapped yet; skipping."
-          fi
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend typecheck
+          pnpm --dir frontend build
+      - name: Skip (frontend not bootstrapped yet)
+        if: steps.frontend.outputs.present != 'true'
+        run: echo "frontend/package.json does not exist yet; skipping."
