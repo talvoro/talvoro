@@ -115,11 +115,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Typecheck and build
+      - name: Typecheck, test, and build
         if: steps.frontend.outputs.present == 'true'
         run: |
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir frontend typecheck
+          pnpm --dir frontend test
           pnpm --dir frontend build
       - name: Skip (frontend not bootstrapped yet)
         if: steps.frontend.outputs.present != 'true'
