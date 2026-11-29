@@ -37,6 +37,7 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-overlay: var(--overlay);
 
   /* Sidebar semantic tokens (shadcn/ui Sidebar) */
   --color-sidebar: var(--sidebar);
@@ -98,6 +99,7 @@
   --border: #E2E8F0;
   --input: #CBD5E1;
   --ring: #0D9488;
+  --overlay: #09090B80; /* Modal and sheet scrim */
 
   --sidebar: #FFFFFF;
   --sidebar-foreground: #09090B;
@@ -155,6 +157,7 @@
   --border: #27272A;
   --input: #27272A;
   --ring: #14B8A6;
+  --overlay: #000000B3; /* Modal and sheet scrim */
 
   --sidebar: #0D0F12;
   --sidebar-foreground: #F8FAFC;

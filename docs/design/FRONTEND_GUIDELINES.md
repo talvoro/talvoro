@@ -3,7 +3,7 @@
 > **Audience:** Human engineers and autonomous coding agents. Every UI PR MUST adhere to these standards and pass `/verify`.
 
 ## 1. Canonical Frontend Stack
-- **Runtime & Package Manager:** Node.js 22 LTS + `pnpm`
+- **Runtime & Package Manager:** Node.js 24 + `pnpm`
 - **Core UI:** React 19 + TypeScript (`strict: true`, no `any`) + Vite
 - **Routing:** `@tanstack/react-router` (file-based type-safe routes + search param validation via Zod)
 - **Server State:** `@tanstack/react-query` (single source of truth for API caching, invalidation, optimistic updates — never duplicate server state in Zustand/Redux)

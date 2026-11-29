@@ -1,0 +1,49 @@
+{
+  "common": {
+    "appName": "Talvoro",
+    "description": "Recrutamento com IA, de código aberto e com consentimento em primeiro lugar, feito para times globais de engenharia e de pessoas.",
+    "titleTemplate": "{{page}} · Talvoro"
+  },
+  "nav": {
+    "groups": {
+      "workspace": "Área de trabalho"
+    },
+    "overview": "Visão geral",
+    "jobs": "Vagas",
+    "candidates": "Candidatos",
+    "pipeline": "Funil",
+    "interviews": "Entrevistas",
+    "inbox": "Caixa de entrada",
+    "documents": "Documentos",
+    "settings": "Configurações"
+  },
+  "shell": {
+    "home": "Início do Talvoro",
+    "navigationLabel": "Navegação principal",
+    "mobileNavigationDescription": "Links para todas as páginas da área de trabalho do Talvoro.",
+    "toggleSidebar": "Recolher ou expandir a barra lateral",
+    "breadcrumbLabel": "Trilha de navegação"
+  },
+  "overview": {
+    "empty": {
+      "title": "Boas-vindas ao Talvoro",
+      "description": "Sua área de recrutamento está pronta. Vagas, candidatos e entrevistas vão aparecer aqui."
+    }
+  },
+  "errors": {
+    "notFound": {
+      "title": "Página não encontrada",
+      "description": "Esta página não existe ou foi movida.",
+      "backHome": "Ir para a Visão geral"
+    }
+  },
+  "theme": {
+    "switchToDark": "Mudar para o tema escuro",
+    "switchToLight": "Mudar para o tema claro"
+  },
+  "locale": {
+    "switcherLabel": "Idioma: {{locale}}",
+    "en-US": "English (US)",
+    "pt-BR": "Português (Brasil)"
+  }
+}
