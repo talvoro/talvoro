@@ -10,6 +10,8 @@ permissions:
 jobs:
   check-author:
     runs-on: ubuntu-latest
+    # Fast path: authors GitHub already reports as trusted skip the job. Private organization members
+    # can be reported with a weaker association, so the script below decides by repository permission.
     if: >-
       github.event.pull_request.author_association != 'OWNER' &&
       github.event.pull_request.author_association != 'MEMBER' &&
@@ -19,6 +21,22 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
+            const author = context.payload.pull_request.user.login;
+            let permission = "none";
+            try {
+              const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                username: author,
+              });
+              permission = data.permission;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            if (["admin", "maintain", "write"].includes(permission)) {
+              core.info(`${author} has ${permission} permission; keeping the pull request open.`);
+              return;
+            }
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
