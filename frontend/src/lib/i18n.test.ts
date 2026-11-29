@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import enUS from "@/locales/en-US.json";
+import ptBR from "@/locales/pt-BR.json";
+
 import { createI18n } from "./i18n";
 
 describe("i18n", () => {
@@ -10,8 +13,9 @@ describe("i18n", () => {
   it("defaults to en-US and translates pt-BR", () => {
     const english = createI18n("en-US");
     const portuguese = createI18n("pt-BR");
-    expect(english.t("nav.overview")).toBe("Overview");
-    expect(portuguese.t("nav.overview")).toBe("Visão geral");
+    expect(english.t("nav.overview")).toBe(enUS.nav.overview);
+    expect(portuguese.t("nav.overview")).toBe(ptBR.nav.overview);
+    expect(ptBR.nav.overview).not.toBe(enUS.nav.overview);
   });
 
   it("logs console.error for a missing key (i18n rule 7)", () => {
@@ -24,6 +28,8 @@ describe("i18n", () => {
 
   it("formats the document title as <page heading> · Talvoro", () => {
     const portuguese = createI18n("pt-BR");
-    expect(portuguese.t("common.titleTemplate", { page: portuguese.t("nav.overview") })).toBe("Visão geral · Talvoro");
+    expect(portuguese.t("common.titleTemplate", { page: portuguese.t("nav.overview") })).toBe(
+      `${ptBR.nav.overview} · Talvoro`,
+    );
   });
 });

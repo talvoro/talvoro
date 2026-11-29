@@ -26,6 +26,61 @@ const BANNED_STYLE_PATTERNS: readonly [string, RegExp][] = [
   ["sparkle icon", /\bSparkles?\b/],
 ];
 
+/** Strips Tailwind variant prefixes (`hover:`, `data-[state=open]:`, `md:peer-[x]:`) and the `!` modifier. */
+function baseUtility(token: string): string {
+  return token.replace(/^(?:(?:[^:[\]]|\[[^\]]*\])+:)*/, "").replace(/^!|!$/g, "");
+}
+
+/** Every whitespace-separated, class-like token of a source line with its variant prefixes removed. */
+function utilities(line: string): string[] {
+  return line
+    .split(/[\s"'`{}()]+/)
+    .filter(Boolean)
+    .map(baseUtility);
+}
+
+/** Spec section 7 rule 5: 1 px borders instead of shadows. */
+function isShadowUtility(utility: string): boolean {
+  return /^shadow(?:-|$)/.test(utility) && utility !== "shadow-none";
+}
+
+/** Spec section 7 rule 7: `--accent` is Signal Teal-tinted, so it is off-limits for hover and focus states. */
+function isAccentColorUtility(utility: string): boolean {
+  return /^(?:bg|text|border|ring|outline|fill|stroke|from|via|to)-accent(?:-foreground)?(?:\/\d+)?$/.test(utility);
+}
+
+/** Spec section 7 rule 7: Signal Teal only on the active nav indicator (focus rings use `--ring`). */
+const SIGNAL_ALLOWED_FILES = ["components/shell/app-sidebar.tsx"];
+
+function findUtilityViolations(name: string, test: (utility: string) => boolean, files = COMPONENT_FILES): string[] {
+  return files.flatMap((path) =>
+    readSource(path)
+      .split("\n")
+      .flatMap((line, index) => (utilities(line).some(test) ? [`${path}:${index + 1} ${name}`] : [])),
+  );
+}
+
+/** Spec section 7 rule 6: every rendered `lucide-react` icon is 16 or 18 px with `strokeWidth={1.75}`. */
+function findIconViolations(): string[] {
+  return COMPONENT_FILES.flatMap((path) => {
+    const source = readSource(path);
+    const names = [...source.matchAll(/import\s+\{([^}]*)\}\s+from\s+"lucide-react"/g)].flatMap(([, list]) =>
+      (list ?? "")
+        .split(",")
+        .map((name) => name.trim())
+        .filter((name) => name && !name.startsWith("type ")),
+    );
+    if (/import\s+type\s+\{[^}]*\bLucideIcon\b[^}]*\}\s+from\s+"lucide-react"/.test(source)) {
+      names.push("Icon");
+    }
+    return names.flatMap((name) =>
+      [...source.matchAll(new RegExp(`<${name}\\b[^>]*?/?>`, "g"))]
+        .filter(([tag]) => !/\bsize=\{(?:16|18)\}/.test(tag) || !/\bstrokeWidth=\{1\.75\}/.test(tag))
+        .map(([tag]) => `${path} ${tag}`),
+    );
+  });
+}
+
 function findViolations(patterns: readonly [string, RegExp][]): string[] {
   return COMPONENT_FILES.flatMap((path) =>
     readSource(path)
@@ -63,6 +118,40 @@ describe("design rules", () => {
     expect(HARDCODED_COLOR_PATTERNS.some(([, pattern]) => pattern.test('className="bg-signal text-foreground"'))).toBe(
       false,
     );
+  });
+
+  it("render every lucide icon at 16 or 18 px with strokeWidth 1.75 (spec section 7 rule 6)", () => {
+    expect(findIconViolations()).toEqual([]);
+  });
+
+  it("use 1 px borders instead of shadows (spec section 7 rule 5)", () => {
+    expect(findUtilityViolations("shadow", isShadowUtility)).toEqual([]);
+  });
+
+  it("keep Signal Teal off hover and focus states (spec section 7 rule 7)", () => {
+    expect(findUtilityViolations("accent color", isAccentColorUtility)).toEqual([]);
+    const signalFiles = COMPONENT_FILES.filter(
+      (path) => !SIGNAL_ALLOWED_FILES.some((allowed) => path.endsWith(allowed)),
+    );
+    expect(findUtilityViolations("signal color", (utility) => /-signal(?:-|$|\/)/.test(utility), signalFiles)).toEqual(
+      [],
+    );
+  });
+
+  it("detect shadow, accent, and icon violations", () => {
+    for (const sample of [
+      "shadow-xs",
+      "hover:shadow-[0_0_0_1px_var(--border)]",
+      "md:peer-data-[variant=inset]:shadow-sm",
+    ]) {
+      expect(isShadowUtility(baseUtility(sample)), sample).toBe(true);
+    }
+    expect(isShadowUtility(baseUtility("shadow-none"))).toBe(false);
+    expect(utilities('"transition-[color,box-shadow]"').some(isShadowUtility)).toBe(false);
+    for (const sample of ["hover:text-accent-foreground", "focus:bg-accent", "dark:hover:bg-accent/50"]) {
+      expect(isAccentColorUtility(baseUtility(sample)), sample).toBe(true);
+    }
+    expect(isAccentColorUtility(baseUtility("hover:bg-sidebar-accent"))).toBe(false);
   });
 
   it("contain no `any` and no `@ts-ignore` (AC-B3)", () => {

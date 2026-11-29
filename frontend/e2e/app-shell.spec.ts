@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 
 import { type AppTheme, expect, test } from "./support/app-test";
 import { focusRingUsesRingToken } from "./support/audits";
+import { translate } from "./support/locale-bundles";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -22,10 +23,10 @@ async function sidebarWidth(page: Page): Promise<number> {
   return Math.round(box?.width ?? 0);
 }
 
-/** Presses Tab until the element with `testId` has focus; fails after `maxPresses`. */
-async function tabTo(page: Page, testId: string, maxPresses = 40): Promise<void> {
+/** Presses Tab (or Shift+Tab) until the element with `testId` has focus; fails after `maxPresses`. */
+async function tabTo(page: Page, testId: string, { backwards = false, maxPresses = 40 } = {}): Promise<void> {
   for (let press = 0; press < maxPresses; press += 1) {
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(backwards ? "Shift+Tab" : "Tab");
     const focused = await page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? null);
     if (focused === testId) {
       return;
@@ -41,6 +42,9 @@ test.describe("App shell", () => {
     const overview = page.getByTestId("page-overview");
     await expect(overview).toBeVisible();
     await expect(overview.getByRole("heading", { level: 1 })).toHaveText(app.t("nav.overview"));
+    // One `main` landmark per page.
+    await expect(page.getByRole("main")).toHaveCount(1);
+    await expect(page.getByRole("main")).toContainText(app.t("nav.overview"));
     const emptyState = overview.getByTestId("empty-state");
     await expect(emptyState).toHaveCount(1);
     await expect(emptyState.locator("svg")).toBeVisible();
@@ -151,17 +155,14 @@ test.describe("App shell", () => {
     // A marker on `window` survives only if the page is never reloaded.
     await page.evaluate(() => Object.assign(window, { __noReload: true }));
     await app.switchLocale(other);
-    await expect(page.getByTestId("page-overview").getByRole("heading", { level: 1 })).toHaveText(
-      other === "pt-BR" ? "Visão geral" : "Overview",
-    );
-    await expect(page).toHaveTitle(other === "pt-BR" ? "Visão geral · Talvoro" : "Overview · Talvoro");
+    const overviewHeading = translate(other, "nav.overview");
+    await expect(page.getByTestId("page-overview").getByRole("heading", { level: 1 })).toHaveText(overviewHeading);
+    await expect(page).toHaveTitle(translate(other, "common.titleTemplate", { page: overviewHeading }));
     expect(await page.evaluate(() => Reflect.get(window, "__noReload"))).toBe(true);
 
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("lang", other);
-    await expect(page.getByTestId("locale-switcher")).toHaveText(
-      other === "pt-BR" ? "Português (Brasil)" : "English (US)",
-    );
+    await expect(page.getByTestId("locale-switcher")).toHaveText(translate(other, `locale.${other}`));
     expect(app.monitor.consoleErrors).toEqual([]);
   });
 
@@ -173,10 +174,14 @@ test.describe("App shell", () => {
     await app.open("/no-such-page");
     await expect(page.getByTestId("page-not-found")).toBeVisible();
 
-    // Sidebar link: Tab + Enter navigates, with a visible --ring focus ring (AC-S5).
-    await tabTo(page, "nav-overview");
-    // The ring fades in with a CSS transition, so poll until it is fully painted.
-    await expect.poll(() => focusRingUsesRingToken(page)).toBe(true);
+    // Every sidebar link takes focus in order with a visible --ring focus ring (AC-S5).
+    for (const key of [...WORKSPACE_NAV, "settings"]) {
+      await tabTo(page, `nav-${key}`);
+      // The ring fades in with a CSS transition, so poll until it is fully painted.
+      await expect.poll(() => focusRingUsesRingToken(page)).toBe(true);
+    }
+    // Shift+Tab walks back to Overview, and Enter navigates.
+    await tabTo(page, "nav-overview", { backwards: true });
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("page-overview")).toBeVisible();
 
@@ -195,6 +200,11 @@ test.describe("App shell", () => {
     await page.keyboard.press("Enter");
     const menu = page.getByTestId("locale-menu");
     await expect(menu).toBeVisible();
+    // Only the active locale shows the radio indicator, and it renders with a real size.
+    const indicator = (locale: string) =>
+      page.getByTestId(`locale-option-${locale}`).locator('[data-slot="dropdown-menu-radio-indicator"]');
+    await expect(indicator(app.locale)).toBeVisible();
+    await expect(indicator(other)).toHaveCount(0);
     // The menu focuses its first item (en-US); the arrow keys move between items.
     await expect(page.getByTestId("locale-option-en-US")).toBeFocused();
     await page.keyboard.press("ArrowDown");
