@@ -33,7 +33,8 @@ jobs:
             } catch (error) {
               if (error.status !== 404) throw error;
             }
-            if (["admin", "maintain", "write"].includes(permission)) {
+            // `permission` is the base access level: maintain reports as write, triage as read.
+            if (["admin", "write"].includes(permission)) {
               core.info(`${author} has ${permission} permission; keeping the pull request open.`);
               return;
             }
