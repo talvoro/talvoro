@@ -7,6 +7,8 @@ members = [
   "crates/ats-ee",
   "crates/ats-diff-oracle",
 ]
+# Vendored third-party crates are patched in below; they are not workspace members.
+exclude = ["vendor/underway"]
 
 [workspace.package]
 edition = "2024"
@@ -30,4 +32,10 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["catch-panic"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+underway = "0.2"
 uuid = { version = "1", features = ["v4"] }
+
+# Underway 0.2.0 with one change: it asks SQLx for `runtime-tokio` instead of
+# `runtime-tokio-rustls`, so TLS comes only from the features above. See vendor/underway/VENDORED.md.
+[patch.crates-io]
+underway = { path = "vendor/underway" }

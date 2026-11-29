@@ -1,0 +1,6 @@
+[env]
+# SQLx query macros read the committed query metadata instead of connecting to `DATABASE_URL`,
+# which CI and local test environments export for the integration tests. Today only the
+# vendored Underway crate uses the macros; it ships its metadata in `vendor/underway/.sqlx/`.
+# A shell value still wins: `SQLX_OFFLINE=false cargo check` checks against a live database.
+SQLX_OFFLINE = "true"
