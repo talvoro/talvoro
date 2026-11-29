@@ -1,0 +1,56 @@
+//! The `system.noop` job runs end to end on a real PostgreSQL 17 queue.
+
+use ats_core::db;
+use ats_core::testing::TestDatabase;
+use ats_workers::{NOOP_JOB, Noop, Workers};
+use sqlx::postgres::PgListener;
+
+const DONE_CHANNEL: &str = "talvoro_test_task_done";
+
+/// Test-only trigger: notifies `DONE_CHANNEL` with the final state when a task reaches a terminal
+/// state, so the test waits on the queue's own committed state change instead of a timer. A
+/// failed or cancelled task also ends the wait, so a broken job fails the test instead of
+/// hanging it.
+const DONE_TRIGGER: &str = r#"
+CREATE FUNCTION public.test_task_done() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_notify('talvoro_test_task_done', NEW.task_queue_name || ':' || NEW.state::text);
+  RETURN NEW;
+END $$;
+CREATE TRIGGER test_task_done AFTER UPDATE OF state ON underway.task
+  FOR EACH ROW WHEN (NEW.state IN ('succeeded', 'failed', 'cancelled'))
+  EXECUTE FUNCTION public.test_task_done();
+"#;
+
+#[tokio::test]
+async fn noop_job_completes_on_a_worker_and_the_worker_stops_cleanly() {
+    let test_db = TestDatabase::create().await;
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    sqlx::raw_sql(DONE_TRIGGER)
+        .execute(&pool)
+        .await
+        .expect("install the completion trigger");
+    let mut done = PgListener::connect_with(&pool).await.expect("listener");
+    done.listen(DONE_CHANNEL).await.expect("listen");
+
+    let workers = Workers::start(pool.clone()).await.expect("start workers");
+    workers.noop().enqueue(&Noop {}).await.expect("enqueue");
+
+    let notification = done.recv().await.expect("task completion notification");
+    assert_eq!(notification.payload(), format!("{NOOP_JOB}:succeeded"));
+    let succeeded: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM underway.task WHERE task_queue_name = $1 AND state = 'succeeded'",
+    )
+    .bind(NOOP_JOB)
+    .fetch_one(&pool)
+    .await
+    .expect("count succeeded tasks");
+    assert_eq!(succeeded, 1);
+
+    workers
+        .shutdown()
+        .await
+        .expect("workers stop without error");
+    pool.close().await;
+}

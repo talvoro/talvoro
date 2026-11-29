@@ -7,9 +7,6 @@ use std::process::ExitCode;
 use ats_api::app::{self, ApiConfig};
 use ats_core::config::DatabaseSettings;
 
-// Scaffold: keeps the declared architectural dependency linked until this crate uses it.
-use ats_workers as _;
-
 const EXIT_STARTUP: u8 = 1;
 const EXIT_CONFIG: u8 = 2;
 

@@ -31,4 +31,5 @@ ats-core = { path = "../ats-core", version = "0.1.0", features = ["test-support"
 http-body-util = { workspace = true }
 proptest = { workspace = true }
 serde = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "sync"] }
 tower = { workspace = true }

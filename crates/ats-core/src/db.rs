@@ -41,6 +41,8 @@ impl From<sqlx::Error> for DbError {
             | sqlx::Error::PoolTimedOut
             | sqlx::Error::PoolClosed
             | sqlx::Error::WorkerCrashed => Self::Unavailable(err),
+            // The job queue's migrator reports through `sqlx::Error`.
+            sqlx::Error::Migrate(migrate) => (*migrate).into(),
             other => Self::Query(Box::new(other)),
         }
     }
@@ -69,7 +71,8 @@ impl From<MigrateError> for DbError {
 /// What one [`migrate`] call did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationReport {
-    /// Versions this runner applied, in order. Empty when another runner already applied them.
+    /// Versions of `migrations/` this runner applied, in order. Empty when another runner
+    /// already applied them. The job queue's own migrations are not listed.
     pub applied: Vec<i64>,
 }
 
@@ -122,7 +125,8 @@ pub async fn latest_applied_version(pool: &PgPool) -> Result<Option<i64>, DbErro
     )
 }
 
-/// Applies pending migrations.
+/// Applies pending migrations: first `migrations/`, then the Underway job queue's migrations
+/// (schema `underway`).
 ///
 /// Safe to run from several processes at once: runners serialize on a PostgreSQL advisory lock,
 /// so the second one waits for the first and then finds nothing to do. The lock lives on a
@@ -144,6 +148,8 @@ async fn migrate_locked(conn: &mut sqlx::PgConnection) -> Result<MigrationReport
     let before = applied_set(conn).await?;
     MIGRATOR.run_direct(conn).await?;
     let after = applied_set(conn).await?;
+    // Still under our lock: concurrent runners never race on `CREATE SCHEMA underway`.
+    underway::run_migrations(&mut *conn).await?;
     conn.unlock().await?;
     Ok(MigrationReport {
         applied: after.difference(&before).copied().collect(),

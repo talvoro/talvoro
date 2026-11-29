@@ -14,6 +14,7 @@ test-support = ["dep:uuid", "dep:tokio"]
 [dependencies]
 sqlx = { workspace = true }
 thiserror = { workspace = true }
+underway = { workspace = true }
 tokio = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 

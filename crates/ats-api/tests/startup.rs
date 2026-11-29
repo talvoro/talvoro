@@ -66,7 +66,62 @@ async fn starting_on_an_empty_database_applies_every_migration() {
             .await
             .expect("query");
     assert!(vector.is_some());
+    let queue_schema: bool = sqlx::query_scalar("SELECT to_regclass('underway.task') IS NOT NULL")
+        .fetch_one(&pool)
+        .await
+        .expect("query");
+    assert!(queue_schema, "the job queue migrations ran at startup");
     pool.close().await;
+}
+
+/// Sends one HTTP/1.1 request over a plain socket and returns the status line.
+async fn status_line(addr: std::net::SocketAddr, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    stream
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .expect("write request");
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .await
+        .expect("read response");
+    response.lines().next().unwrap_or_default().to_owned()
+}
+
+#[tokio::test]
+async fn serving_runs_the_job_workers_and_stops_them_on_shutdown() {
+    let test_db = TestDatabase::create().await;
+    let api = PreparedApi::prepare(&config_for(&test_db, true))
+        .await
+        .expect("prepare");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(api.serve(listener, async move {
+        let _ = stopped.await;
+    }));
+
+    // The server answers only after its workers started.
+    assert_eq!(status_line(addr, "/healthz").await, "HTTP/1.1 200 OK");
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    let queues: Vec<String> = sqlx::query_scalar("SELECT name FROM underway.task_queue")
+        .fetch_all(&pool)
+        .await
+        .expect("list queues");
+    assert_eq!(queues, vec![ats_workers::NOOP_JOB.to_owned()]);
+    pool.close().await;
+
+    stop.send(()).expect("server still running");
+    server
+        .await
+        .expect("server task")
+        .expect("serve and worker shutdown return without error");
 }
 
 #[tokio::test]

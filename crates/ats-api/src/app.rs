@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use ats_core::config::{ConfigError, DatabaseSettings, env_lookup, lookup_var, parse_var};
 use ats_core::db::{self, DbError};
+use ats_workers::{WorkerError, Workers};
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, MatchedPath, Request};
 use axum::middleware::{self, Next};
@@ -155,6 +156,8 @@ pub enum StartupError {
     Listen(#[source] std::io::Error),
     #[error("the HTTP server failed")]
     Serve(#[source] std::io::Error),
+    #[error(transparent)]
+    Workers(#[from] WorkerError),
 }
 
 /// A connected, migrated API that has not bound its listener yet.
@@ -182,12 +185,21 @@ impl PreparedApi {
         router(self.state.clone(), self.layers)
     }
 
-    /// Serves until `shutdown` resolves, then finishes in-flight requests and closes the pool.
+    /// Starts the job workers, then serves until `shutdown` resolves. On shutdown it finishes
+    /// in-flight requests, stops the workers, and closes the pool. The job queue schema must
+    /// exist: run the migrations first, at startup or with `ats-api migrate`.
     pub async fn serve(
         self,
         listener: TcpListener,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), StartupError> {
+        let workers = match Workers::start(self.state.pool.clone()).await {
+            Ok(workers) => workers,
+            Err(err) => {
+                self.state.pool.close().await;
+                return Err(err.into());
+            }
+        };
         let app = self.router();
         if let Ok(addr) = listener.local_addr() {
             tracing::info!(%addr, "serving");
@@ -196,8 +208,9 @@ impl PreparedApi {
             .with_graceful_shutdown(shutdown)
             .await
             .map_err(StartupError::Serve);
+        let stopped = workers.shutdown().await.map_err(StartupError::from);
         self.state.pool.close().await;
-        served
+        served.and(stopped)
     }
 }
 

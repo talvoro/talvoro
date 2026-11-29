@@ -17,6 +17,20 @@ async fn applied_versions(pool: &sqlx::PgPool) -> Vec<(i64, i64)> {
     .expect("list applied migrations")
 }
 
+/// Versions of the job queue's own migrations, with how often each was applied.
+async fn queue_versions(pool: &sqlx::PgPool) -> Vec<(i64, i64)> {
+    sqlx::query_as(
+        "SELECT version, count(*) FROM underway._sqlx_migrations WHERE success \
+         GROUP BY version ORDER BY version",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("list applied queue migrations")
+}
+
+/// Underway 0.2 ships six migrations (`vendor/underway/migrations`).
+const QUEUE_MIGRATIONS: usize = 6;
+
 #[tokio::test]
 async fn migrate_applies_every_migration_and_enables_vector() {
     let test_db = TestDatabase::create().await;
@@ -43,6 +57,21 @@ async fn migrate_applies_every_migration_and_enables_vector() {
         vector.is_some(),
         "the vector extension exists after migrating"
     );
+    let queue = queue_versions(&pool).await;
+    assert_eq!(
+        queue.len(),
+        QUEUE_MIGRATIONS,
+        "every queue migration is applied"
+    );
+    assert!(queue.iter().all(|(_, n)| *n == 1));
+    let ours_first: bool = sqlx::query_scalar(
+        "SELECT (SELECT max(installed_on) FROM public._sqlx_migrations) \
+             <= (SELECT min(installed_on) FROM underway._sqlx_migrations)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("compare migration times");
+    assert!(ours_first, "our migrations run before the queue migrations");
     assert_eq!(
         db::latest_applied_version(&pool).await.expect("latest"),
         Some(db::latest_embedded_version())
@@ -80,6 +109,12 @@ async fn concurrent_runners_both_succeed_and_apply_each_migration_once() {
         applied_versions(&first).await,
         embedded.iter().map(|v| (*v, 1)).collect::<Vec<_>>()
     );
+    let queue = queue_versions(&first).await;
+    assert_eq!(queue.len(), QUEUE_MIGRATIONS);
+    assert!(
+        queue.iter().all(|(_, n)| *n == 1),
+        "each queue migration is applied once: {queue:?}"
+    );
     first.close().await;
     second.close().await;
 }
@@ -109,6 +144,34 @@ async fn checksum_mismatch_is_reported_as_diverged_with_the_version() {
     // instead of waiting forever.
     let again = db::migrate(&pool).await.expect_err("still diverged");
     assert!(matches!(again, DbError::Diverged { .. }));
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn queue_checksum_mismatch_is_reported_as_diverged() {
+    let test_db = TestDatabase::create().await;
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    let version: i64 = sqlx::query_scalar("SELECT min(version) FROM underway._sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .expect("first queue migration");
+    sqlx::query(
+        "UPDATE underway._sqlx_migrations SET checksum = '\\x00'::bytea WHERE version = $1",
+    )
+    .bind(version)
+    .execute(&pool)
+    .await
+    .expect("tamper checksum");
+
+    let err = db::migrate(&pool)
+        .await
+        .expect_err("diverged queue schema must fail");
+
+    assert!(
+        matches!(err, DbError::Diverged { version: v } if v == version),
+        "{err:?}"
+    );
     pool.close().await;
 }
 
