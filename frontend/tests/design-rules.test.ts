@@ -1,0 +1,166 @@
+import { describe, expect, it } from "vitest";
+
+import { listFiles, readSource, SRC_ROOT } from "./source-files";
+
+const COMPONENT_FILES = listFiles(SRC_ROOT).filter((path) => path.endsWith(".tsx"));
+
+const PALETTE =
+  "slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose";
+const UTILITY =
+  "bg|text|border|border-[trblxy]|ring|ring-offset|outline|fill|stroke|from|via|to|divide|shadow|decoration|accent|caret|placeholder";
+
+/** AC-G9: hardcoded colors and raw palette classes in components. */
+const HARDCODED_COLOR_PATTERNS: readonly [string, RegExp][] = [
+  ["hex color", /#[0-9a-fA-F]{3,8}\b/],
+  ["rgb() color", /\brgba?\(/],
+  ["hsl() color", /\bhsla?\(/],
+  ["oklch() color", /\boklch\(/],
+  ["raw palette class", new RegExp(`\\b(?:${UTILITY})-(?:white|black|(?:${PALETTE})-\\d{2,3})\\b`)],
+];
+
+/** BRAND_GUIDELINES.md section 5 and theming rule 6. */
+const BANNED_STYLE_PATTERNS: readonly [string, RegExp][] = [
+  ["glassmorphism", /\bbackdrop-blur/],
+  ["heavy shadow", /\bshadow-(?:lg|xl|2xl)\b/],
+  ["gradient", /\bbg-(?:linear|radial|conic|gradient)-/],
+  ["sparkle icon", /\bSparkles?\b/],
+];
+
+/** Strips Tailwind variant prefixes (`hover:`, `data-[state=open]:`, `md:peer-[x]:`) and the `!` modifier. */
+function baseUtility(token: string): string {
+  return token.replace(/^(?:(?:[^:[\]]|\[[^\]]*\])+:)*/, "").replace(/^!|!$/g, "");
+}
+
+/** Every whitespace-separated, class-like token of a source line with its variant prefixes removed. */
+function utilities(line: string): string[] {
+  return line
+    .split(/[\s"'`{}()]+/)
+    .filter(Boolean)
+    .map(baseUtility);
+}
+
+/** Spec section 7 rule 5: 1 px borders instead of shadows. */
+function isShadowUtility(utility: string): boolean {
+  return /^shadow(?:-|$)/.test(utility) && utility !== "shadow-none";
+}
+
+/** Spec section 7 rule 7: `--accent` is Signal Teal-tinted, so it is off-limits for hover and focus states. */
+function isAccentColorUtility(utility: string): boolean {
+  return /^(?:bg|text|border|ring|outline|fill|stroke|from|via|to)-accent(?:-foreground)?(?:\/\d+)?$/.test(utility);
+}
+
+/** Spec section 7 rule 7: Signal Teal only on the active nav indicator (focus rings use `--ring`). */
+const SIGNAL_ALLOWED_FILES = ["components/shell/app-sidebar.tsx"];
+
+function findUtilityViolations(name: string, test: (utility: string) => boolean, files = COMPONENT_FILES): string[] {
+  return files.flatMap((path) =>
+    readSource(path)
+      .split("\n")
+      .flatMap((line, index) => (utilities(line).some(test) ? [`${path}:${index + 1} ${name}`] : [])),
+  );
+}
+
+/** Spec section 7 rule 6: every rendered `lucide-react` icon is 16 or 18 px with `strokeWidth={1.75}`. */
+function findIconViolations(): string[] {
+  return COMPONENT_FILES.flatMap((path) => {
+    const source = readSource(path);
+    const names = [...source.matchAll(/import\s+\{([^}]*)\}\s+from\s+"lucide-react"/g)].flatMap(([, list]) =>
+      (list ?? "")
+        .split(",")
+        .map((name) => name.trim())
+        .filter((name) => name && !name.startsWith("type ")),
+    );
+    if (/import\s+type\s+\{[^}]*\bLucideIcon\b[^}]*\}\s+from\s+"lucide-react"/.test(source)) {
+      names.push("Icon");
+    }
+    return names.flatMap((name) =>
+      [...source.matchAll(new RegExp(`<${name}\\b[^>]*?/?>`, "g"))]
+        .filter(([tag]) => !/\bsize=\{(?:16|18)\}/.test(tag) || !/\bstrokeWidth=\{1\.75\}/.test(tag))
+        .map(([tag]) => `${path} ${tag}`),
+    );
+  });
+}
+
+function findViolations(patterns: readonly [string, RegExp][]): string[] {
+  return COMPONENT_FILES.flatMap((path) =>
+    readSource(path)
+      .split("\n")
+      .flatMap((line, index) =>
+        patterns.filter(([, pattern]) => pattern.test(line)).map(([name]) => `${path}:${index + 1} ${name}`),
+      ),
+  );
+}
+
+describe("design rules", () => {
+  it("scans the component files", () => {
+    expect(COMPONENT_FILES.length).toBeGreaterThan(0);
+  });
+
+  it("use semantic color tokens only (AC-G9)", () => {
+    expect(findViolations(HARDCODED_COLOR_PATTERNS)).toEqual([]);
+  });
+
+  it("contain no banned AI-slop styles", () => {
+    expect(findViolations(BANNED_STYLE_PATTERNS)).toEqual([]);
+  });
+
+  it("detect each kind of hardcoded color", () => {
+    const samples = [
+      'className="text-white"',
+      'className="bg-zinc-900"',
+      "color: #14B8A6",
+      "rgb(0 0 0)",
+      "hsl(0 0% 0%)",
+    ];
+    for (const sample of samples) {
+      expect(HARDCODED_COLOR_PATTERNS.some(([, pattern]) => pattern.test(sample))).toBe(true);
+    }
+    expect(HARDCODED_COLOR_PATTERNS.some(([, pattern]) => pattern.test('className="bg-signal text-foreground"'))).toBe(
+      false,
+    );
+  });
+
+  it("render every lucide icon at 16 or 18 px with strokeWidth 1.75 (spec section 7 rule 6)", () => {
+    expect(findIconViolations()).toEqual([]);
+  });
+
+  it("use 1 px borders instead of shadows (spec section 7 rule 5)", () => {
+    expect(findUtilityViolations("shadow", isShadowUtility)).toEqual([]);
+  });
+
+  it("keep Signal Teal off hover and focus states (spec section 7 rule 7)", () => {
+    expect(findUtilityViolations("accent color", isAccentColorUtility)).toEqual([]);
+    const signalFiles = COMPONENT_FILES.filter(
+      (path) => !SIGNAL_ALLOWED_FILES.some((allowed) => path.endsWith(allowed)),
+    );
+    expect(findUtilityViolations("signal color", (utility) => /-signal(?:-|$|\/)/.test(utility), signalFiles)).toEqual(
+      [],
+    );
+  });
+
+  it("detect shadow, accent, and icon violations", () => {
+    for (const sample of [
+      "shadow-xs",
+      "hover:shadow-[0_0_0_1px_var(--border)]",
+      "md:peer-data-[variant=inset]:shadow-sm",
+    ]) {
+      expect(isShadowUtility(baseUtility(sample)), sample).toBe(true);
+    }
+    expect(isShadowUtility(baseUtility("shadow-none"))).toBe(false);
+    expect(utilities('"transition-[color,box-shadow]"').some(isShadowUtility)).toBe(false);
+    for (const sample of ["hover:text-accent-foreground", "focus:bg-accent", "dark:hover:bg-accent/50"]) {
+      expect(isAccentColorUtility(baseUtility(sample)), sample).toBe(true);
+    }
+    expect(isAccentColorUtility(baseUtility("hover:bg-sidebar-accent"))).toBe(false);
+  });
+
+  it("contain no `any` and no `@ts-ignore` (AC-B3)", () => {
+    const sourceFiles = listFiles(SRC_ROOT).filter(
+      (path) => /\.tsx?$/.test(path) && !path.endsWith("routeTree.gen.ts"),
+    );
+    const violations = sourceFiles.filter((path) =>
+      /:\s*any\b|\bas any\b|<any>|@ts-ignore|@ts-nocheck/.test(readSource(path)),
+    );
+    expect(violations).toEqual([]);
+  });
+});

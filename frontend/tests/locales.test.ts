@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vitest";
+
+import enUS from "@/locales/en-US.json";
+import ptBR from "@/locales/pt-BR.json";
+import { IDENTICAL_TRANSLATION_ALLOWLIST } from "@/locales/translation-allowlist";
+
+import { FRONTEND_ROOT, listFiles, readSource } from "./source-files";
+
+const NAMESPACES = ["common", "nav", "shell", "overview", "auth", "errors", "locale", "theme"];
+
+function flatten(value: unknown, prefix = ""): Map<string, string> {
+  const entries = new Map<string, string>();
+  if (typeof value === "string") {
+    entries.set(prefix, value);
+    return entries;
+  }
+  if (value && typeof value === "object") {
+    for (const [key, child] of Object.entries(value)) {
+      for (const [path, text] of flatten(child, prefix ? `${prefix}.${key}` : key)) {
+        entries.set(path, text);
+      }
+    }
+  }
+  return entries;
+}
+
+const english = flatten(enUS);
+const portuguese = flatten(ptBR);
+
+describe("locale bundles", () => {
+  it("have exactly the same key set (i18n rule 5)", () => {
+    const missingInPortuguese = [...english.keys()].filter((key) => !portuguese.has(key));
+    const extraInPortuguese = [...portuguese.keys()].filter((key) => !english.has(key));
+    expect(missingInPortuguese).toEqual([]);
+    expect(extraInPortuguese).toEqual([]);
+  });
+
+  it("translate every pt-BR value except the allowlisted ones (i18n rule 6)", () => {
+    const untranslated = [...english]
+      .filter(([key, text]) => portuguese.get(key) === text)
+      .map(([key]) => key)
+      .filter((key) => !IDENTICAL_TRANSLATION_ALLOWLIST.includes(key));
+    expect(untranslated).toEqual([]);
+  });
+
+  it("keep the allowlist free of stale keys", () => {
+    expect(IDENTICAL_TRANSLATION_ALLOWLIST.filter((key) => !english.has(key))).toEqual([]);
+  });
+
+  it("namespace every key by area (i18n rule 4)", () => {
+    const outside = [...english.keys()].filter((key) => !NAMESPACES.includes(key.split(".")[0] ?? ""));
+    expect(outside).toEqual([]);
+  });
+
+  it("have no empty values", () => {
+    const empty = [...english, ...portuguese].filter(([, text]) => text.trim() === "").map(([key]) => key);
+    expect(empty).toEqual([]);
+  });
+
+  it("never translate brand names (i18n rule 9)", () => {
+    expect(portuguese.get("common.appName")).toBe("Talvoro");
+    expect(english.get("common.appName")).toBe("Talvoro");
+  });
+
+  it("list each locale by its own name in both bundles (i18n rule 3)", () => {
+    // The pt-BR self-name comes from CLDR, so no Portuguese literal lives in this file.
+    const language = new Intl.DisplayNames(["pt-BR"], { type: "language" }).of("pt") ?? "";
+    const region = new Intl.DisplayNames(["pt-BR"], { type: "region" }).of("BR") ?? "";
+    const portugueseSelfName = `${language.charAt(0).toLocaleUpperCase("pt-BR")}${language.slice(1)} (${region})`;
+    expect(english.get("locale.en-US")).toBe("English (US)");
+    expect(english.get("locale.pt-BR")).toBe(portugueseSelfName);
+    expect(portuguese.get("locale.en-US")).toBe(english.get("locale.en-US"));
+    expect(portuguese.get("locale.pt-BR")).toBe(english.get("locale.pt-BR"));
+  });
+
+  it("keep non-English text inside the locale bundles only (English-only rule)", () => {
+    // Non-ASCII letters (accented Latin letters, for example) signal translated copy; punctuation is fine.
+    const codeFiles = ["src", "tests", "e2e"]
+      .flatMap((dir) => listFiles(`${FRONTEND_ROOT}/${dir}`))
+      .filter((path) => /\.(?:ts|tsx)$/.test(path));
+    const violations = codeFiles.flatMap((path) =>
+      readSource(path)
+        .split("\n")
+        .flatMap((line, index) => (/[^\p{ASCII}\P{L}]/u.test(line) ? [`${path}:${index + 1}`] : [])),
+    );
+    expect(codeFiles.length).toBeGreaterThan(0);
+    expect(violations).toEqual([]);
+  });
+});

@@ -1,0 +1,49 @@
+{
+  "common": {
+    "appName": "Talvoro",
+    "description": "Open-source, consent-first AI recruiting built for global engineering and people teams.",
+    "titleTemplate": "{{page}} · Talvoro"
+  },
+  "nav": {
+    "groups": {
+      "workspace": "Workspace"
+    },
+    "overview": "Overview",
+    "jobs": "Jobs",
+    "candidates": "Candidates",
+    "pipeline": "Pipeline",
+    "interviews": "Interviews",
+    "inbox": "Inbox",
+    "documents": "Documents",
+    "settings": "Settings"
+  },
+  "shell": {
+    "home": "Talvoro home",
+    "navigationLabel": "Main navigation",
+    "mobileNavigationDescription": "Links to every Talvoro workspace page.",
+    "toggleSidebar": "Toggle sidebar",
+    "breadcrumbLabel": "Breadcrumb"
+  },
+  "overview": {
+    "empty": {
+      "title": "Welcome to Talvoro",
+      "description": "Your hiring workspace is ready. Jobs, candidates, and interviews will show up here."
+    }
+  },
+  "errors": {
+    "notFound": {
+      "title": "Page not found",
+      "description": "This page does not exist or was moved.",
+      "backHome": "Go to Overview"
+    }
+  },
+  "theme": {
+    "switchToDark": "Switch to dark theme",
+    "switchToLight": "Switch to light theme"
+  },
+  "locale": {
+    "switcherLabel": "Language: {{locale}}",
+    "en-US": "English (US)",
+    "pt-BR": "Português (Brasil)"
+  }
+}
