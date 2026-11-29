@@ -6,13 +6,16 @@ use std::time::Duration;
 
 use ats_api::app::{self, LayerConfig};
 use ats_api::error::{ApiError, ApiJson, FieldError};
+use ats_core::db::{self, DbError};
+use ats_core::testing::TestDatabase;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use axum::http::Request;
 use axum::routing::{get, post};
 use common::{CapturedLogs, get as get_uri, send};
 use serde::Deserialize;
+use sqlx::PgPool;
 
 const CAUSE: &str = "cause text from host db.internal for user admin";
 
@@ -228,9 +231,12 @@ async fn a_handler_panic_is_internal_error_without_the_panic_text() {
         "/panic",
     );
     assert!(!response.text.contains("db.internal"), "{}", response.text);
+    // The panic payload stays out of the log too; `tests/panic_hook.rs` proves it with the
+    // process-wide hook installed.
     assert!(
         !logs.contents().contains("db.internal"),
-        "panic payload never logged"
+        "{}",
+        logs.contents()
     );
 }
 
@@ -255,9 +261,106 @@ async fn a_5xx_body_hides_the_cause_and_its_log_line_has_the_trace_id() {
     assert!(line.contains("ERROR"), "{line}");
     assert!(line.contains("trace-5xx-check"), "{line}");
     assert!(
-        line.contains(CAUSE),
-        "the cause is logged for operators: {line}"
+        line.contains("problem_type=\"urn:talvoro:problem:internal-error\""),
+        "{line}"
     );
+    assert!(line.contains("cause=internal error: <redacted>"), "{line}");
+    for planted in ["db.internal", "admin", CAUSE] {
+        assert!(!logs.contains(planted), "foreign cause text logged: {logs}");
+    }
+}
+
+/// Fails with a real PostgreSQL error whose message and detail echo the input values.
+async fn leaky_database_error(State(pool): State<PgPool>, Path(case): Path<String>) -> ApiError {
+    let err = match case.as_str() {
+        "cast" => sqlx::query("SELECT 'planted-secret-value'::int")
+            .execute(&pool)
+            .await
+            .expect_err("the cast fails"),
+        "unique" => {
+            sqlx::query(
+                "CREATE TABLE leak_probe (email text CONSTRAINT leak_probe_email_key UNIQUE)",
+            )
+            .execute(&pool)
+            .await
+            .expect("create table");
+            for _ in 0..2 {
+                if let Err(err) = sqlx::query("INSERT INTO leak_probe VALUES ('ana@example.com')")
+                    .execute(&pool)
+                    .await
+                {
+                    return ApiError::from(DbError::from(err));
+                }
+            }
+            panic!("the second insert violates the constraint");
+        }
+        other => panic!("unknown case {other}"),
+    };
+    ApiError::from(DbError::from(err))
+}
+
+async fn database_error_log(case: &str) -> String {
+    let test_db = TestDatabase::create().await;
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    let routes = Router::new()
+        .route("/db/{case}", get(leaky_database_error))
+        .with_state(pool.clone());
+    let router = app::with_layers(routes, LayerConfig::default());
+    let logs = CapturedLogs::default();
+    let guard = logs.install();
+    let request = Request::get(format!("/db/{case}"))
+        .header("x-request-id", "trace-db-check")
+        .body(Body::empty())
+        .unwrap();
+
+    let response = send(&router, request).await;
+
+    drop(guard);
+    pool.close().await;
+    response.assert_problem(
+        "urn:talvoro:problem:internal-error",
+        "Internal Error",
+        500,
+        &format!("/db/{case}"),
+    );
+    let logs = logs.contents();
+    logs.lines()
+        .find(|line| line.contains("request failed"))
+        .unwrap_or_else(|| panic!("no error line in: {logs}"))
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_database_error_logs_its_classification_and_never_the_driver_message() {
+    let line = database_error_log("cast").await;
+
+    assert!(line.contains("trace-db-check"), "{line}");
+    assert!(
+        line.contains("cause=internal error: a database operation failed: database error"),
+        "{line}"
+    );
+    assert!(line.contains("db_error=\"database\""), "{line}");
+    assert!(line.contains("sqlstate=\"22P02\""), "{line}");
+    assert!(!line.contains("planted-secret-value"), "{line}");
+    assert!(!line.contains("invalid input syntax"), "{line}");
+}
+
+#[tokio::test]
+async fn a_constraint_violation_logs_the_constraint_and_table_but_not_the_value() {
+    let line = database_error_log("unique").await;
+
+    assert!(line.contains("sqlstate=\"23505\""), "{line}");
+    assert!(
+        line.contains("db_error_kind=\"unique_violation\""),
+        "{line}"
+    );
+    assert!(
+        line.contains("constraint=\"leak_probe_email_key\""),
+        "{line}"
+    );
+    assert!(line.contains("table=\"leak_probe\""), "{line}");
+    assert!(!line.contains("ana@example.com"), "{line}");
+    assert!(!line.contains("already exists"), "{line}");
 }
 
 #[tokio::test]

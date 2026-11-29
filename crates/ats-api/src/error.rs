@@ -5,7 +5,8 @@
 //! The [`problem_details`] middleware completes every error response: it adds `instance` (the
 //! request path) and `trace_id` (the request ID), converts framework errors (unknown route, wrong
 //! method, oversized body, panic) that are not Problem Details yet, and logs the cause of every
-//! `5xx` once, at `error` level, without putting it in the response.
+//! `5xx` once, at `error` level, without putting it in the response. The log line carries a
+//! [`SafeCause`], never the driver or client message.
 
 use std::fmt;
 use std::sync::Arc;
@@ -22,6 +23,7 @@ use serde::de::DeserializeOwned;
 
 use crate::health::Check;
 use crate::request_id::RequestId;
+use crate::safe_cause::SafeCause;
 
 /// The media type of every error response.
 pub const PROBLEM_JSON: &str = "application/problem+json";
@@ -273,11 +275,18 @@ pub async fn problem_details(request: Request, next: Next) -> Response {
     };
 
     if error.status().is_server_error() {
+        let cause = SafeCause::of(error.as_ref());
         tracing::error!(
             trace_id = trace_id.as_deref().unwrap_or("-"),
             status = error.status().as_u16(),
             problem_type = error.problem_type(),
-            cause = %ErrorChain(error.as_ref()),
+            cause = %cause.summary,
+            db_error = cause.db_error,
+            db_error_kind = cause.db_error_kind,
+            sqlstate = cause.sqlstate.as_deref(),
+            constraint = cause.constraint.as_deref(),
+            table = cause.table.as_deref(),
+            io_kind = cause.io_kind.as_deref(),
             "request failed"
         );
     }
@@ -301,7 +310,7 @@ fn from_bare_status(status: StatusCode) -> ApiError {
 }
 
 #[derive(Debug)]
-struct BareStatus(StatusCode);
+pub(crate) struct BareStatus(StatusCode);
 
 impl fmt::Display for BareStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -311,21 +320,6 @@ impl fmt::Display for BareStatus {
 
 impl std::error::Error for BareStatus {}
 
-/// Formats an error with its `source()` chain for the server log.
-struct ErrorChain<'a>(&'a (dyn std::error::Error + 'static));
-
-impl fmt::Display for ErrorChain<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)?;
-        let mut source = self.0.source();
-        while let Some(err) = source {
-            write!(f, ": {err}")?;
-            source = err.source();
-        }
-        Ok(())
-    }
-}
-
 fn is_problem_json(headers: &HeaderMap) -> bool {
     headers
         .get(CONTENT_TYPE)
@@ -333,10 +327,28 @@ fn is_problem_json(headers: &HeaderMap) -> bool {
         .is_some_and(|v| v.starts_with(PROBLEM_JSON))
 }
 
+/// The cause of the `500` for a handler panic. It carries no part of the panic payload.
+#[derive(Debug, thiserror::Error)]
+#[error("a request handler panicked")]
+pub(crate) struct HandlerPanicked;
+
 /// The response for a handler panic. The panic payload is never logged or returned: it may
 /// contain request data.
 pub fn panic_response(_payload: Box<dyn std::any::Any + Send + 'static>) -> Response {
-    ApiError::internal("a request handler panicked").into_response()
+    ApiError::internal(HandlerPanicked).into_response()
+}
+
+/// Replaces the process-wide panic hook. The default hook prints the panic message, which may
+/// contain request data; this one logs the location only, at `error` level. The panicking
+/// request still gets a `500` Problem Details response from [`panic_response`].
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_default();
+        tracing::error!(location, "panic");
+    }));
 }
 
 /// A JSON body extractor whose every rejection is an [`ApiError`]:

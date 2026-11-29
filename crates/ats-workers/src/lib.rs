@@ -2,7 +2,9 @@
 //!
 //! Workers share the API's connection pool and the `underway` schema that
 //! [`ats_core::db::migrate`] creates. They wait on PostgreSQL notifications for new tasks and stop
-//! when [`Workers::shutdown`] is called (REL-03).
+//! when [`Workers::shutdown`] is called (REL-03). Inside Underway, each worker also re-checks the
+//! queue once a minute in case it missed a notification, and a scheduler loop per queue enqueues
+//! cron-scheduled tasks; Talvoro adds no polling loop of its own.
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;

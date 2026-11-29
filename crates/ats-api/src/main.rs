@@ -76,15 +76,7 @@ fn init_logging() {
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .init();
-    // The default hook prints the panic message, which may contain request data. Log the
-    // location only; the panicking request still gets a 500 Problem Details response.
-    std::panic::set_hook(Box::new(|info| {
-        let location = info
-            .location()
-            .map(|l| format!("{}:{}", l.file(), l.line()))
-            .unwrap_or_default();
-        tracing::error!(location, "panic");
-    }));
+    ats_api::error::install_panic_hook();
 }
 
 async fn shutdown_signal() {

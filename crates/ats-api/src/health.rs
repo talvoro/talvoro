@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::app::AppState;
 use crate::error::ApiError;
+use crate::safe_cause::SafeCause;
 
 /// Per-check timeouts. The checks run concurrently, so `/readyz` answers within the largest one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +69,7 @@ pub async fn readyz(State(state): State<AppState>) -> Result<Json<Value>, ApiErr
     }
 }
 
-async fn run_check<E: std::fmt::Display>(
+async fn run_check<E: std::error::Error + 'static>(
     name: &'static str,
     timeout: Duration,
     check: impl Future<Output = Result<bool, E>>,
@@ -80,7 +81,16 @@ async fn run_check<E: std::fmt::Display>(
             CheckStatus::Fail
         }
         Ok(Err(err)) => {
-            tracing::warn!(check = name, error = %err, "readiness check failed");
+            let cause = SafeCause::of(&err);
+            tracing::warn!(
+                check = name,
+                cause = %cause.summary,
+                db_error = cause.db_error,
+                db_error_kind = cause.db_error_kind,
+                sqlstate = cause.sqlstate.as_deref(),
+                io_kind = cause.io_kind.as_deref(),
+                "readiness check failed"
+            );
             CheckStatus::Fail
         }
         Err(_) => {
@@ -98,6 +108,50 @@ async fn run_check<E: std::fmt::Display>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone, Default)]
+    struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Logs {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("lock").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_logs_the_classification_and_never_the_driver_text() {
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let driver_error =
+            sqlx::Error::Protocol("unexpected reply from db.internal for admin".into());
+
+        let check = run_check("database", Duration::from_secs(1), async {
+            Err::<bool, _>(ats_core::db::DbError::from(driver_error))
+        })
+        .await;
+
+        assert_eq!(check.status, CheckStatus::Fail);
+        let logs = String::from_utf8(logs.0.lock().expect("lock").clone()).expect("utf-8");
+        assert!(logs.contains("readiness check failed"), "{logs}");
+        assert!(logs.contains("check=\"database\""), "{logs}");
+        assert!(
+            logs.contains("cause=a database operation failed: protocol error"),
+            "{logs}"
+        );
+        assert!(logs.contains("db_error=\"protocol\""), "{logs}");
+        assert!(!logs.contains("db.internal"), "{logs}");
+        assert!(!logs.contains("admin"), "{logs}");
+    }
 
     #[test]
     fn default_timeouts_keep_readyz_under_three_seconds() {
