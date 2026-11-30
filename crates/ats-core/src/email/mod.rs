@@ -1,0 +1,429 @@
+//! Transactional email (spec §5.7).
+//!
+//! Every value that becomes a header is validated when it is constructed: a [`Mailbox`], an
+//! [`IdempotencyKey`], an [`EmailTag`], and the subject of an [`OutboundEmail`]. A CR or LF in
+//! any of them is [`EmailError::InvalidHeader`], so header injection is impossible by
+//! construction and no sender ever opens a connection for an invalid message. The bodies are
+//! free text; they never become headers.
+//!
+//! The sender address comes only from configuration (`EMAIL_FROM`), never from the caller.
+//! Every message carries a unique `Message-ID` and the [`IDEMPOTENCY_HEADER`].
+//!
+//! Senders log one line per send with the message ID, the idempotency key, the recipient
+//! count, and the outcome. No log line, error, or `Debug` output contains an address, a display
+//! name, the subject, or a body (REL-08).
+
+mod mime;
+mod recording;
+mod resend;
+mod settings;
+mod smtp;
+
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+
+pub use recording::{RecordedEmail, RecordingEmailSender};
+pub use resend::{ResendSender, ResendSettings};
+pub use settings::{EmailBackend, EmailSettings};
+pub use smtp::{SmtpCredentials, SmtpSender, SmtpSettings, SmtpTls};
+
+/// A boxed, sendable future, so [`EmailSender`] can be used as `dyn EmailSender`.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The header that carries [`OutboundEmail::idempotency_key`] on every message.
+pub const IDEMPOTENCY_HEADER: &str = "X-Talvoro-Idempotency-Key";
+/// The most recipients one message may have.
+pub const MAX_RECIPIENTS: usize = 50;
+/// The longest subject, in characters (the RFC 5322 line limit).
+pub const MAX_SUBJECT_CHARS: usize = 998;
+/// The longest display name, in characters.
+pub const MAX_DISPLAY_NAME_CHARS: usize = 256;
+/// The longest idempotency key, tag name, or tag value, in characters.
+pub const MAX_KEY_CHARS: usize = 256;
+/// The longest address (RFC 5321 path limit minus the angle brackets).
+const MAX_ADDRESS_CHARS: usize = 254;
+const MAX_LOCAL_PART_CHARS: usize = 64;
+
+/// Every way building or sending a message can fail. `Display` is fixed text: an error never
+/// contains an address, a subject, a body, or a provider's message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum EmailError {
+    /// An address is not valid, or a message has no recipient or more than
+    /// [`MAX_RECIPIENTS`].
+    #[error("an email address is invalid or the recipient count is out of range")]
+    InvalidAddress,
+    /// A header value contains CR, LF, or another control character, or is too long.
+    #[error("an email header value is invalid")]
+    InvalidHeader,
+    /// The server or provider refused the message. `permanent` is false when the same message
+    /// may succeed later.
+    #[error("the email was rejected")]
+    Rejected { permanent: bool },
+    /// The server or provider is unreachable or failed on its side (transient).
+    #[error("the email service is unavailable")]
+    Unavailable,
+    /// The sender is not configured, or the provider rejected its credentials.
+    #[error("email sending is not configured")]
+    NotConfigured,
+}
+
+impl EmailError {
+    /// A short, stable name for logs and metrics.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::InvalidAddress => "invalid_address",
+            Self::InvalidHeader => "invalid_header",
+            Self::Rejected { permanent: true } => "rejected_permanent",
+            Self::Rejected { permanent: false } => "rejected_transient",
+            Self::Unavailable => "unavailable",
+            Self::NotConfigured => "not_configured",
+        }
+    }
+}
+
+/// A validated address with an optional display name. `Debug` is redacted; there is no
+/// `Display`, so a mailbox cannot end up in a log line by accident.
+///
+/// Addresses are ASCII (`local@domain`, with no spaces or control characters); internationalized
+/// addresses need SMTPUTF8, which is out of scope.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Mailbox {
+    address: String,
+    display_name: Option<String>,
+}
+
+impl Mailbox {
+    /// A bare address.
+    pub fn new(address: &str) -> Result<Self, EmailError> {
+        Ok(Self {
+            address: validate_address(address)?,
+            display_name: None,
+        })
+    }
+
+    /// An address with a display name. A name with a control character (CR, LF, …), an empty
+    /// name, or one over [`MAX_DISPLAY_NAME_CHARS`] is [`EmailError::InvalidHeader`].
+    pub fn with_name(address: &str, display_name: &str) -> Result<Self, EmailError> {
+        let address = validate_address(address)?;
+        let chars = display_name.chars().count();
+        if chars == 0 || chars > MAX_DISPLAY_NAME_CHARS || has_control(display_name) {
+            return Err(EmailError::InvalidHeader);
+        }
+        Ok(Self {
+            address,
+            display_name: Some(display_name.to_owned()),
+        })
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn display_name(&self) -> Option<&str> {
+        self.display_name.as_deref()
+    }
+
+    /// The part after the `@`.
+    pub fn domain(&self) -> &str {
+        self.address
+            .rsplit_once('@')
+            .map(|(_, domain)| domain)
+            .unwrap_or_default()
+    }
+
+    /// Parses `EMAIL_FROM`: `local@domain` or `Display Name <local@domain>`, the name
+    /// optionally in double quotes.
+    pub(crate) fn parse_from(raw: &str) -> Result<Self, EmailError> {
+        let raw = raw.trim();
+        let Some(rest) = raw.strip_suffix('>') else {
+            return Self::new(raw);
+        };
+        let (name, address) = rest.rsplit_once('<').ok_or(EmailError::InvalidAddress)?;
+        let name = name.trim();
+        let name = name
+            .strip_prefix('"')
+            .and_then(|n| n.strip_suffix('"'))
+            .unwrap_or(name);
+        if name.is_empty() {
+            Self::new(address)
+        } else {
+            Self::with_name(address, name)
+        }
+    }
+}
+
+impl fmt::Debug for Mailbox {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Mailbox([REDACTED])")
+    }
+}
+
+fn has_control(value: &str) -> bool {
+    value.chars().any(char::is_control)
+}
+
+fn validate_address(raw: &str) -> Result<String, EmailError> {
+    let invalid = EmailError::InvalidAddress;
+    if raw.is_empty() || raw.len() > MAX_ADDRESS_CHARS || !raw.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(invalid);
+    }
+    let (local, domain) = raw.rsplit_once('@').ok_or(invalid)?;
+    if local.is_empty() || local.len() > MAX_LOCAL_PART_CHARS || domain.is_empty() {
+        return Err(invalid);
+    }
+    // The same rules the SMTP library applies when it writes the envelope.
+    raw.parse::<lettre::Address>().map_err(|_| invalid)?;
+    Ok(raw.to_owned())
+}
+
+/// The key that makes a send idempotent: printable ASCII without spaces, 1 to
+/// [`MAX_KEY_CHARS`] characters. It is sent in [`IDEMPOTENCY_HEADER`] and, for Resend, as
+/// `Idempotency-Key`. It is logged, so it must never contain personal data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdempotencyKey(String);
+
+impl IdempotencyKey {
+    pub fn new(key: &str) -> Result<Self, EmailError> {
+        if key.is_empty() || key.len() > MAX_KEY_CHARS || !key.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(EmailError::InvalidHeader);
+        }
+        Ok(Self(key.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A provider tag for analytics: name and value of 1 to [`MAX_KEY_CHARS`] ASCII letters,
+/// digits, `_`, or `-`. Resend receives tags; SMTP does not send them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailTag {
+    name: String,
+    value: String,
+}
+
+impl EmailTag {
+    pub fn new(name: &str, value: &str) -> Result<Self, EmailError> {
+        let valid = |s: &str| {
+            !s.is_empty()
+                && s.len() <= MAX_KEY_CHARS
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        };
+        if valid(name) && valid(value) {
+            Ok(Self {
+                name: name.to_owned(),
+                value: value.to_owned(),
+            })
+        } else {
+            Err(EmailError::InvalidHeader)
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+}
+
+/// A message to send. Construction validates everything a sender needs, so a value of this type
+/// can always be sent; `text_body` is required and `html_body` turns the message into
+/// `multipart/alternative`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OutboundEmail {
+    to: Vec<Mailbox>,
+    reply_to: Option<Mailbox>,
+    subject: String,
+    text_body: String,
+    html_body: Option<String>,
+    idempotency_key: IdempotencyKey,
+    tags: Vec<EmailTag>,
+}
+
+impl OutboundEmail {
+    /// Zero or more than [`MAX_RECIPIENTS`] recipients is [`EmailError::InvalidAddress`]; a
+    /// subject with a control character (CR, LF, …) or over [`MAX_SUBJECT_CHARS`] characters is
+    /// [`EmailError::InvalidHeader`].
+    pub fn new(
+        to: Vec<Mailbox>,
+        subject: impl Into<String>,
+        text_body: impl Into<String>,
+        idempotency_key: IdempotencyKey,
+    ) -> Result<Self, EmailError> {
+        if to.is_empty() || to.len() > MAX_RECIPIENTS {
+            return Err(EmailError::InvalidAddress);
+        }
+        let subject = subject.into();
+        if subject.chars().count() > MAX_SUBJECT_CHARS || has_control(&subject) {
+            return Err(EmailError::InvalidHeader);
+        }
+        Ok(Self {
+            to,
+            reply_to: None,
+            subject,
+            text_body: text_body.into(),
+            html_body: None,
+            idempotency_key,
+            tags: Vec::new(),
+        })
+    }
+
+    pub fn with_html_body(mut self, html_body: impl Into<String>) -> Self {
+        self.html_body = Some(html_body.into());
+        self
+    }
+
+    pub fn with_reply_to(mut self, reply_to: Mailbox) -> Self {
+        self.reply_to = Some(reply_to);
+        self
+    }
+
+    pub fn with_tags(mut self, tags: Vec<EmailTag>) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    pub fn to(&self) -> &[Mailbox] {
+        &self.to
+    }
+
+    pub fn reply_to(&self) -> Option<&Mailbox> {
+        self.reply_to.as_ref()
+    }
+
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    pub fn text_body(&self) -> &str {
+        &self.text_body
+    }
+
+    pub fn html_body(&self) -> Option<&str> {
+        self.html_body.as_deref()
+    }
+
+    pub fn idempotency_key(&self) -> &IdempotencyKey {
+        &self.idempotency_key
+    }
+
+    pub fn tags(&self) -> &[EmailTag] {
+        &self.tags
+    }
+}
+
+/// Shows counts and the idempotency key only.
+impl fmt::Debug for OutboundEmail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const REDACTED: &str = "[REDACTED]";
+        f.debug_struct("OutboundEmail")
+            .field("recipients", &self.to.len())
+            .field("reply_to", &self.reply_to.as_ref().map(|_| REDACTED))
+            .field("subject", &format_args!("{REDACTED}"))
+            .field("text_body", &format_args!("{REDACTED}"))
+            .field("html_body", &self.html_body.as_ref().map(|_| REDACTED))
+            .field("idempotency_key", &self.idempotency_key.as_str())
+            .field("tags", &self.tags.len())
+            .finish()
+    }
+}
+
+/// A message the server or provider accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentEmail {
+    /// The `Message-ID` header of the message, without the angle brackets
+    /// (`<random>@<sender domain>`).
+    pub message_id: String,
+}
+
+/// Sends transactional email. Implementations never retry: a caller (usually a durable job)
+/// retries `Unavailable` and `Rejected { permanent: false }` with the same idempotency key.
+pub trait EmailSender: Send + Sync {
+    fn send(&self, email: OutboundEmail) -> BoxFuture<'_, Result<SentEmail, EmailError>>;
+}
+
+/// A new, unique `Message-ID` value (without angle brackets) in the sender's domain.
+pub(crate) fn new_message_id(from: &Mailbox) -> String {
+    format!("{}@{}", uuid::Uuid::new_v4().simple(), from.domain())
+}
+
+/// The one log line of a send: IDs, counts, and the outcome only.
+pub(crate) fn log_send(
+    backend: &'static str,
+    message_id: &str,
+    email: &OutboundEmail,
+    result: &Result<SentEmail, EmailError>,
+) {
+    let recipients = email.to().len();
+    let idempotency_key = email.idempotency_key().as_str();
+    match result {
+        Ok(_) => tracing::info!(
+            backend,
+            %message_id,
+            %idempotency_key,
+            recipients,
+            outcome = "sent",
+            "email send finished"
+        ),
+        Err(err) => tracing::warn!(
+            backend,
+            %message_id,
+            %idempotency_key,
+            recipients,
+            outcome = err.kind(),
+            "email send finished"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn email_from_accepts_a_bare_address_or_a_named_one() {
+        let bare = Mailbox::parse_from(" no-reply@talvoro.test ").unwrap();
+        assert_eq!(bare.address(), "no-reply@talvoro.test");
+        assert_eq!(bare.display_name(), None);
+        let named = Mailbox::parse_from("Talvoro <no-reply@talvoro.test>").unwrap();
+        assert_eq!(named.address(), "no-reply@talvoro.test");
+        assert_eq!(named.display_name(), Some("Talvoro"));
+        let quoted = Mailbox::parse_from("\"Talvoro, Inc.\" <no-reply@talvoro.test>").unwrap();
+        assert_eq!(quoted.display_name(), Some("Talvoro, Inc."));
+        assert_eq!(quoted.domain(), "talvoro.test");
+        assert!(Mailbox::parse_from("Talvoro no-reply@talvoro.test>").is_err());
+        assert!(Mailbox::parse_from("<>").is_err());
+    }
+
+    #[test]
+    fn message_ids_are_unique_and_in_the_sender_domain() {
+        let from = Mailbox::new("no-reply@talvoro.test").unwrap();
+        let a = new_message_id(&from);
+        let b = new_message_id(&from);
+        assert_ne!(a, b);
+        assert!(a.ends_with("@talvoro.test"), "{a}");
+        assert!(a.bytes().all(|b| b.is_ascii_graphic()) && !a.contains(['<', '>']));
+    }
+
+    #[test]
+    fn error_text_is_fixed() {
+        for err in [
+            EmailError::InvalidAddress,
+            EmailError::InvalidHeader,
+            EmailError::Rejected { permanent: true },
+            EmailError::Rejected { permanent: false },
+            EmailError::Unavailable,
+            EmailError::NotConfigured,
+        ] {
+            assert!(!err.to_string().is_empty());
+            assert!(!err.kind().is_empty());
+        }
+    }
+}

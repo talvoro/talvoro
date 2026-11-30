@@ -1,0 +1,128 @@
+//! Spec §6 S6, AC 5: `ResendSender` contract tests. A mock Resend API on `127.0.0.1:0` serves
+//! the recorded responses in `tests/fixtures/email/resend/`; the request body is compared with
+//! the committed snapshot `request_send.json`. The fixtures were written by hand from the
+//! provider's documented formats: no account and no real key were used.
+
+mod email_support;
+
+use std::collections::BTreeMap;
+
+use ats_core::email::{EmailError, EmailSender, IDEMPOTENCY_HEADER, Mailbox, ResendSender};
+use axum::http::Method;
+use email_support::*;
+use serde_json::Value;
+
+/// Compares the request body with the committed snapshot, after replacing the random
+/// `Message-ID` with a placeholder. With `TALVORO_UPDATE_SNAPSHOTS=1`, writes it instead
+/// (review the diff before committing it).
+fn assert_request_snapshot(body: &[u8], message_id: &str) {
+    let mut actual: Value = serde_json::from_slice(body).expect("the request body is JSON");
+    let header = actual["headers"]["Message-ID"].take();
+    assert_eq!(header, Value::String(format!("<{message_id}>")));
+    actual["headers"]["Message-ID"] = Value::String(MESSAGE_ID_PLACEHOLDER.to_owned());
+    let path = fixtures_dir().join("request_send.json");
+    let pretty = format!("{}\n", serde_json::to_string_pretty(&actual).unwrap());
+    if std::env::var("TALVORO_UPDATE_SNAPSHOTS").as_deref() == Ok("1") {
+        std::fs::write(&path, &pretty).unwrap();
+        return;
+    }
+    let committed: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("snapshot")).unwrap();
+    assert_eq!(
+        committed,
+        actual,
+        "the request differs from {}; actual:\n{pretty}",
+        path.display()
+    );
+}
+
+/// AC 5 (success): the snapshotted request with the key only in `Authorization` and the
+/// idempotency key in `Idempotency-Key`, mapped to `SentEmail`.
+#[tokio::test]
+async fn success_sends_the_snapshotted_request_and_returns_the_message_id() {
+    let mock = MockResend::start(Fixture::load("success")).await;
+
+    let sent = sender(&mock).send(email()).await.expect("sent");
+
+    assert!(sent.message_id.ends_with("@talvoro.test"), "{sent:?}");
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.method, Method::POST);
+    assert_eq!(request.target, "/emails");
+    assert_eq!(request.header("content-type"), Some("application/json"));
+    assert_eq!(
+        request.header("authorization"),
+        Some(format!("Bearer {TEST_KEY}").as_str())
+    );
+    assert_eq!(request.header("idempotency-key"), Some("invite-0f3e9a"));
+    let elsewhere: Vec<_> = request
+        .headers
+        .iter()
+        .filter(|(n, v)| n != "authorization" && v.contains(TEST_KEY))
+        .collect();
+    assert!(elsewhere.is_empty(), "{elsewhere:?}");
+    assert!(!String::from_utf8_lossy(&request.body).contains(TEST_KEY));
+    assert_request_snapshot(&request.body, &sent.message_id);
+    let body: Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(body["headers"][IDEMPOTENCY_HEADER], "invite-0f3e9a");
+}
+
+/// AC 5 (failures): each recorded response maps by its status alone, and no error carries
+/// the provider's message.
+#[tokio::test]
+async fn recorded_failures_map_by_status() {
+    for (fixture, expected) in [
+        ("invalid_key", EmailError::NotConfigured),
+        ("rate_limited", EmailError::Unavailable),
+        ("validation_error", EmailError::Rejected { permanent: true }),
+    ] {
+        let mock = MockResend::start(Fixture::load(fixture)).await;
+        let err = sender(&mock).send(email()).await.unwrap_err();
+        assert_eq!(err, expected, "{fixture}");
+        assert_eq!(mock.requests().len(), 1, "{fixture}: never retried");
+        let text = format!("{err} {err:?}");
+        assert!(!text.contains("PROVIDER-MESSAGE"), "{fixture}: {text}");
+    }
+}
+
+/// Statuses without a fixture: other client errors are permanent, conflicts and server
+/// failures are not.
+#[tokio::test]
+async fn other_statuses_map_by_class() {
+    for (status, expected) in [
+        (400, EmailError::Rejected { permanent: true }),
+        (401, EmailError::NotConfigured),
+        (409, EmailError::Rejected { permanent: false }),
+        (451, EmailError::Rejected { permanent: true }),
+        (500, EmailError::Unavailable),
+        (503, EmailError::Unavailable),
+    ] {
+        let mock = MockResend::start(Fixture {
+            status,
+            headers: BTreeMap::new(),
+            body: serde_json::json!({"message": "PROVIDER-MESSAGE"}),
+        })
+        .await;
+        assert_eq!(
+            sender(&mock).send(email()).await.unwrap_err(),
+            expected,
+            "{status}"
+        );
+    }
+}
+
+/// A Resend API that is not listening is `Unavailable`.
+#[tokio::test]
+async fn an_unreachable_api_is_unavailable() {
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let port = reserved.local_addr().unwrap().port();
+    let from = Mailbox::new("no-reply@talvoro.test").unwrap();
+    let sender = ResendSender::direct(&settings(format!("http://127.0.0.1:{port}")), from).unwrap();
+    assert_eq!(
+        sender.send(email()).await.unwrap_err(),
+        EmailError::Unavailable
+    );
+    drop(reserved);
+}

@@ -1,0 +1,23 @@
+{
+  "from": "\"Talvoro Notifications\" <no-reply@talvoro.test>",
+  "to": [
+    "\"Ana \\\"Ana\\\" Souza\" <ana.souza@example.com>",
+    "joao@example.com.br"
+  ],
+  "reply_to": [
+    "\"Rita, Recruiter\" <recruiter@example.com>"
+  ],
+  "subject": "Interview on Monday",
+  "text": "Hello Ana,\nyour interview is on Monday.",
+  "html": "<p>Hello Ana,</p>",
+  "headers": {
+    "Message-ID": "<MESSAGE-ID>",
+    "X-Talvoro-Idempotency-Key": "invite-0f3e9a"
+  },
+  "tags": [
+    {
+      "name": "kind",
+      "value": "interview_invite"
+    }
+  ]
+}

@@ -258,6 +258,79 @@ fn llm_settings_are_part_of_the_typed_configuration() {
     );
 }
 
+#[test]
+fn email_settings_are_part_of_the_typed_configuration() {
+    let base = |name: &str| match name {
+        "DATABASE_URL" => Some("postgres://user:pw@127.0.0.1:9/db".to_owned()),
+        _ => None,
+    };
+    let config = ApiConfig::from_lookup(base).expect("no email backend is fine");
+    assert_eq!(config.email, None);
+    let config = ApiConfig::from_lookup(|name| match name {
+        "EMAIL_BACKEND" => Some("smtp".to_owned()),
+        "EMAIL_FROM" => Some("Talvoro <no-reply@talvoro.test>".to_owned()),
+        "SMTP_HOST" => Some("smtp.example.com".to_owned()),
+        other => base(other),
+    })
+    .expect("config");
+    let email = config.email.expect("email settings");
+    assert_eq!(email.from.address(), "no-reply@talvoro.test");
+    assert!(matches!(
+        email.backend,
+        ats_core::email::EmailBackend::Smtp(_)
+    ));
+    assert_eq!(
+        ApiConfig::from_lookup(|name| match name {
+            "EMAIL_BACKEND" => Some("resend".to_owned()),
+            "EMAIL_FROM" => Some("no-reply@talvoro.test".to_owned()),
+            other => base(other),
+        })
+        .unwrap_err(),
+        ats_core::config::ConfigError::Missing {
+            name: "RESEND_API_KEY"
+        }
+    );
+}
+
+/// S6: an unknown `EMAIL_BACKEND` or a missing required value stops the API at startup with a
+/// fixed-text error that names the variable, never its value.
+#[test]
+fn invalid_email_settings_fail_at_startup() {
+    let db = ("DATABASE_URL", "postgres://user:pw@127.0.0.1:9/db");
+    for (envs, message) in [
+        (
+            vec![db, ("EMAIL_BACKEND", "planted-backend")],
+            "ats-api: configuration error: EMAIL_BACKEND has an invalid value",
+        ),
+        (
+            vec![
+                db,
+                ("EMAIL_BACKEND", "smtp"),
+                ("SMTP_HOST", "smtp.example.com"),
+            ],
+            "ats-api: configuration error: EMAIL_FROM is not set",
+        ),
+        (
+            vec![
+                db,
+                ("EMAIL_BACKEND", "smtp"),
+                ("EMAIL_FROM", "no-reply@talvoro.test"),
+                ("SMTP_HOST", "smtp.example.com"),
+                ("SMTP_TLS", "none"),
+                ("SMTP_PASSWORD", "planted-password"),
+                ("SMTP_USERNAME", "planted-user"),
+            ],
+            "ats-api: configuration error: SMTP_TLS has an invalid value",
+        ),
+    ] {
+        let output = api_binary(&envs, &[]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(message), "{stderr}");
+        assert!(!stderr.contains("planted"), "{stderr}");
+    }
+}
+
 #[tokio::test]
 async fn the_migrate_command_applies_migrations_and_exits() {
     let test_db = TestDatabase::create().await;

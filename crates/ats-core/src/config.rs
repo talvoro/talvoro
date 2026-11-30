@@ -52,6 +52,24 @@ pub fn parse_var<T: FromStr>(
     }
 }
 
+/// Parses a service base URL (`LLM_BASE_URL`, `RESEND_BASE_URL`, …): an absolute `http` or
+/// `https` URL without credentials, a query, or a fragment, because callers append their paths
+/// to it. Returns it without a trailing slash.
+pub fn parse_base_url(raw: &str, name: &'static str) -> Result<String, ConfigError> {
+    let url = reqwest::Url::parse(raw).map_err(|_| ConfigError::Invalid { name })?;
+    let valid = matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if valid {
+        Ok(raw.trim_end_matches('/').to_owned())
+    } else {
+        Err(ConfigError::Invalid { name })
+    }
+}
+
 /// Settings for the PostgreSQL connection pool.
 #[derive(Debug, Clone)]
 pub struct DatabaseSettings {

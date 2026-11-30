@@ -7,6 +7,7 @@ use std::time::Instant;
 use ats_core::ai::{EnvCredentialResolver, GatewaySettings};
 use ats_core::config::{ConfigError, DatabaseSettings, env_lookup, lookup_var, parse_var};
 use ats_core::db::{self, DbError};
+use ats_core::email::EmailSettings;
 use ats_workers::{WorkerError, Workers};
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, MatchedPath, Request};
@@ -34,6 +35,10 @@ pub struct ApiConfig {
     pub llm: EnvCredentialResolver,
     /// The LLM gateway limits (`LLM_RATE_PER_MINUTE`, …).
     pub llm_limits: GatewaySettings,
+    /// Transactional email (`EMAIL_BACKEND`, `EMAIL_FROM`, `SMTP_*`, `RESEND_*`). `None` when
+    /// `EMAIL_BACKEND` is unset. Parsed at startup so an unknown backend or a missing value
+    /// stops the process before it serves.
+    pub email: Option<EmailSettings>,
 }
 
 impl ApiConfig {
@@ -69,6 +74,7 @@ impl ApiConfig {
             layers: LayerConfig { max_body_bytes },
             llm: EnvCredentialResolver::from_lookup(&lookup)?,
             llm_limits: GatewaySettings::from_lookup(&lookup)?,
+            email: EmailSettings::from_lookup(&lookup)?,
         })
     }
 }

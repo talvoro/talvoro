@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::ai::adapters::{ProviderHttp, adapter_for};
 use crate::ai::provider::{LlmProvider, ProviderKind};
 use crate::ai::{BoxFuture, LlmError};
-use crate::config::{ConfigError, env_lookup, lookup_var, require_var};
+use crate::config::{ConfigError, env_lookup, lookup_var, parse_base_url, require_var};
 use crate::secret::Secret;
 
 /// The provider an organization uses, and how to reach it.
@@ -68,7 +68,7 @@ impl EnvCredentialResolver {
             lookup_var(&lookup, "LLM_API_KEY").unwrap_or_default()
         };
         let base_url = lookup_var(&lookup, "LLM_BASE_URL")
-            .map(|v| parse_base_url(v.trim()))
+            .map(|v| parse_base_url(v.trim(), "LLM_BASE_URL"))
             .transpose()?;
         let embedding_model =
             lookup_var(&lookup, "LLM_EMBEDDING_MODEL").map(|v| v.trim().to_owned());
@@ -93,24 +93,6 @@ impl EnvCredentialResolver {
     /// The adapter for `LLM_PROVIDER`, to install in the gateway. `None` when it is unset.
     pub fn adapter(&self, http: &ProviderHttp) -> Option<Arc<dyn LlmProvider>> {
         self.provider().map(|kind| adapter_for(kind, http))
-    }
-}
-
-/// `LLM_BASE_URL` must be an absolute `http` or `https` URL without credentials, a query, or a
-/// fragment (adapters append their paths to it).
-fn parse_base_url(raw: &str) -> Result<String, ConfigError> {
-    const NAME: &str = "LLM_BASE_URL";
-    let url = reqwest::Url::parse(raw).map_err(|_| ConfigError::Invalid { name: NAME })?;
-    let valid = matches!(url.scheme(), "http" | "https")
-        && url.has_host()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none();
-    if valid {
-        Ok(raw.trim_end_matches('/').to_owned())
-    } else {
-        Err(ConfigError::Invalid { name: NAME })
     }
 }
 
