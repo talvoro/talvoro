@@ -89,27 +89,28 @@ async fn a_message_with_text_and_html_arrives_in_mailpit() {
     );
 }
 
-/// A pt-BR message with accents and an emoji in the subject, the display names and both
+/// A message with accents and an emoji in the subject, the display names and both
 /// parts: Mailpit decodes every one of them back to the input, and `Date` comes from the
 /// injected clock.
 #[tokio::test]
-async fn a_pt_br_message_with_accents_and_an_emoji_round_trips() {
+async fn a_message_with_accents_and_an_emoji_round_trips() {
     let mailpit = Mailpit::from_env();
     let clock = Arc::new(ManualClock::new(
         jiff::Timestamp::from_second(1_800_000_000).unwrap(),
     ));
-    let from = Mailbox::with_name("no-reply@talvoro.test", "Talvoro Notificações 📬").unwrap();
+    let from = Mailbox::with_name("no-reply@talvoro.test", "Talvoro Notifications 📬").unwrap();
     let sender = SmtpSender::new(&mailpit.smtp_settings(), from)
         .unwrap()
         .with_clock(clock);
-    let subject = "Convite: entrevista com João Araújo — segunda-feira às 10h 🎉";
-    let text = "Olá, João!\nSua entrevista é na segunda-feira às 10h.\nAté lá 👋";
-    let html = "<p>Olá, <b>João</b>!</p><p>Sua entrevista é na segunda-feira às 10h. 🎉</p>";
+    let subject = "Invitation: interview with João Araújo — Monday at 10:00 🎉";
+    let text = "Hello, João!\nYour interview at the café is on Monday at 10:00.\nSee you then 👋";
+    let html =
+        "<p>Hello, <b>João</b>!</p><p>Your interview at the café is on Monday at 10:00. 🎉</p>";
     let email = OutboundEmail::new(
         vec![Mailbox::with_name("joao.araujo@example.com.br", "João Araújo 🎓").unwrap()],
         subject,
         text,
-        IdempotencyKey::new(&format!("convite-{}", Uuid::new_v4().simple())).unwrap(),
+        IdempotencyKey::new(&format!("invitation-{}", Uuid::new_v4().simple())).unwrap(),
     )
     .unwrap()
     .with_html_body(html);
@@ -119,7 +120,7 @@ async fn a_pt_br_message_with_accents_and_an_emoji_round_trips() {
     assert_eq!(message.subject, subject);
     assert_eq!(
         message.from,
-        MailpitAddress::new("Talvoro Notificações 📬", "no-reply@talvoro.test")
+        MailpitAddress::new("Talvoro Notifications 📬", "no-reply@talvoro.test")
     );
     assert_eq!(
         message.to,

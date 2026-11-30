@@ -176,13 +176,13 @@ fn mailbox_list(mailboxes: &[(&Mailbox, Address)]) -> Vec<String> {
     words
 }
 
-/// A display name: as is when it is only letters, digits, `-`, `_`, and `.`; quoted (with `"`
+/// A display name: as is when it is only letters, digits, `-`, and `_`; quoted (with `"`
 /// and `\` escaped) when it is short printable ASCII with spaces or specials; otherwise RFC 2047
 /// encoded words.
 fn display_name_words(name: &str) -> Vec<String> {
     if name
         .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         && name.len() <= MAX_QUOTED_NAME_CHARS
     {
         return vec![name.to_owned()];
@@ -260,7 +260,7 @@ mod tests {
     }
 
     fn from() -> Mailbox {
-        Mailbox::with_name("no-reply@talvoro.test", "Talvoro Notificações").unwrap()
+        Mailbox::with_name("no-reply@talvoro.test", "Talvoro Notifications 📬").unwrap()
     }
 
     fn render(email: &OutboundEmail) -> String {
@@ -372,12 +372,12 @@ mod tests {
                 Mailbox::with_name("ana@example.com", "Ana Souza").unwrap(),
                 Mailbox::with_name("joao@example.com.br", "João, \"Jo\" Silva").unwrap(),
             ],
-            "Entrevista com Ana — segunda às 10h 🎉",
-            "Olá Ana\r\nSubject: injected",
+            "Interview with Ana — Monday at 10:00 🎉",
+            "Hello, Ana. Café?\r\nSubject: injected",
             IdempotencyKey::new("key-1").unwrap(),
         )
         .unwrap()
-        .with_html_body("<p>Olá</p>")
+        .with_html_body("<p>Hello, café</p>")
         .with_reply_to(Mailbox::with_name("rita@example.com", "Rita, Recruiter").unwrap());
         let raw = render(&email);
         assert!(raw.is_ascii());
@@ -393,11 +393,11 @@ mod tests {
         assert_eq!(field(&fields, IDEMPOTENCY_HEADER), "key-1");
         assert_eq!(
             decode_header(field(&fields, "Subject")),
-            "Entrevista com Ana — segunda às 10h 🎉"
+            "Interview with Ana — Monday at 10:00 🎉"
         );
         assert_eq!(
             decode_header(field(&fields, "From")),
-            "Talvoro Notificações <no-reply@talvoro.test>"
+            "Talvoro Notifications 📬 <no-reply@talvoro.test>"
         );
         assert_eq!(
             decode_header(field(&fields, "To")),
@@ -415,8 +415,8 @@ mod tests {
         assert_eq!(
             decoded_parts(body, BOUNDARY),
             vec![
-                "Olá Ana\r\nSubject: injected".to_owned(),
-                "<p>Olá</p>".to_owned()
+                "Hello, Ana. Café?\r\nSubject: injected".to_owned(),
+                "<p>Hello, café</p>".to_owned()
             ]
         );
         let text = body
@@ -446,6 +446,28 @@ mod tests {
         assert_eq!(field(&fields, "Content-Transfer-Encoding"), "base64");
         assert_eq!(body, "VXNlIHRoaXMgbGluay4=\r\n");
         assert!(!headers.contains("boundary"));
+    }
+
+    #[test]
+    fn a_display_name_with_a_dot_is_quoted() {
+        let email = OutboundEmail::new(
+            vec![
+                Mailbox::with_name("ana@example.com", "A.Souza").unwrap(),
+                Mailbox::with_name("jo@example.com", "Jo").unwrap(),
+            ],
+            "Reset your password",
+            "Use this link.",
+            IdempotencyKey::new("key-3").unwrap(),
+        )
+        .unwrap();
+        let raw = render(&email);
+        let (headers, _) = headers_and_body(&raw);
+        let fields = header_fields(headers);
+        assert_eq!(
+            field(&fields, "To"),
+            "\"A.Souza\" <ana@example.com>, Jo <jo@example.com>",
+            "`.` is not an atom character in an RFC 5322 phrase"
+        );
     }
 
     #[test]

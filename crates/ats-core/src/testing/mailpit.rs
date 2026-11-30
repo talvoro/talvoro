@@ -12,6 +12,9 @@ use serde::Deserialize;
 
 use crate::email::{SmtpSettings, SmtpTls};
 
+/// How often [`Mailpit::find_by_message_id`] re-queries the search API.
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
 /// A Mailpit instance on the loopback interface.
 #[derive(Debug, Clone)]
 pub struct Mailpit {
@@ -141,16 +144,18 @@ impl Mailpit {
 
     /// Finds the one message whose `Message-ID` is `message_id` (without angle brackets).
     ///
-    /// Re-queries the search API until the message is there, bounded by `wait` with
-    /// [`tokio::time::timeout`]; nothing sleeps. Panics when the message does not arrive in
+    /// Re-queries the search API on each tick of a short [`tokio::time::interval`] until the
+    /// message is there, bounded by `wait` with [`tokio::time::timeout`]; nothing sleeps. Panics when the message does not arrive in
     /// time, or when more than one message has that ID.
     pub async fn find_by_message_id(&self, message_id: &str, wait: Duration) -> MailpitMessage {
         let id = tokio::time::timeout(wait, async {
+            let mut poll = tokio::time::interval(POLL_INTERVAL);
+            poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
+                poll.tick().await;
                 if let Some(id) = self.search(message_id).await {
                     return id;
                 }
-                tokio::task::yield_now().await;
             }
         })
         .await

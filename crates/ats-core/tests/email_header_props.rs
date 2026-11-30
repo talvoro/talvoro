@@ -142,7 +142,7 @@ fn idempotency_keys_and_tags_are_bounded_printable_ascii() {
         EmailError::InvalidHeader
     );
     assert_eq!(
-        IdempotencyKey::new("clé").unwrap_err(),
+        IdempotencyKey::new("café-key").unwrap_err(),
         EmailError::InvalidHeader
     );
     assert_eq!(
