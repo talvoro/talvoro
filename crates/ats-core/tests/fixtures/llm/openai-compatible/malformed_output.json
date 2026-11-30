@@ -1,0 +1,25 @@
+{
+  "status": 200,
+  "body": {
+    "id": "chatcmpl-fixture0002",
+    "object": "chat.completion",
+    "created": 1795000000,
+    "model": "test-model-2026-01-01",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "{\"skills\": \"Rust, Postgre",
+          "refusal": null
+        },
+        "finish_reason": "length"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 120,
+      "completion_tokens": 9,
+      "total_tokens": 129
+    }
+  }
+}

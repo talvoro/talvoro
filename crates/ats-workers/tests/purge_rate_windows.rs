@@ -17,6 +17,10 @@ use uuid::Uuid;
 
 const DONE_CHANNEL: &str = "talvoro_test_task_done";
 
+/// The longest the test waits for the job's completion notification. It is a bound on the
+/// wait, not a delay: the notification normally arrives in milliseconds.
+const DONE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Notifies `DONE_CHANNEL` when a task reaches a terminal state, so the test waits on the
 /// queue's committed state instead of a timer.
 const DONE_TRIGGER: &str = r#"
@@ -73,7 +77,10 @@ async fn the_purge_job_deletes_windows_before_the_current_minute() {
         .enqueue(&PurgeRateWindows {})
         .await
         .expect("enqueue");
-    let notification = done.recv().await.expect("task completion notification");
+    let notification = tokio::time::timeout(DONE_WAIT, done.recv())
+        .await
+        .expect("the job finishes within the wait bound")
+        .expect("task completion notification");
     assert_eq!(
         notification.payload(),
         format!("{PURGE_RATE_WINDOWS_JOB}:succeeded")

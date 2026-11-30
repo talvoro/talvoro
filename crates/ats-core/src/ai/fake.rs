@@ -8,8 +8,8 @@ use serde_json::{Map, Value};
 
 use crate::ai::credentials::ProviderConfig;
 use crate::ai::provider::{
-    LlmProvider, ProviderEmbedRequest, ProviderEmbeddings, ProviderKind, ProviderRequest,
-    ProviderResponse, estimate_tokens,
+    LlmProvider, ProviderEmbedRequest, ProviderEmbeddings, ProviderError, ProviderKind,
+    ProviderRequest, ProviderResponse, estimate_tokens,
 };
 use crate::ai::{BoxFuture, LlmError, TokenUsage};
 
@@ -22,8 +22,12 @@ pub const DEFAULT_FAKE_DIMENSIONS: usize = 768;
 pub enum FakeStep {
     /// Answer with this raw output text (it may be invalid JSON or violate the schema).
     Respond(String),
+    /// Answer with this raw output text and report `usage` instead of the estimate.
+    RespondBilled(String, TokenUsage),
     /// Fail with this error.
     Fail(LlmError),
+    /// Fail with this error after reporting `billed` tokens as used.
+    FailBilled(LlmError, TokenUsage),
     /// Never answer, so the gateway's request timeout fires.
     Hang,
 }
@@ -109,13 +113,18 @@ impl FakeProvider {
         self.state.lock().expect("fake provider lock")
     }
 
-    /// The answer to `request`, or `None` for a scripted hang.
-    fn answer(&self, request: &ProviderRequest) -> Option<Result<String, LlmError>> {
+    /// The answer to `request` with its scripted usage, or `None` for a scripted hang.
+    fn answer(
+        &self,
+        request: &ProviderRequest,
+    ) -> Option<Result<(String, Option<TokenUsage>), ProviderError>> {
         let mut state = self.lock();
         state.requests.push(request.clone());
         Some(match state.completions.pop_front() {
-            Some(FakeStep::Respond(output)) => Ok(output),
-            Some(FakeStep::Fail(error)) => Err(error),
+            Some(FakeStep::Respond(output)) => Ok((output, None)),
+            Some(FakeStep::RespondBilled(output, usage)) => Ok((output, Some(usage))),
+            Some(FakeStep::Fail(error)) => Err(error.into()),
+            Some(FakeStep::FailBilled(error, billed)) => Err(ProviderError::billed(error, billed)),
             Some(FakeStep::Hang) => return None,
             None => {
                 let value = state
@@ -123,7 +132,7 @@ impl FakeProvider {
                     .get(request.purpose)
                     .cloned()
                     .unwrap_or_else(|| minimal_instance(&request.schema, &request.schema));
-                Ok(value.to_string())
+                Ok((value.to_string(), None))
             }
         })
     }
@@ -138,19 +147,19 @@ impl LlmProvider for FakeProvider {
         &'a self,
         config: &'a ProviderConfig,
         request: &'a ProviderRequest,
-    ) -> BoxFuture<'a, Result<ProviderResponse, LlmError>> {
+    ) -> BoxFuture<'a, Result<ProviderResponse, ProviderError>> {
         Box::pin(async move {
             let Some(answer) = self.answer(request) else {
                 return std::future::pending().await;
             };
-            let output = answer?;
+            let (output, usage) = answer?;
             let input_chars =
                 request.instructions.chars().count() + request.content.chars().count();
             Ok(ProviderResponse {
-                usage: TokenUsage {
+                usage: usage.unwrap_or(TokenUsage {
                     input: estimate_tokens(input_chars),
                     output: estimate_tokens(output.chars().count()),
-                },
+                }),
                 output,
                 model: config.model.clone(),
             })
@@ -161,18 +170,19 @@ impl LlmProvider for FakeProvider {
         &'a self,
         _config: &'a ProviderConfig,
         request: &'a ProviderEmbedRequest,
-    ) -> BoxFuture<'a, Result<ProviderEmbeddings, LlmError>> {
+    ) -> BoxFuture<'a, Result<ProviderEmbeddings, ProviderError>> {
         Box::pin(async move {
             if !self.embeddings {
                 return Err(LlmError::Unsupported {
                     capability: "embeddings",
-                });
+                }
+                .into());
             }
             {
                 let mut state = self.lock();
                 state.embed_requests.push(request.clone());
                 if let Some(error) = state.embeds.pop_front() {
-                    return Err(error);
+                    return Err(error.into());
                 }
             }
             let chars = request.inputs.iter().map(|t| t.chars().count()).sum();

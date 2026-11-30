@@ -22,6 +22,9 @@ repository = "https://github.com/talvoro/talvoro"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "tokio", "tracing"] }
 http-body-util = "0.1"
 proptest = "1"
+# The LLM provider adapters (and later the email sender). rustls with the operating system's
+# roots only: default features off, so no native-tls/OpenSSL and no HTTP/2 or system proxy.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_path_to_error = "0.1"

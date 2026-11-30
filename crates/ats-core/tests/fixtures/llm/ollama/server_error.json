@@ -1,0 +1,6 @@
+{
+  "status": 500,
+  "body": {
+    "error": "model runner has unexpectedly stopped PROVIDER-MESSAGE"
+  }
+}

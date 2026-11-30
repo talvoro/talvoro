@@ -205,6 +205,59 @@ fn an_invalid_variable_is_named_but_its_value_is_not_printed() {
     assert!(!stderr.contains("pw-value"), "{stderr}");
 }
 
+/// S5 AC 6: an unknown `LLM_PROVIDER` stops the API at startup with a fixed-text error; there
+/// is no fallback provider.
+#[test]
+fn an_unknown_llm_provider_fails_at_startup() {
+    let output = api_binary(
+        &[
+            ("DATABASE_URL", "postgres://user:pw@127.0.0.1:9/db"),
+            ("LLM_PROVIDER", "planted-provider"),
+            ("LLM_MODEL", "m"),
+            ("LLM_API_KEY", "planted-key"),
+        ],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("ats-api: configuration error: LLM_PROVIDER has an invalid value"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("planted"), "{stderr}");
+}
+
+#[test]
+fn llm_settings_are_part_of_the_typed_configuration() {
+    let base = |name: &str| match name {
+        "DATABASE_URL" => Some("postgres://user:pw@127.0.0.1:9/db".to_owned()),
+        _ => None,
+    };
+    let config = ApiConfig::from_lookup(base).expect("no LLM provider is fine");
+    assert_eq!(config.llm.provider(), None);
+    let config = ApiConfig::from_lookup(|name| match name {
+        "LLM_PROVIDER" => Some("ollama".to_owned()),
+        "LLM_MODEL" => Some("m".to_owned()),
+        other => base(other),
+    })
+    .expect("config");
+    assert_eq!(
+        config.llm.provider(),
+        Some(ats_core::ai::ProviderKind::Ollama)
+    );
+    assert_eq!(
+        ApiConfig::from_lookup(|name| match name {
+            "LLM_PROVIDER" => Some("anthropic".to_owned()),
+            "LLM_MODEL" => Some("m".to_owned()),
+            other => base(other),
+        })
+        .unwrap_err(),
+        ats_core::config::ConfigError::Missing {
+            name: "LLM_API_KEY"
+        }
+    );
+}
+
 #[tokio::test]
 async fn the_migrate_command_applies_migrations_and_exits() {
     let test_db = TestDatabase::create().await;

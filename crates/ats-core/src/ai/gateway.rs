@@ -8,8 +8,11 @@
 //! 3. take a rate slot in the current UTC minute (`RateLimited`);
 //! 4. per attempt: reserve the estimated input tokens plus `max_output_tokens` in the current
 //!    UTC month (`BudgetExhausted`), call the provider (transient failures retried at most twice
-//!    with exponential backoff and jitter on the injectable clock), and settle the reservation
-//!    to the reported usage (zero when the provider never answered);
+//!    with exponential backoff and jitter on the injectable clock, never waiting longer than
+//!    [`GatewaySettings::MAX_RETRY_AFTER`]), and settle the reservation to the usage the
+//!    provider reported, failed requests included (zero when it never answered). Reported usage
+//!    is capped at [`GatewaySettings::MAX_REPORTED_TOKENS`] per request and field first;
+//!    a reservation whose call is dropped before it settles is released (see [`Reservation`]);
 //! 5. validate the answer against the schema; on failure, make one repair attempt with the
 //!    violations added to the instructions (`SchemaViolation` when that fails too).
 //!
@@ -22,10 +25,13 @@ use std::time::Duration;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::ai::clock::{self, Clock};
 use crate::ai::credentials::{CredentialResolver, ProviderConfig};
-use crate::ai::provider::{LlmProvider, ProviderEmbedRequest, ProviderRequest, estimate_tokens};
+use crate::ai::provider::{
+    LlmProvider, ProviderEmbedRequest, ProviderError, ProviderRequest, estimate_tokens,
+};
 use crate::ai::sanitize::{self, Nonce};
 use crate::ai::usage::{self, Operation, UsageOutcome, UsageRecord, UsageStore};
 use crate::ai::{
@@ -33,6 +39,7 @@ use crate::ai::{
     TokenUsage,
 };
 use crate::config::{ConfigError, env_lookup, parse_var};
+use crate::db::DbError;
 
 /// Gateway limits, read once at startup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +76,14 @@ impl Default for GatewaySettings {
 impl GatewaySettings {
     /// Transient failures are retried at most this many times per attempt.
     pub const MAX_TRANSIENT_RETRIES: u32 = 2;
+
+    /// The longest `Retry-After` the gateway waits for. A provider that asks for more is not
+    /// retried: its `ProviderRateLimited` goes back to the caller at once.
+    pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+    /// The most input (and, separately, output) tokens one provider request may report. Any
+    /// larger report is a provider bug; it is capped so it cannot overflow the counters.
+    pub const MAX_REPORTED_TOKENS: u64 = 10_000_000;
 
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::from_lookup(env_lookup)
@@ -150,10 +165,101 @@ struct Tally {
     truncated_inputs: u32,
 }
 
-/// The tokens held by one attempt.
-struct Held {
+/// The tokens one attempt holds in the budget, settled exactly once.
+///
+/// [`Reservation::settle`] replaces them with the reported usage. If the call is dropped first
+/// (its caller was cancelled, or timed out around the gateway), `Drop` releases them in a
+/// spawned task, so the budget is never left over-counted.
+struct Reservation {
+    store: Arc<dyn UsageStore>,
+    organization_id: Uuid,
     window_start: Timestamp,
     tokens: u64,
+    pending: bool,
+}
+
+impl Reservation {
+    /// Settles in the window the reservation was made in, even if the month changed meanwhile.
+    ///
+    /// The update runs as its own task: a caller cancelled while it runs cannot leave it half
+    /// done, and the reservation is never released twice.
+    async fn settle(mut self, actual: u64) -> Result<(), LlmError> {
+        self.pending = false;
+        let task = tokio::spawn(settle_task(
+            self.store.clone(),
+            self.organization_id,
+            self.window_start,
+            self.tokens,
+            actual,
+        ));
+        match task.await {
+            Ok(result) => result.map_err(LlmError::Storage),
+            Err(join) => Err(LlmError::Storage(DbError::Query(Box::new(join)))),
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if !self.pending {
+            return;
+        }
+        let release = settle_task(
+            self.store.clone(),
+            self.organization_id,
+            self.window_start,
+            self.tokens,
+            0,
+        );
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    // `settle_task` logs a failure itself.
+                    let _ = release.await;
+                });
+            }
+            Err(_) => tracing::error!(
+                organization_id = %self.organization_id,
+                tokens = self.tokens,
+                "llm token reservation dropped outside a runtime; it stays held"
+            ),
+        }
+    }
+}
+
+async fn settle_task(
+    store: Arc<dyn UsageStore>,
+    organization_id: Uuid,
+    window_start: Timestamp,
+    reserved: u64,
+    actual: u64,
+) -> Result<(), DbError> {
+    let result = store
+        .settle(organization_id, window_start, reserved, actual)
+        .await;
+    if let Err(err) = &result {
+        tracing::error!(
+            organization_id = %organization_id,
+            reserved,
+            error = %err,
+            "llm token reservation could not be settled"
+        );
+    }
+    result.map(|_| ())
+}
+
+/// `usage` with each field capped at [`GatewaySettings::MAX_REPORTED_TOKENS`].
+fn clamp(usage: TokenUsage) -> TokenUsage {
+    TokenUsage {
+        input: usage.input.min(GatewaySettings::MAX_REPORTED_TOKENS),
+        output: usage.output.min(GatewaySettings::MAX_REPORTED_TOKENS),
+    }
+}
+
+/// The outcome of one attempt with its retries, and the usage every request of it reported.
+struct Attempt<R> {
+    result: Result<R, LlmError>,
+    billed: TokenUsage,
 }
 
 impl LlmGateway {
@@ -256,13 +362,16 @@ impl LlmGateway {
             )
             .saturating_add(u64::from(request.max_output_tokens));
             let held = self.reserve(ctx, estimate).await?;
-            let answer = self
-                .with_retries(tally, || provider.complete(&config, &provider_request))
+            let attempt = self
+                .with_retries(
+                    tally,
+                    || provider.complete(&config, &provider_request),
+                    |answer| answer.usage,
+                )
                 .await;
-            let reported = answer.as_ref().map_or(0, |a| a.usage.total());
-            self.settle(ctx, held, reported).await?;
-            let answer = answer?;
-            tally.usage.add(answer.usage);
+            tally.usage.add(attempt.billed);
+            held.settle(attempt.billed.total()).await?;
+            let answer = attempt.result?;
 
             let violations = match serde_json::from_str::<Value>(&answer.output) {
                 Err(_) => vec!["- the answer is not valid JSON".to_owned()],
@@ -342,13 +451,16 @@ impl LlmGateway {
             inputs,
         };
         let held = self.reserve(ctx, estimate).await?;
-        let answer = self
-            .with_retries(tally, || provider.embed(&config, &provider_request))
+        let attempt = self
+            .with_retries(
+                tally,
+                || provider.embed(&config, &provider_request),
+                |answer| answer.usage,
+            )
             .await;
-        let reported = answer.as_ref().map_or(0, |a| a.usage.total());
-        self.settle(ctx, held, reported).await?;
-        let answer = answer?;
-        tally.usage.add(answer.usage);
+        tally.usage.add(attempt.billed);
+        held.settle(attempt.billed.total()).await?;
+        let answer = attempt.result?;
 
         let well_formed = answer.vectors.len() == provider_request.inputs.len()
             && answer.vectors.iter().all(|v| v.len() == answer.dimensions);
@@ -413,7 +525,7 @@ impl LlmGateway {
         }
     }
 
-    async fn reserve(&self, ctx: &AiCallContext, tokens: u64) -> Result<Held, LlmError> {
+    async fn reserve(&self, ctx: &AiCallContext, tokens: u64) -> Result<Reservation, LlmError> {
         let now = self.clock.now();
         let (window_start, next) = usage::budget_window(now);
         let reserved = self
@@ -426,9 +538,12 @@ impl LlmGateway {
             )
             .await?;
         match reserved {
-            Some(_) => Ok(Held {
+            Some(_) => Ok(Reservation {
+                store: self.store.clone(),
+                organization_id: ctx.organization_id,
                 window_start,
                 tokens,
+                pending: true,
             }),
             None => Err(LlmError::BudgetExhausted {
                 resets_at: next,
@@ -437,38 +552,54 @@ impl LlmGateway {
         }
     }
 
-    /// Settles in the window the reservation was made in, even if the month changed meanwhile.
-    async fn settle(&self, ctx: &AiCallContext, held: Held, actual: u64) -> Result<(), LlmError> {
-        self.store
-            .settle(ctx.organization_id, held.window_start, held.tokens, actual)
-            .await?;
-        Ok(())
-    }
-
     /// One provider request, bounded by the request timeout, with transient failures retried at
-    /// most [`GatewaySettings::MAX_TRANSIENT_RETRIES`] times.
-    async fn with_retries<'a, R, F>(&'a self, tally: &mut Tally, call: F) -> Result<R, LlmError>
+    /// most [`GatewaySettings::MAX_TRANSIENT_RETRIES`] times. `billed` sums the (capped) usage
+    /// reported by every request, failed ones included.
+    async fn with_retries<'a, R, F, U>(&'a self, tally: &mut Tally, call: F, usage: U) -> Attempt<R>
     where
-        F: Fn() -> crate::ai::BoxFuture<'a, Result<R, LlmError>>,
+        F: Fn() -> crate::ai::BoxFuture<'a, Result<R, ProviderError>>,
+        U: Fn(&R) -> TokenUsage,
     {
+        let mut billed = TokenUsage::default();
         let mut retry = 0;
         loop {
             tally.attempts += 1;
             let outcome = tokio::select! {
                 biased;
                 outcome = call() => outcome,
-                () = self.clock.sleep(self.settings.request_timeout) => Err(LlmError::Timeout),
-            };
-            match outcome {
-                Err(err)
-                    if err.is_transient() && retry < GatewaySettings::MAX_TRANSIENT_RETRIES =>
-                {
-                    let delay = self.backoff(retry, &err);
-                    self.clock.sleep(delay).await;
-                    retry += 1;
+                () = self.clock.sleep(self.settings.request_timeout) => {
+                    Err(ProviderError::from(LlmError::Timeout))
                 }
-                other => return other,
+            };
+            let err = match outcome {
+                Ok(answer) => {
+                    billed.add(clamp(usage(&answer)));
+                    return Attempt {
+                        result: Ok(answer),
+                        billed,
+                    };
+                }
+                Err(failure) => {
+                    billed.add(clamp(failure.billed));
+                    failure.error
+                }
+            };
+            let waits_too_long = matches!(
+                err,
+                LlmError::ProviderRateLimited { retry_after: Some(retry_after) }
+                    if retry_after > GatewaySettings::MAX_RETRY_AFTER
+            );
+            if !err.is_transient()
+                || waits_too_long
+                || retry >= GatewaySettings::MAX_TRANSIENT_RETRIES
+            {
+                return Attempt {
+                    result: Err(err),
+                    billed,
+                };
             }
+            self.clock.sleep(self.backoff(retry, &err)).await;
+            retry += 1;
         }
     }
 

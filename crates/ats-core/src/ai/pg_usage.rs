@@ -5,7 +5,8 @@
 //! statement. It increments only when the result stays within the limit, and returns no row
 //! otherwise. Under concurrency PostgreSQL locks the conflicting row and evaluates the `WHERE`
 //! against its latest committed version, so two calls can never both take the last slot.
-//! Settlement is one `UPDATE … RETURNING`. There is no read-then-write.
+//! Settlement is one `UPDATE … RETURNING`. There is no read-then-write. Sums are computed in
+//! `numeric` and saturate at the `bigint` maximum, so no reported usage can overflow a counter.
 //!
 //! Instants are bound as whole UTC seconds (`to_timestamp`); every window starts on a whole
 //! second.
@@ -38,14 +39,14 @@ INSERT INTO llm_token_budgets AS b (organization_id, window_start, used_tokens, 
 SELECT $1, to_timestamp($2), 0, $3 FROM budget WHERE $3 <= budget.tokens
 ON CONFLICT (organization_id, window_start) DO UPDATE
     SET reserved_tokens = b.reserved_tokens + EXCLUDED.reserved_tokens
-    WHERE b.used_tokens + b.reserved_tokens + EXCLUDED.reserved_tokens
+    WHERE b.used_tokens::numeric + b.reserved_tokens + EXCLUDED.reserved_tokens
         <= (SELECT tokens FROM budget)
 RETURNING b.used_tokens, b.reserved_tokens";
 
 const SETTLE: &str = "\
 UPDATE llm_token_budgets
 SET reserved_tokens = GREATEST(reserved_tokens - $3, 0),
-    used_tokens = used_tokens + $4
+    used_tokens = LEAST(used_tokens::numeric + $4, 9223372036854775807)::bigint
 WHERE organization_id = $1 AND window_start = to_timestamp($2)
 RETURNING used_tokens, reserved_tokens";
 

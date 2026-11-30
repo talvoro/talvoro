@@ -2,11 +2,13 @@
 //!
 //! [`LlmGateway`] owns the guardrails (per-organization rate and token budget), the delimiting
 //! and sanitization of untrusted input (REL-05), and the validation of structured output. It
-//! delegates the provider call to an [`LlmProvider`] adapter and resolves bring-your-own-key
-//! credentials through a [`CredentialResolver`]. Feature code never calls an adapter directly.
+//! delegates the provider call to an [`LlmProvider`] adapter (see [`adapters`]) and resolves
+//! bring-your-own-key credentials through a [`CredentialResolver`]. Feature code never calls an
+//! adapter directly.
 //!
 //! Privacy: no error, usage record, or log line carries prompt text, output text, or a key.
 
+pub mod adapters;
 pub mod clock;
 pub mod credentials;
 pub mod error;
@@ -24,6 +26,7 @@ use std::pin::Pin;
 
 use uuid::Uuid;
 
+pub use adapters::{HttpClientError, ProviderHttp, adapter_for};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use credentials::{
     CredentialResolver, EnvCredentialResolver, ProviderConfig, StaticCredentialResolver,
@@ -32,7 +35,7 @@ pub use error::LlmError;
 pub use fake::{FakeProvider, FakeStep};
 pub use gateway::{GatewaySettings, LlmGateway};
 pub use pg_usage::PgUsageStore;
-pub use provider::{LlmProvider, ProviderKind};
+pub use provider::{LlmProvider, ProviderError, ProviderKind};
 pub use schema::JsonSchema;
 pub use usage::{InMemoryUsageStore, UsageOutcome, UsageRecord, UsageStore};
 
@@ -152,13 +155,26 @@ impl fmt::Debug for StructuredRequest {
 }
 
 /// A validated structured answer. `value` always satisfies the request's schema.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// `Debug` never shows `value`: it is model output and may quote candidate data.
+#[derive(Clone, PartialEq)]
 pub struct StructuredResponse<T> {
     pub value: T,
     /// Summed over every attempt, including a repair attempt.
     pub usage: TokenUsage,
     pub model: String,
     pub provider: ProviderKind,
+}
+
+impl<T> fmt::Debug for StructuredResponse<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StructuredResponse")
+            .field("value", &format_args!("[REDACTED]"))
+            .field("usage", &self.usage)
+            .field("model", &self.model)
+            .field("provider", &self.provider)
+            .finish()
+    }
 }
 
 /// Texts to embed. They go through the same sanitization as [`StructuredRequest::untrusted`].
@@ -203,6 +219,25 @@ mod tests {
         ] {
             assert_eq!(Label::new(bad), Err(InvalidLabel), "{bad}");
         }
+    }
+
+    #[test]
+    fn structured_response_debug_never_shows_the_value() {
+        let response = StructuredResponse {
+            value: vec!["Ana Souza".to_owned()],
+            usage: TokenUsage {
+                input: 3,
+                output: 4,
+            },
+            model: "m-1".to_owned(),
+            provider: ProviderKind::Fake,
+        };
+        let shown = format!("{response:?} {response:#?}");
+        assert!(!shown.contains("Ana"), "{shown}");
+        assert!(
+            shown.contains("[REDACTED]") && shown.contains("m-1"),
+            "{shown}"
+        );
     }
 
     #[test]

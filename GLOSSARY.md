@@ -50,3 +50,5 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Delimiter nonce**: the random value generated for each LLM call and placed in its `<untrusted-<nonce>>` tags, so untrusted input cannot guess, open, or close a delimiter.
 - **Repair attempt**: the single retry the gateway makes when an answer fails schema validation. The validation problems (schema locations only, never answer text) are added to the instructions; both attempts count against the budget.
 - **Transient failure**: a provider rate limit, outage, or timeout. The gateway retries it at most twice with exponential backoff and jitter on the injectable clock.
+- **Request snapshot**: the committed JSON body a provider adapter must send for a fixed test request, with the delimiter nonce replaced by `NONCE`. A contract test fails when the body changes.
+- **Billed usage**: the tokens a provider reports for one request, including a request that then failed. The gateway caps each report and settles it against the budget, so a failure never hides spent tokens.
