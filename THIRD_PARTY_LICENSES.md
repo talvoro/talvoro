@@ -12,7 +12,9 @@ Talvoro incorporates or adapts open-source components licensed under permissive 
 Runtime (shipped in the browser bundle):
 
 - **React, React DOM** — MIT
-- **TanStack Router, TanStack Start** — MIT
+- **TanStack Router, TanStack Start, TanStack Query (`@tanstack/react-query`, `@tanstack/query-core`)** — MIT
+- **react-hook-form, @hookform/resolvers** (with its dependency `@standard-schema/utils`) — MIT
+- **zod** — MIT
 - **Radix UI (`radix-ui`)** — MIT
 - **cmdk** (command palette) — MIT
 - **i18next, react-i18next** — MIT
