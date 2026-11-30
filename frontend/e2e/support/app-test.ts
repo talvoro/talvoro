@@ -4,6 +4,9 @@ import { accountFor, type E2eAccount } from "./accounts";
 import { animationsFinished, expectLocalizedStrings, findContrastFailures, PageMonitor } from "./audits";
 import { type AppLocale, translate } from "./locale-bundles";
 import { signInThroughApi } from "./session";
+import { e2eTarget } from "./target";
+
+const target = e2eTarget();
 
 export type AppTheme = "light" | "dark";
 
@@ -64,6 +67,26 @@ export class AppDriver {
   signedIn(): void {
     this.hasSession = true;
     this.hadSession = true;
+  }
+
+  /**
+   * The signed-in owner's display name and organization name. A local account was created with
+   * them; a remote account's come from `GET /v1/me`, after checking it is the account signed in.
+   */
+  async ownerNames(): Promise<{ displayName: string; organizationName: string }> {
+    const { displayName, organizationName, email, organizationSlug } = this.account;
+    if (displayName !== null && organizationName !== null) {
+      return { displayName, organizationName };
+    }
+    // The API client's base, as a deployment built with `VITE_API_BASE_URL` (such as `/api`) sends it.
+    const response = await this.page.request.get(new URL("v1/me", this.monitor.apiBase).toString());
+    expect(response.status(), "GET /v1/me").toBe(200);
+    const me = (await response.json()) as {
+      user: { display_name: string; email: string };
+      organization: { name: string; slug: string };
+    };
+    expect({ email: me.user.email, organizationSlug: me.organization.slug }).toEqual({ email, organizationSlug });
+    return { displayName: me.user.display_name, organizationName: me.organization.name };
   }
 
   t(key: string, values?: Record<string, string>): string {
@@ -170,7 +193,7 @@ export const test = base.extend<AppOptions & AppFixtures>({
   },
   // biome-ignore lint/correctness/noEmptyPattern: Playwright reads a fixture's dependencies from this pattern; it has none.
   account: async ({}, use, testInfo) => {
-    await use(accountFor(testInfo.project.name));
+    await use(target.kind === "remote" ? target.account : accountFor(testInfo.project.name));
   },
   app: async ({ page, appLocale, appTheme, monitor, account }, use) => {
     await use(new AppDriver(page, appLocale, appTheme, monitor, account));
