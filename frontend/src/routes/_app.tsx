@@ -1,19 +1,41 @@
-import { createFileRoute, Outlet, useMatches } from "@tanstack/react-router";
+import { createFileRoute, Outlet, redirect, useMatches } from "@tanstack/react-router";
 
+import { SessionUnavailablePage } from "@/components/auth/session-unavailable-page";
 import { AppShell } from "@/components/shell/app-shell";
 import type { PageMeta } from "@/components/shell/page-meta";
+import { loadSession } from "@/lib/session";
 
 const FALLBACK_PAGE: PageMeta = { titleKey: "nav.overview", groupKey: "nav.groups.workspace" };
 
 export const Route = createFileRoute("/_app")({
+  // AC 4: every app-shell route needs a session. Signed out, the app opens sign-in with the path
+  // the user was opening as `redirect`. The session is checked again on each navigation.
+  beforeLoad: async ({ context, location }) => {
+    let session: Awaited<ReturnType<typeof loadSession>>;
+    try {
+      session = await loadSession(context.queryClient);
+    } catch {
+      // The API could not say whether the user is signed in (it is down or unreachable). The
+      // layout shows a retry instead of the page; nothing is thrown, so nothing is logged.
+      return { sessionUnavailable: true };
+    }
+    if (!session) {
+      throw redirect({ to: "/auth/sign-in", search: { redirect: location.href }, replace: true });
+    }
+    return { sessionUnavailable: false };
+  },
   component: AppLayout,
 });
 
 function AppLayout() {
+  const { sessionUnavailable } = Route.useRouteContext();
   const page = useMatches({
     select: (matches) => matches.findLast((match) => match.staticData.page)?.staticData.page ?? FALLBACK_PAGE,
   });
 
+  if (sessionUnavailable) {
+    return <SessionUnavailablePage />;
+  }
   return (
     <AppShell page={page}>
       <Outlet />

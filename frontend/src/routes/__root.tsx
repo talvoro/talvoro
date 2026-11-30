@@ -1,7 +1,7 @@
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 
 import { QueryClientProvider } from "@tanstack/react-query";
-import { createRootRoute, HeadContent, Scripts } from "@tanstack/react-router";
+import { createRootRouteWithContext, HeadContent, Scripts, useRouter } from "@tanstack/react-router";
 
 import { I18nextProvider } from "react-i18next";
 
@@ -9,10 +9,10 @@ import { NotFoundPage } from "@/components/shell/not-found-page";
 import { ThemeProvider } from "@/components/theme/theme-provider";
 import { i18n } from "@/lib/i18n";
 import { DEFAULT_LOCALE, PREFERENCES_BOOT_SCRIPT } from "@/lib/preferences";
-import { createQueryClient } from "@/lib/query-client";
+import type { RouterContext } from "@/router";
 import appCss from "@/styles/app.css?url";
 
-export const Route = createRootRoute({
+export const Route = createRootRouteWithContext<RouterContext>()({
   head: () => ({
     meta: [
       { charSet: "utf-8" },
@@ -43,8 +43,8 @@ export const Route = createRootRoute({
 });
 
 function RootDocument({ children }: { children: ReactNode }) {
-  // One client per app instance; it only fetches when a component runs a query (spec section 8 rule 5).
-  const [queryClient] = useState(createQueryClient);
+  // The router owns the app's one query client, so route guards and components share its cache.
+  const { queryClient } = useRouter().options.context;
 
   return (
     <html lang={DEFAULT_LOCALE} suppressHydrationWarning>

@@ -18,15 +18,19 @@ Run them from the repository root with `pnpm --dir frontend <script>`, or from `
 | `preview` | Serves the production build through Vite. |
 | `typecheck` | `tsc --noEmit` in strict mode. |
 | `lint` | `biome check` (format, lint, import order) with the repository-root `biome.json`. |
-| `test` | Vitest unit tests: locale bundles, design rules, legacy template strings, preferences, the API client, the auth form schemas, and the generated API types drift check. |
+| `test` | Vitest unit tests: locale bundles, design rules, legacy template strings, preferences, the API client, the session and its redirects, the auth form schemas, the one-origin dev proxy, and the generated API types drift check. |
 | `generate:api` | Regenerates `src/lib/api-types.gen.ts` from `../openapi/openapi.json` with `openapi-typescript`. Run it and commit the result whenever the OpenAPI document changes; `test` fails until you do. |
 | `e2e` | Playwright E2E against the built app served as static files. Run `build` first. |
 
-E2E runs every scenario in four projects: `en-US-light`, `en-US-dark`, `pt-BR-light`, `pt-BR-dark`. It reads `WEB_PORT` (default `4173`) and `PLAYWRIGHT_BASE_URL`, and records a video of every test in `test-results/`. The app shell calls the API's `/readyz`, so E2E also starts the Community Edition API (`cargo run -p ats-api`) on `API_PORT` (default `8080`) against `DATABASE_URL`, which must point at a dedicated test database. The static server forwards the paths listed in the OpenAPI document to that API, the way a same-origin deployment does.
+E2E runs every scenario in four projects: `en-US-light`, `en-US-dark`, `pt-BR-light`, `pt-BR-dark`. It reads `WEB_PORT` (default `4173`) and `PLAYWRIGHT_BASE_URL`, and records a video of every test in `test-results/`. The app shell calls the API's `/readyz`, so E2E also starts the Community Edition API (`cargo run -p ats-api`) on `API_PORT` (default `8080`) against `DATABASE_URL`, which must point at a dedicated test database. The static server forwards the API's paths to that API, the way a same-origin deployment does. Every app page needs a session, so a global setup (`e2e/support/global-setup.ts`) migrates the test database and creates one organization per project with `ats-api bootstrap`, the owner's password on standard input; the API's `PUBLIC_ORIGIN` is the static server's origin.
 
 ## Configuration
 
 Copy `.env.example` to `.env.local` to override it. `VITE_API_BASE_URL` is the base URL of the Talvoro API, absolute or a path on the app's origin. When it is unset, the API client sends requests to the app's own origin. Vite inlines it at build time.
+
+The app and the API share one origin (ADR 0003 §3): `vite dev` and `vite preview` forward `/v1` and everything under it, `/healthz`, `/readyz`, and `/openapi.json` to the API at `API_BASE_URL`, or at `http://127.0.0.1:$API_PORT` (default port `8080`), with `Origin`, `Cookie`, and `Set-Cookie` unchanged and CORS off (`scripts/api-proxy.ts`). Set the API's `PUBLIC_ORIGIN` to the Vite server's origin, for example `http://localhost:3000`, so its `Origin` check accepts sign-in.
+
+Sessions (`src/lib/session.ts`): every app-shell route checks `GET /v1/me` before it renders and sends a signed-out visitor to `/auth/sign-in?redirect=<path>`; a `401 unauthenticated` from any API call while signed in does the same, once. There is no sign-up page: accounts come from `ats-api bootstrap` and, later, invitations.
 
 The API client is typed by `src/lib/api-types.gen.ts`, generated from the OpenAPI document: a path or method the document does not list fails `typecheck`. It turns RFC 7807 Problem Details responses into a typed `ApiError` (`type`, `title`, `status`, `detail`, `instance`, `trace_id`). Other error responses and network failures become an `ApiError` with a generic `type`. React Query wraps the app with a 30 second stale time and retries a failed query at most twice, and only for network errors, 408, 429, and 5xx responses.
 
@@ -39,7 +43,7 @@ The API client is typed by `src/lib/api-types.gen.ts`, generated from the OpenAP
 | `src/components/auth/` | Auth layout and the sign-in, sign-up, and forgot-password form shells (`react-hook-form` + `zod`). They send nothing. |
 | `src/components/theme/` | Theme provider and toggle. |
 | `src/components/ui/` | `shadcn/ui` primitives (`new-york`), added with `pnpm dlx shadcn@latest add`. |
-| `src/lib/` | i18n setup, persisted preferences and the pre-paint boot script, the typed API client (`api-client.ts`) and its generated types (`api-types.gen.ts`, never edited by hand), the readiness probe (`readiness.ts`), the React Query client defaults (`query-client.ts`), utilities. |
+| `src/lib/` | i18n setup, persisted preferences and the pre-paint boot script, the typed API client (`api-client.ts`) and its generated types (`api-types.gen.ts`, never edited by hand), the session and its guards (`session.ts`, `safe-redirect.ts`), the readiness probe (`readiness.ts`), the React Query client defaults (`query-client.ts`), utilities. |
 | `src/locales/` | Locale bundles (`en-US.json`, `pt-BR.json`): the only files with non-English text. |
 | `src/styles/` | `tokens.css` (Nordic Precision design tokens, source of truth) and `app.css` (self-hosted fonts). |
 | `e2e/` | Playwright specs, audits, the static server, and the legacy template strings fixture. |
