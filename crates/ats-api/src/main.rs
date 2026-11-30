@@ -1,7 +1,9 @@
 //! Talvoro HTTP API + MCP server entry point.
 //!
 //! `ats-api` serves the API. `ats-api migrate` applies the migrations and exits.
+//! `ats-api openapi` prints the OpenAPI document and exits; it reads no configuration.
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use ats_api::app::{self, ApiConfig};
@@ -11,13 +13,17 @@ const EXIT_STARTUP: u8 = 1;
 const EXIT_CONFIG: u8 = 2;
 
 fn main() -> ExitCode {
+    let command = std::env::args().nth(1);
+    // Before logging, configuration, the runtime, or a pool: the document needs none of them.
+    if command.as_deref() == Some("openapi") {
+        return print_openapi();
+    }
     init_logging();
     #[cfg(feature = "enterprise")]
     tracing::info!("starting {}", ats_ee::enterprise_banner());
     #[cfg(not(feature = "enterprise"))]
     tracing::info!("starting {}", ats_core::edition_name());
 
-    let command = std::env::args().nth(1);
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(err) => {
@@ -29,8 +35,22 @@ fn main() -> ExitCode {
         None => serve(&runtime),
         Some("migrate") => migrate(&runtime),
         Some(_) => {
-            eprintln!("usage: ats-api [migrate]");
+            eprintln!("usage: ats-api [migrate | openapi]");
             ExitCode::from(EXIT_CONFIG)
+        }
+    }
+}
+
+fn print_openapi() -> ExitCode {
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(ats_api::openapi::to_json().as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("ats-api: cannot write the OpenAPI document: {err}");
+            ExitCode::from(EXIT_STARTUP)
         }
     }
 }

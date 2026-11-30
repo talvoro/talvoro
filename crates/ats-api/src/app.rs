@@ -11,13 +11,12 @@ use axum::Router;
 use axum::extract::{DefaultBodyLimit, MatchedPath, Request};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::get;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tower_http::catch_panic::CatchPanicLayer;
 
 use crate::error::{self, ApiError};
-use crate::health::{self, ReadinessConfig};
+use crate::health::ReadinessConfig;
 use crate::request_id::{self, RequestId};
 
 /// API settings, parsed once at startup.
@@ -97,11 +96,10 @@ impl AppState {
     }
 }
 
-/// The API's routes, before the cross-cutting layers.
+/// The API's routes, before the cross-cutting layers. Each one is in the OpenAPI document:
+/// routes are added only in [`crate::openapi`].
 pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/healthz", get(health::healthz))
-        .route("/readyz", get(health::readyz))
+    crate::openapi::routes()
 }
 
 /// The complete API: [`routes`] with state and [`with_layers`].

@@ -20,6 +20,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use utoipa::ToSchema;
 
 use crate::health::Check;
 use crate::request_id::RequestId;
@@ -31,7 +32,7 @@ pub const PROBLEM_JSON: &str = "application/problem+json";
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// One invalid field in a `validation-failed` response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct FieldError {
     /// JSON Pointer (RFC 6901) to the field in the request body. `""` is the whole body.
     pub pointer: String,
@@ -182,21 +183,35 @@ kinds! {
     INTERNAL_ERROR: "internal-error", INTERNAL_SERVER_ERROR, "Internal Error", GENERIC_5XX_DETAIL;
 }
 
-/// The serialized body.
-#[derive(Serialize)]
-struct ProblemBody<'a> {
+/// An RFC 7807 Problem Details body: the body of every error response
+/// (`application/problem+json`).
+// The OpenAPI `ProblemDetails` schema is generated from this type.
+#[derive(Serialize, ToSchema)]
+pub struct ProblemDetails<'a> {
+    /// A stable URI that identifies the problem type, such as `urn:talvoro:problem:not-found`.
     #[serde(rename = "type")]
     problem_type: &'a str,
+    /// A short, fixed summary of the problem type.
     title: &'a str,
+    /// The HTTP status code.
     status: u16,
+    /// An `en-US` explanation that is safe to show to an end user.
     detail: &'a str,
+    /// The request path.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     instance: Option<&'a str>,
+    /// The request ID, also sent in the `x-request-id` response header.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     trace_id: Option<&'a str>,
+    /// The invalid fields. Only on `validation-failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     errors: Option<&'a [FieldError]>,
+    /// The readiness check results. Only on `not-ready`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     checks: Option<&'a [Check]>,
 }
 
@@ -223,7 +238,7 @@ fn render(
     mut headers: HeaderMap,
 ) -> Response {
     let kind = error.kind();
-    let body = ProblemBody {
+    let body = ProblemDetails {
         problem_type: kind.problem_type,
         title: kind.title,
         status: kind.status.as_u16(),
