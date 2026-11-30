@@ -8,7 +8,7 @@ type AuthCardProps = {
   title: string;
   description: string;
   children: ReactNode;
-  footer: ReactNode;
+  footer?: ReactNode;
 };
 
 /** The centered card around an auth form: heading, one-line description, form, and cross-links. */
@@ -24,7 +24,11 @@ export function AuthCard({ testId, title, description, children, footer }: AuthC
         </header>
         {children}
       </div>
-      <div className="text-muted-foreground mt-4 flex flex-wrap justify-center gap-x-1 text-sm">{footer}</div>
+      {footer ? (
+        <div className="text-muted-foreground mt-4 flex flex-wrap justify-center gap-x-1 text-center text-sm">
+          {footer}
+        </div>
+      ) : null}
     </section>
   );
 }

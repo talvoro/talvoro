@@ -32,6 +32,13 @@
       "placeholder": "Buscar páginas…",
       "empty": "Nenhuma página corresponde à sua busca.",
       "resultsLabel": "Páginas"
+    },
+    "userMenu": {
+      "trigger": "Conta: {{name}}",
+      "organization": "Organização",
+      "signOut": "Sair",
+      "signingOut": "Saindo…",
+      "signOutFailed": "Não foi possível sair. Tente novamente."
     }
   },
   "overview": {
@@ -94,7 +101,8 @@
   "auth": {
     "notAvailable": "As contas ainda não estão disponíveis, então nada foi enviado.",
     "fields": {
-      "name": "Nome completo",
+      "organization": "Organização",
+      "organizationHint": "O nome curto do seu espaço de trabalho, como acme.",
       "email": "E-mail",
       "password": "Senha"
     },
@@ -102,17 +110,16 @@
       "title": "Entrar",
       "description": "Entre no seu espaço de trabalho do Talvoro.",
       "submit": "Entrar",
+      "submitting": "Entrando…",
       "forgotPasswordLink": "Esqueceu a senha?",
-      "noAccount": "Novo no Talvoro?",
-      "signUpLink": "Criar uma conta"
-    },
-    "signUp": {
-      "title": "Crie sua conta",
-      "description": "Configure sua conta do Talvoro para começar a contratar.",
-      "submit": "Criar conta",
-      "passwordHint": "Use pelo menos {{min}} caracteres.",
-      "haveAccount": "Já tem uma conta?",
-      "signInLink": "Entrar"
+      "noAccount": "Ainda não tem conta? Peça a um administrador da sua organização para convidar você.",
+      "errors": {
+        "invalidCredentials": "A organização, o e-mail ou a senha estão incorretos.",
+        "rateLimited_one": "Muitas tentativas de entrar. Tente novamente em {{count}} minuto.",
+        "rateLimited_other": "Muitas tentativas de entrar. Tente novamente em {{count}} minutos.",
+        "rateLimitedLater": "Muitas tentativas de entrar. Tente novamente mais tarde.",
+        "unavailable": "Não é possível entrar agora. Tente novamente em instantes."
+      }
     },
     "forgotPassword": {
       "title": "Redefina sua senha",
@@ -122,11 +129,10 @@
     },
     "validation": {
       "invalid": "Verifique este campo.",
-      "nameRequired": "Informe seu nome.",
+      "organizationRequired": "Informe sua organização.",
       "emailRequired": "Informe seu e-mail.",
       "emailInvalid": "Informe um endereço de e-mail válido.",
-      "passwordRequired": "Informe sua senha.",
-      "passwordTooShort": "Esta senha é muito curta."
+      "passwordRequired": "Informe sua senha."
     }
   },
   "errors": {
@@ -134,6 +140,11 @@
       "title": "Página não encontrada",
       "description": "Esta página não existe ou foi movida.",
       "backHome": "Ir para a Visão geral"
+    },
+    "unavailable": {
+      "title": "O Talvoro não está acessível",
+      "description": "Não foi possível verificar sua sessão. Verifique sua conexão e tente novamente.",
+      "retry": "Tentar novamente"
     }
   },
   "theme": {

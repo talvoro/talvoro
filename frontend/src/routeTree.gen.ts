@@ -23,7 +23,6 @@ import { Route as AppSettingsRouteRouteImport } from './routes/_app/settings/rou
 import { Route as AuthIndexRouteImport } from './routes/auth/index'
 import { Route as AuthForgotPasswordRouteImport } from './routes/auth/forgot-password'
 import { Route as AuthSignInRouteImport } from './routes/auth/sign-in'
-import { Route as AuthSignUpRouteImport } from './routes/auth/sign-up'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
 import { Route as AppSettingsRolesRouteImport } from './routes/_app/settings/roles'
 import { Route as AppSettingsTeamRouteImport } from './routes/_app/settings/team'
@@ -97,11 +96,6 @@ const AuthSignInRoute = AuthSignInRouteImport.update({
   path: '/sign-in',
   getParentRoute: () => AuthRoute,
 } as any)
-const AuthSignUpRoute = AuthSignUpRouteImport.update({
-  id: '/sign-up',
-  path: '/sign-up',
-  getParentRoute: () => AuthRoute,
-} as any)
 const AppSettingsIndexRoute = AppSettingsIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -131,7 +125,6 @@ export interface FileRoutesByFullPath {
   '/pipeline': typeof AppPipelineRoute
   '/auth/forgot-password': typeof AuthForgotPasswordRoute
   '/auth/sign-in': typeof AuthSignInRoute
-  '/auth/sign-up': typeof AuthSignUpRoute
   '/auth/': typeof AuthIndexRoute
   '/settings/roles': typeof AppSettingsRolesRoute
   '/settings/team': typeof AppSettingsTeamRoute
@@ -147,7 +140,6 @@ export interface FileRoutesByTo {
   '/pipeline': typeof AppPipelineRoute
   '/auth/forgot-password': typeof AuthForgotPasswordRoute
   '/auth/sign-in': typeof AuthSignInRoute
-  '/auth/sign-up': typeof AuthSignUpRoute
   '/': typeof AppIndexRoute
   '/auth': typeof AuthIndexRoute
   '/settings/roles': typeof AppSettingsRolesRoute
@@ -168,7 +160,6 @@ export interface FileRoutesById {
   '/_app/pipeline': typeof AppPipelineRoute
   '/auth/forgot-password': typeof AuthForgotPasswordRoute
   '/auth/sign-in': typeof AuthSignInRoute
-  '/auth/sign-up': typeof AuthSignUpRoute
   '/_app/': typeof AppIndexRoute
   '/auth/': typeof AuthIndexRoute
   '/_app/settings/roles': typeof AppSettingsRolesRoute
@@ -190,7 +181,6 @@ export interface FileRouteTypes {
     | '/pipeline'
     | '/auth/forgot-password'
     | '/auth/sign-in'
-    | '/auth/sign-up'
     | '/auth/'
     | '/settings/roles'
     | '/settings/team'
@@ -206,7 +196,6 @@ export interface FileRouteTypes {
     | '/pipeline'
     | '/auth/forgot-password'
     | '/auth/sign-in'
-    | '/auth/sign-up'
     | '/'
     | '/auth'
     | '/settings/roles'
@@ -226,7 +215,6 @@ export interface FileRouteTypes {
     | '/_app/pipeline'
     | '/auth/forgot-password'
     | '/auth/sign-in'
-    | '/auth/sign-up'
     | '/_app/'
     | '/auth/'
     | '/_app/settings/roles'
@@ -339,13 +327,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthSignInRouteImport
       parentRoute: typeof AuthRoute
     }
-    '/auth/sign-up': {
-      id: '/auth/sign-up'
-      path: '/sign-up'
-      fullPath: '/auth/sign-up'
-      preLoaderRoute: typeof AuthSignUpRouteImport
-      parentRoute: typeof AuthRoute
-    }
     '/_app/settings/': {
       id: '/_app/settings/'
       path: '/'
@@ -414,14 +395,12 @@ const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 interface AuthRouteChildren {
   AuthForgotPasswordRoute: typeof AuthForgotPasswordRoute
   AuthSignInRoute: typeof AuthSignInRoute
-  AuthSignUpRoute: typeof AuthSignUpRoute
   AuthIndexRoute: typeof AuthIndexRoute
 }
 
 const AuthRouteChildren: AuthRouteChildren = {
   AuthForgotPasswordRoute: AuthForgotPasswordRoute,
   AuthSignInRoute: AuthSignInRoute,
-  AuthSignUpRoute: AuthSignUpRoute,
   AuthIndexRoute: AuthIndexRoute,
 }
 

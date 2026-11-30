@@ -10,10 +10,12 @@ import {
   isApiError,
   NETWORK_ERROR_TYPE,
   type ProblemDetails,
+  parseRetryAfter,
 } from "./api-client";
 import type { components } from "./api-types.gen";
 
 const ORIGIN = "http://app.test";
+const SIGN_IN = { organization_slug: "acme", email: "ada@example.com", password: "correct horse battery" };
 
 type Job = { id: string; openings: number };
 type JobInput = { title: string; remote?: boolean };
@@ -314,6 +316,57 @@ describe("createApiClient", () => {
       () => new Response("{", { status: 400, headers: { "content-type": "application/problem+json" } }),
     );
     await expect(client.GET("/readyz")).rejects.toMatchObject({ type: HTTP_ERROR_TYPE, status: 400 });
+  });
+
+  it("keeps Retry-After in seconds on Problem Details and on other error responses", async () => {
+    const problem = { type: "urn:talvoro:problem:rate-limited", title: "Rate Limited", status: 429 };
+    const { client } = clientWith(
+      () =>
+        new Response(JSON.stringify(problem), {
+          status: 429,
+          headers: { "content-type": "application/problem+json", "retry-after": "120" },
+        }),
+    );
+    expect(await rejection(client.POST("/v1/auth/sessions", { body: SIGN_IN }))).toMatchObject({
+      type: problem.type,
+      status: 429,
+      retryAfterSeconds: 120,
+    });
+
+    const plain = clientWith(() => new Response("busy", { status: 503, headers: { "retry-after": "5" } }));
+    expect(await rejection(plain.client.GET("/readyz"))).toMatchObject({ status: 503, retryAfterSeconds: 5 });
+
+    const none = clientWith(() => new Response("", { status: 500 }));
+    expect(((await rejection(none.client.GET("/readyz"))) as ApiError).retryAfterSeconds).toBeUndefined();
+  });
+
+  it("reads Retry-After as seconds or as an HTTP date, and ignores anything else", () => {
+    const now = Date.parse("2026-11-30T12:00:00Z");
+    expect(parseRetryAfter("0", now)).toBe(0);
+    expect(parseRetryAfter(" 900 ", now)).toBe(900);
+    expect(parseRetryAfter("Mon, 30 Nov 2026 12:01:30 GMT", now)).toBe(90);
+    expect(parseRetryAfter("Mon, 30 Nov 2026 11:00:00 GMT", now)).toBe(0);
+    for (const value of [null, "", "-5", "1.5", "soon"]) {
+      expect(parseRetryAfter(value, now), String(value)).toBeUndefined();
+    }
+  });
+
+  it("reports every error response to onError before rejecting, and never a network failure", async () => {
+    const seen: ApiError[] = [];
+    const problem = { type: "urn:talvoro:problem:unauthenticated", title: "Unauthenticated", status: 401 };
+    let respond: () => Promise<Response> = async () =>
+      jsonResponse(problem, { status: 401 }, "application/problem+json");
+    const client = createApiClient({ origin: ORIGIN, fetch: () => respond(), onError: (error) => seen.push(error) });
+
+    const error = await rejection(client.GET("/v1/me"));
+    expect(seen).toEqual([error]);
+    expect(seen[0]).toMatchObject({ type: problem.type, status: 401 });
+
+    respond = () => Promise.reject(new TypeError("fetch failed"));
+    await rejection(client.GET("/v1/me"));
+    respond = async () => jsonResponse({ status: "ok" });
+    await client.GET("/healthz");
+    expect(seen).toHaveLength(1);
   });
 
   it("maps a network failure to an ApiError with status 0", async () => {

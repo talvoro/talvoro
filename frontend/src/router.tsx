@@ -1,15 +1,38 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { createRouter } from "@tanstack/react-router";
+
+import { createQueryClient } from "@/lib/query-client";
+import { watchSessionExpiry } from "@/lib/session";
 
 import { routeTree } from "./routeTree.gen";
 
+/** What every route's `beforeLoad` receives: the app's one React Query client. */
+export type RouterContext = { queryClient: QueryClient };
+
 export function getRouter() {
-  return createRouter({
+  // One client per app instance; it only fetches when a guard or a component asks (spec section 8 rule 5).
+  const queryClient = createQueryClient();
+  const router = createRouter({
     routeTree,
+    context: { queryClient },
     // Unknown paths always render the root not-found page inside the app shell (AC-R5).
     notFoundMode: "root",
     scrollRestoration: true,
     defaultPreload: false,
   });
+
+  if (typeof window !== "undefined") {
+    // AC 6: a session that ends while the app is open sends the user to sign-in, once, with the
+    // path they were opening as `redirect`.
+    watchSessionExpiry(queryClient, () => {
+      void router.navigate({
+        to: "/auth/sign-in",
+        search: { redirect: router.latestLocation.href },
+        replace: true,
+      });
+    });
+  }
+  return router;
 }
 
 declare module "@tanstack/react-router" {
