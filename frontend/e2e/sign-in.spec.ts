@@ -3,11 +3,16 @@
  * through the one-origin static server. Each project signs in to its own organization, created by
  * the API's `bootstrap` command (`support/global-setup.ts`). Runs in every project: `en-US` and
  * `pt-BR`, Light and Dark.
+ *
+ * The scenario tagged `@remote` also runs against a deployed app, such as staging (spec §11 S2s,
+ * `support/target.ts`). It signs in only with the right password, and no assertion of it may print
+ * the password: a failing one would put it in the run's output.
  */
 import type { Locator, Page, Response } from "@playwright/test";
 
 import { type AppDriver, expect, test } from "./support/app-test";
 import { endSessionThroughApi } from "./support/session";
+import { REMOTE_TAG } from "./support/target";
 
 const SESSION_COOKIE = "__Host-talvoro_session";
 
@@ -20,6 +25,21 @@ async function screenshot(page: Page, name: string, outputPath: (name: string) =
   await page.screenshot({ path: outputPath(name), fullPage: true });
 }
 
+/**
+ * Enters a password the way the browser's own input does, through the value setter and an `input`
+ * event, without `fill()`: Playwright writes `fill()`, `type()`, and `insertText()` values into the
+ * titles of its steps, which reports keep, and a remote run's password must reach no report.
+ */
+async function enterPassword(input: Locator, password: string): Promise<void> {
+  await input.focus();
+  await input.evaluate((element, value) => {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setValue?.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  }, password);
+  await expect(input, "the password field holds the password").not.toHaveValue("");
+}
+
 /** Fills the sign-in form and submits it with Enter, as a keyboard user would. */
 async function submitSignIn(
   app: AppDriver,
@@ -28,7 +48,7 @@ async function submitSignIn(
   const { page, account, monitor } = app;
   await field(page, "organization").fill(organization ?? account.organizationSlug);
   await field(page, "email").fill(email ?? account.email);
-  await field(page, "password").fill(password);
+  await enterPassword(field(page, "password"), password);
   const answer = page.waitForResponse(
     (response) => response.url() === monitor.signInUrl() && response.request().method() === "POST",
   );
@@ -61,93 +81,94 @@ function signInLocation(page: Page): { pathname: string; redirect: string | null
 }
 
 test.describe("Sign-in and sign-out", () => {
-  test("signs in, shows the Overview and the user menu, signs out, and Back shows no signed-in content", async ({
-    app,
-    page,
-    context,
-    monitor,
-  }, testInfo) => {
-    await app.open("/auth/sign-in", { layout: "auth" });
-    await expectSignInPage(app);
-    // A first visit on this device: nothing to prefill.
-    await expect(field(page, "organization")).toHaveValue("");
-    await expect(page.getByTestId("auth-no-account")).toHaveText(app.t("auth.signIn.noAccount"));
-    await app.expectGlobalCriteria("auth.signIn.title");
-    await screenshot(page, `sign-in-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+  test(
+    "signs in, shows the Overview and the user menu, signs out, and Back shows no signed-in content",
+    {
+      tag: REMOTE_TAG,
+    },
+    async ({ app, page, context, monitor }, testInfo) => {
+      await app.open("/auth/sign-in", { layout: "auth" });
+      await expectSignInPage(app);
+      // A first visit on this device: nothing to prefill.
+      await expect(field(page, "organization")).toHaveValue("");
+      await expect(page.getByTestId("auth-no-account")).toHaveText(app.t("auth.signIn.noAccount"));
+      await app.expectGlobalCriteria("auth.signIn.title");
+      await screenshot(page, `sign-in-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
 
-    // AC 2: the form calls `POST /v1/auth/sessions` through the generated client, from the app's origin.
-    const answer = await submitSignIn(app, { password: app.account.password });
-    expect(answer.status()).toBe(200);
-    const request = answer.request();
-    expect(request.resourceType()).toBe("fetch");
-    expect(await request.headerValue("accept")).toBe("application/json, application/problem+json");
-    expect(await request.headerValue("origin")).toBe(monitor.appOrigin);
-    expect(request.postDataJSON()).toEqual({
-      organization_slug: app.account.organizationSlug,
-      email: app.account.email,
-      password: app.account.password,
-    });
-    // One origin (AC 1): the API answers the app's origin without any CORS header.
-    expect(Object.keys(await answer.allHeaders()).filter((name) => name.startsWith("access-control-"))).toEqual([]);
-    app.signedIn();
+      // AC 2: the form calls `POST /v1/auth/sessions` through the generated client, from the app's origin.
+      const answer = await submitSignIn(app, { password: app.account.password });
+      expect(answer.status()).toBe(200);
+      const request = answer.request();
+      expect(request.resourceType()).toBe("fetch");
+      expect(await request.headerValue("accept")).toBe("application/json, application/problem+json");
+      expect(await request.headerValue("origin")).toBe(monitor.appOrigin);
+      // The password is compared outside the matcher, so a failure never prints it.
+      const { password: sentPassword, ...sent } = request.postDataJSON() as Record<string, unknown>;
+      expect(sent).toEqual({ organization_slug: app.account.organizationSlug, email: app.account.email });
+      expect(sentPassword === app.account.password, "the request sends the password that was typed").toBe(true);
+      // One origin (AC 1): the API answers the app's origin without any CORS header.
+      expect(Object.keys(await answer.allHeaders()).filter((name) => name.startsWith("access-control-"))).toEqual([]);
+      app.signedIn();
 
-    // No redirect parameter: the Overview.
-    await expectOverview(app);
+      // No redirect parameter: the Overview.
+      await expectOverview(app);
 
-    // AC 8: the session cookie arrives unchanged on the E2E origin in the pinned browser.
-    const cookies = (await context.cookies()).filter(({ name }) => name === SESSION_COOKIE);
-    expect(cookies).toHaveLength(1);
-    expect(cookies[0]).toMatchObject({ httpOnly: true, secure: true, sameSite: "Lax", path: "/" });
-    const setCookie = (await answer.headerValue("set-cookie")) ?? "";
-    expect(setCookie).toMatch(new RegExp(`^${SESSION_COOKIE}=[^;]+;`));
-    expect(setCookie).toMatch(/;\s*HttpOnly\b/i);
-    expect(setCookie).toMatch(/;\s*Secure\b/i);
-    expect(setCookie).toMatch(/;\s*SameSite=Lax\b/i);
-    expect(setCookie).toMatch(/;\s*Path=\/(;|$)/i);
-    expect(setCookie).not.toMatch(/;\s*Domain=/i);
+      // AC 8: the session cookie arrives unchanged on the E2E origin in the pinned browser.
+      const cookies = (await context.cookies()).filter(({ name }) => name === SESSION_COOKIE);
+      expect(cookies).toHaveLength(1);
+      expect(cookies[0]).toMatchObject({ httpOnly: true, secure: true, sameSite: "Lax", path: "/" });
+      const setCookie = (await answer.headerValue("set-cookie")) ?? "";
+      expect(setCookie).toMatch(new RegExp(`^${SESSION_COOKIE}=[^;]+;`));
+      expect(setCookie).toMatch(/;\s*HttpOnly\b/i);
+      expect(setCookie).toMatch(/;\s*Secure\b/i);
+      expect(setCookie).toMatch(/;\s*SameSite=Lax\b/i);
+      expect(setCookie).toMatch(/;\s*Path=\/(;|$)/i);
+      expect(setCookie).not.toMatch(/;\s*Domain=/i);
 
-    // AC 5: the user menu shows the display name, the email, and the organization name.
-    const trigger = page.getByTestId("user-menu");
-    await expect(trigger).toHaveAccessibleName(app.t("shell.userMenu.trigger", { name: app.account.displayName }));
-    await app.expectGlobalCriteria("nav.overview", { apiRequests: [monitor.signInUrl()] });
-    await trigger.click();
-    const menu = page.getByTestId("user-menu-content");
-    await expect(menu).toBeVisible();
-    await expect(page.getByTestId("user-menu-name")).toHaveText(app.account.displayName);
-    await expect(page.getByTestId("user-menu-email")).toHaveText(app.account.email);
-    await expect(page.getByTestId("user-menu-organization")).toHaveText(app.account.organizationName);
-    await expect(menu.getByText(app.t("shell.userMenu.organization"))).toBeVisible();
-    await expect(page.getByTestId("sign-out")).toHaveText(app.t("shell.userMenu.signOut"));
-    await app.expectGlobalCriteria("nav.overview", { apiRequests: [monitor.signInUrl()] });
-    await page.screenshot({ path: testInfo.outputPath(`user-menu-${testInfo.project.name}.png`) });
-    await page.keyboard.press("Escape");
-    await expect(menu).toBeHidden();
+      // AC 5: the user menu shows the display name, the email, and the organization name.
+      const { displayName, organizationName } = await app.ownerNames();
+      const trigger = page.getByTestId("user-menu");
+      await expect(trigger).toHaveAccessibleName(app.t("shell.userMenu.trigger", { name: displayName }));
+      await app.expectGlobalCriteria("nav.overview", { apiRequests: [monitor.signInUrl()] });
+      await trigger.click();
+      const menu = page.getByTestId("user-menu-content");
+      await expect(menu).toBeVisible();
+      await expect(page.getByTestId("user-menu-name")).toHaveText(displayName);
+      await expect(page.getByTestId("user-menu-email")).toHaveText(app.account.email);
+      await expect(page.getByTestId("user-menu-organization")).toHaveText(organizationName);
+      await expect(menu.getByText(app.t("shell.userMenu.organization"))).toBeVisible();
+      await expect(page.getByTestId("sign-out")).toHaveText(app.t("shell.userMenu.signOut"));
+      await app.expectGlobalCriteria("nav.overview", { apiRequests: [monitor.signInUrl()] });
+      await page.screenshot({ path: testInfo.outputPath(`user-menu-${testInfo.project.name}.png`) });
+      await page.keyboard.press("Escape");
+      await expect(menu).toBeHidden();
 
-    // Another app page, then sign out from there: `DELETE /v1/auth/sessions/current`, then sign-in.
-    await page.getByTestId("nav-jobs").click();
-    await expect(page.getByTestId("page-jobs")).toBeVisible();
-    await page.getByTestId("user-menu").click();
-    const signedOut = page.waitForResponse(
-      (response) => response.url() === monitor.signOutUrl() && response.request().method() === "DELETE",
-    );
-    app.signedOut();
-    await page.getByTestId("sign-out").click();
-    const signOut = await signedOut;
-    expect(signOut.status()).toBe(204);
-    expect(await signOut.request().headerValue("origin")).toBe(monitor.appOrigin);
-    await expect(page).toHaveURL("/auth/sign-in");
-    await expectSignInPage(app);
-    expect((await context.cookies()).filter(({ name }) => name === SESSION_COOKIE)).toEqual([]);
+      // Another app page, then sign out from there: `DELETE /v1/auth/sessions/current`, then sign-in.
+      await page.getByTestId("nav-jobs").click();
+      await expect(page.getByTestId("page-jobs")).toBeVisible();
+      await page.getByTestId("user-menu").click();
+      const signedOut = page.waitForResponse(
+        (response) => response.url() === monitor.signOutUrl() && response.request().method() === "DELETE",
+      );
+      app.signedOut();
+      await page.getByTestId("sign-out").click();
+      const signOut = await signedOut;
+      expect(signOut.status()).toBe(204);
+      expect(await signOut.request().headerValue("origin")).toBe(monitor.appOrigin);
+      await expect(page).toHaveURL("/auth/sign-in");
+      await expectSignInPage(app);
+      expect((await context.cookies()).filter(({ name }) => name === SESSION_COOKIE)).toEqual([]);
 
-    // Back returns to the Jobs URL, whose guard sends the signed-out browser to sign-in again.
-    await page.goBack();
-    await expect.poll(() => signInLocation(page)).toEqual({ pathname: "/auth/sign-in", redirect: "/jobs" });
-    await expectSignInPage(app);
-    await app.expectGlobalCriteria("auth.signIn.title", {
-      apiRequests: [monitor.signInUrl(), monitor.signOutUrl()],
-    });
-    await screenshot(page, `signed-out-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
-  });
+      // Back returns to the Jobs URL, whose guard sends the signed-out browser to sign-in again.
+      await page.goBack();
+      await expect.poll(() => signInLocation(page)).toEqual({ pathname: "/auth/sign-in", redirect: "/jobs" });
+      await expectSignInPage(app);
+      await app.expectGlobalCriteria("auth.signIn.title", {
+        apiRequests: [monitor.signInUrl(), monitor.signOutUrl()],
+      });
+      await screenshot(page, `signed-out-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+    },
+  );
 
   test("a wrong password shows one translated error that names no field, then signing in works", async ({
     app,
