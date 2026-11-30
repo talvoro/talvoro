@@ -624,30 +624,42 @@ async fn embeddings_are_unit_vectors_with_model_and_dimensions_under_the_same_gu
         .unwrap();
     assert_eq!((small.dimensions, small.vectors[0].len()), (8, 8));
 
+    // A provider without embeddings is `Unsupported` before the embedding-model check, the rate
+    // slot, and the reservation. With one call per minute, a second `Unsupported` (not
+    // `RateLimited`) proves the first took no slot.
     let h = harness_with(
-        GatewaySettings::default(),
+        GatewaySettings {
+            rate_per_minute: 1,
+            ..GatewaySettings::default()
+        },
         FakeProvider::new().without_embeddings(),
-        Arc::new(StaticCredentialResolver::new(fake_config())),
+        Arc::new(StaticCredentialResolver::new(ProviderConfig {
+            embedding_model: None,
+            ..fake_config()
+        })),
     );
-    let err = h
-        .gateway
-        .embed(
-            &ctx(org),
-            EmbedRequest {
-                inputs: vec![input("skill", "Rust")],
-            },
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(
-            err,
-            LlmError::Unsupported {
-                capability: "embeddings"
-            }
-        ),
-        "{err:?}"
-    );
+    for _ in 0..2 {
+        let err = h
+            .gateway
+            .embed(
+                &ctx(org),
+                EmbedRequest {
+                    inputs: vec![input("skill", "Rust")],
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                LlmError::Unsupported {
+                    capability: "embeddings"
+                }
+            ),
+            "{err:?}"
+        );
+    }
+    assert!(h.fake.embed_requests().is_empty());
     assert_eq!(counter(&h, org).await, Default::default());
 }
 

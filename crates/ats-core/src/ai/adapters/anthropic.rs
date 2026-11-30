@@ -141,6 +141,10 @@ impl LlmProvider for AnthropicProvider {
         })
     }
 
+    fn supports_embeddings(&self) -> bool {
+        false
+    }
+
     fn embed<'a>(
         &'a self,
         _config: &'a ProviderConfig,

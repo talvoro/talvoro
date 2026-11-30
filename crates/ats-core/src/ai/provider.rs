@@ -182,8 +182,15 @@ pub trait LlmProvider: Send + Sync {
         request: &'a ProviderRequest,
     ) -> BoxFuture<'a, Result<ProviderResponse, ProviderError>>;
 
-    /// Providers without embeddings return `Unsupported { capability: "embeddings" }` without
-    /// a network call.
+    /// Whether this provider offers embeddings. The gateway asks before any I/O (rate slot,
+    /// reservation, or network call) and answers `Unsupported { capability: "embeddings" }`
+    /// when it does not.
+    fn supports_embeddings(&self) -> bool {
+        true
+    }
+
+    /// Providers without embeddings also return `Unsupported { capability: "embeddings" }` here
+    /// without a network call, should anything call them directly.
     fn embed<'a>(
         &'a self,
         config: &'a ProviderConfig,

@@ -172,6 +172,16 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 items.push((index, values));
             }
             items.sort_by_key(|(index, _)| *index);
+            // Each vector is paired with its input by `index`, so the indices must be exactly
+            // the input positions: a duplicate or a gap would pair vectors with the wrong inputs.
+            let exact = items.len() == request.inputs.len()
+                && items
+                    .iter()
+                    .enumerate()
+                    .all(|(position, (index, _))| *index == position as u64);
+            if !exact {
+                return Err(ProviderError::billed(LlmError::SchemaViolation, usage));
+            }
             let vectors: Vec<Vec<f32>> = items.into_iter().map(|(_, v)| v).collect();
             Ok(ProviderEmbeddings {
                 dimensions: vectors.first().map_or(0, Vec::len),

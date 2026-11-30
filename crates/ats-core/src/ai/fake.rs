@@ -166,6 +166,10 @@ impl LlmProvider for FakeProvider {
         })
     }
 
+    fn supports_embeddings(&self) -> bool {
+        self.embeddings
+    }
+
     fn embed<'a>(
         &'a self,
         _config: &'a ProviderConfig,

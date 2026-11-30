@@ -10,8 +10,8 @@ use std::time::Duration;
 use ats_core::ai::provider::ProviderKind;
 use ats_core::ai::usage::{Operation, budget_window};
 use ats_core::ai::{
-    EmbedRequest, Label, LlmError, ProviderHttp, SystemClock, TokenUsage, UntrustedInput,
-    UsageOutcome, UsageStore,
+    EmbedRequest, GatewaySettings, Label, LlmError, ProviderHttp, SystemClock, TokenUsage,
+    UntrustedInput, UsageOutcome, UsageStore,
 };
 use common::*;
 use uuid::Uuid;
@@ -264,29 +264,55 @@ fn embed_request() -> EmbedRequest {
     }
 }
 
+/// AC 4: a provider without embeddings (Anthropic, configured with no embedding model, as in
+/// production) is `Unsupported` before any I/O: no request, no rate slot, no budget change.
+async fn assert_embeddings_unsupported_before_any_io(case: &Case) {
+    // One call per minute: a second `Unsupported` (not `RateLimited`) proves the first call
+    // took no rate slot.
+    let settings = GatewaySettings {
+        rate_per_minute: 1,
+        ..GatewaySettings::default()
+    };
+    let h = Harness::with_settings(case, Vec::new(), settings).await;
+    let org = Uuid::new_v4();
+    for _ in 0..2 {
+        let err = h
+            .gateway
+            .embed(&ctx(org), embed_request())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                LlmError::Unsupported {
+                    capability: "embeddings"
+                }
+            ),
+            "{}: {err:?}",
+            case.dir
+        );
+    }
+    assert!(h.mock.requests().is_empty(), "{}: no request", case.dir);
+    let counter = h
+        .store
+        .budget_counter(org, budget_window(start()).0)
+        .await
+        .unwrap();
+    assert_eq!(
+        counter,
+        Default::default(),
+        "{}: no budget change",
+        case.dir
+    );
+}
+
 /// AC 4: embeddings parse into vectors with the reported model and dimensions; Anthropic is
 /// `Unsupported` without a request.
 #[tokio::test]
 async fn embeddings_fixtures_parse_with_model_and_dimensions() {
     for case in CASES {
         let Some(path) = case.embeddings_path else {
-            let h = Harness::new(&case, Vec::new()).await;
-            let err = h
-                .gateway
-                .embed(&ctx(Uuid::new_v4()), embed_request())
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(
-                    err,
-                    LlmError::Unsupported {
-                        capability: "embeddings"
-                    }
-                ),
-                "{}: {err:?}",
-                case.dir
-            );
-            assert!(h.mock.requests().is_empty(), "{}: no request", case.dir);
+            assert_embeddings_unsupported_before_any_io(&case).await;
             continue;
         };
         let h = Harness::new(&case, vec![Fixture::load(&case, "embeddings_success")]).await;
@@ -371,10 +397,11 @@ async fn a_retry_after_beyond_the_bound_is_returned_at_once() {
 #[tokio::test]
 async fn an_unreachable_provider_is_unavailable() {
     let case = CASES[0];
-    let port = {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    // A socket bound but never listening keeps the port reserved for the whole test, so no
+    // other process can take it, and every connection to it is refused.
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let port = reserved.local_addr().unwrap().port();
     let http = ProviderHttp::direct(std::sync::Arc::new(SystemClock)).unwrap();
     let adapter = ats_core::ai::adapter_for(case.kind, &http);
     let config = ats_core::ai::ProviderConfig {
@@ -398,4 +425,43 @@ async fn an_unreachable_provider_is_unavailable() {
         "{err:?}"
     );
     assert_eq!(err.billed, TokenUsage::default());
+    drop(reserved);
+}
+
+/// The OpenAI-compatible adapter pairs vectors with inputs by `index`. Indices that are not
+/// exactly `0..inputs.len()` (a duplicate, or a gap) would pair vectors with the wrong inputs
+/// while the count still matches, so they are a `SchemaViolation`; the billed usage is kept.
+#[tokio::test]
+async fn openai_embedding_indices_must_be_exactly_the_input_positions() {
+    let case = CASES
+        .into_iter()
+        .find(|case| case.kind == ProviderKind::OpenAiCompatible)
+        .unwrap();
+    for fixture in ["embeddings_duplicate_index", "embeddings_missing_index"] {
+        let h = Harness::new(&case, vec![Fixture::load(&case, fixture)]).await;
+        let org = Uuid::new_v4();
+        let err = h
+            .gateway
+            .embed(&ctx(org), embed_request())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, LlmError::SchemaViolation),
+            "{fixture}: {err:?}"
+        );
+        assert_eq!(h.mock.requests().len(), 1, "{fixture}: no retry");
+        let records = h.store.records();
+        assert_eq!(
+            records[0].outcome,
+            UsageOutcome::SchemaViolation,
+            "{fixture}"
+        );
+        assert_eq!(records[0].input_tokens, 11, "{fixture}: billed usage kept");
+        let counter = h
+            .store
+            .budget_counter(org, budget_window(start()).0)
+            .await
+            .unwrap();
+        assert_eq!((counter.used, counter.reserved), (11, 0), "{fixture}");
+    }
 }

@@ -227,6 +227,93 @@ async fn a_call_cancelled_mid_flight_releases_its_reservation() {
     pool.close().await;
 }
 
+/// A provider whose first call fails transiently after billing [`BILLED_BEFORE_FAILURE`], and
+/// which signals that call. The gateway then waits out its backoff, which never ends here.
+struct BilledThenFailingProvider {
+    entered: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+const BILLED_BEFORE_FAILURE: TokenUsage = TokenUsage {
+    input: 40,
+    output: 10,
+};
+
+impl LlmProvider for BilledThenFailingProvider {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Fake
+    }
+
+    fn complete<'a>(
+        &'a self,
+        _config: &'a ProviderConfig,
+        _request: &'a ProviderRequest,
+    ) -> BoxFuture<'a, Result<ProviderResponse, ProviderError>> {
+        Box::pin(async move {
+            if let Some(entered) = self.entered.lock().unwrap().take() {
+                let _ = entered.send(());
+            }
+            Err(ProviderError::billed(
+                LlmError::ProviderUnavailable,
+                BILLED_BEFORE_FAILURE,
+            ))
+        })
+    }
+
+    fn embed<'a>(
+        &'a self,
+        _config: &'a ProviderConfig,
+        _request: &'a ProviderEmbedRequest,
+    ) -> BoxFuture<'a, Result<ProviderEmbeddings, ProviderError>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// A call dropped after an attempt the provider billed settles that usage, not zero.
+#[tokio::test]
+async fn a_call_cancelled_after_a_billed_attempt_settles_what_was_billed() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let (settled_tx, mut settled) = mpsc::unbounded_channel();
+    let store = Arc::new(NotifyingStore {
+        inner: PgUsageStore::new(pool.clone()),
+        settled: settled_tx,
+    });
+    let (entered_tx, entered) = oneshot::channel();
+    let gateway = LlmGateway::new(
+        GatewaySettings::default(),
+        Arc::new(StaticCredentialResolver::new(config())),
+        store.clone(),
+        // The backoff after the billed failure never ends: only the cancellation ends the call.
+        Arc::new(ManualClock::new(start()).holding_every_sleep()),
+    )
+    .with_provider(Arc::new(BilledThenFailingProvider {
+        entered: Mutex::new(Some(entered_tx)),
+    }));
+    let org = Uuid::new_v4();
+    let window = budget_window(start()).0;
+
+    let context = ctx(org);
+    let mut call = Box::pin(gateway.complete::<Value>(&context, request()));
+    tokio::select! {
+        biased;
+        _ = &mut call => panic!("the backoff never ends"),
+        entered = entered => entered.expect("the provider was called"),
+    }
+    drop(call);
+
+    let released = tokio::time::timeout(RELEASE_WAIT, settled.recv())
+        .await
+        .expect("the reservation is settled within the wait bound")
+        .expect("a settlement");
+    let billed = BudgetCounter {
+        used: BILLED_BEFORE_FAILURE.total(),
+        reserved: 0,
+    };
+    assert_eq!(released, billed);
+    assert_eq!(store.budget_counter(org, window).await.unwrap(), billed);
+    pool.close().await;
+}
+
 fn fake_gateway(pool: &PgPool) -> (LlmGateway, Arc<FakeProvider>, Arc<PgUsageStore>) {
     let fake = Arc::new(FakeProvider::new());
     let store = Arc::new(PgUsageStore::new(pool.clone()));

@@ -324,6 +324,15 @@ pub struct Harness {
 impl Harness {
     /// A gateway with `case`'s real adapter, pointed at a mock server serving `replies`.
     pub async fn new(case: &Case, replies: Vec<Fixture>) -> Self {
+        Self::with_settings(case, replies, GatewaySettings::default()).await
+    }
+
+    /// [`Harness::new`] with `settings` (its request timeout is always [`REQUEST_TIMEOUT`]).
+    pub async fn with_settings(
+        case: &Case,
+        replies: Vec<Fixture>,
+        settings: GatewaySettings,
+    ) -> Self {
         let mock = MockProvider::start(replies).await;
         // The mock server answers every request; holding the request timeout keeps a manual
         // sleep from winning its race against real I/O. Backoff sleeps still return at once.
@@ -339,13 +348,14 @@ impl Harness {
             } else {
                 String::new()
             }),
-            // Set for Anthropic too, so its `Unsupported` comes from the adapter itself.
-            embedding_model: Some(EMBEDDING_MODEL.to_owned()),
+            // Only providers with embeddings get an embedding model, as in production: the
+            // gateway must answer Anthropic's `Unsupported` before it looks for one.
+            embedding_model: case.embeddings_path.map(|_| EMBEDDING_MODEL.to_owned()),
         };
         let http = ProviderHttp::direct(clock.clone()).expect("http client");
         let settings = GatewaySettings {
             request_timeout: REQUEST_TIMEOUT,
-            ..GatewaySettings::default()
+            ..settings
         };
         let gateway = LlmGateway::new(
             settings,

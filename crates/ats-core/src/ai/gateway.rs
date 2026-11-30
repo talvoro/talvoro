@@ -175,6 +175,8 @@ struct Reservation {
     organization_id: Uuid,
     window_start: Timestamp,
     tokens: u64,
+    /// What the provider has billed so far; a dropped call settles this, not zero.
+    billed: u64,
     pending: bool,
 }
 
@@ -209,7 +211,7 @@ impl Drop for Reservation {
             self.organization_id,
             self.window_start,
             self.tokens,
-            0,
+            self.billed,
         );
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
@@ -361,10 +363,11 @@ impl LlmGateway {
                     + provider_request.content.chars().count(),
             )
             .saturating_add(u64::from(request.max_output_tokens));
-            let held = self.reserve(ctx, estimate).await?;
+            let mut held = self.reserve(ctx, estimate).await?;
             let attempt = self
                 .with_retries(
                     tally,
+                    &mut held,
                     || provider.complete(&config, &provider_request),
                     |answer| answer.usage,
                 )
@@ -424,6 +427,13 @@ impl LlmGateway {
         tally: &mut Tally,
     ) -> Result<Embeddings, LlmError> {
         let (config, provider) = self.resolve(ctx, tally).await?;
+        // Capability first: a provider without embeddings needs no embedding model, and its
+        // `Unsupported` must not cost a rate slot or a reservation.
+        if !provider.supports_embeddings() {
+            return Err(LlmError::Unsupported {
+                capability: "embeddings",
+            });
+        }
         let Some(model) = config.embedding_model.clone() else {
             return Err(LlmError::NotConfigured);
         };
@@ -450,10 +460,11 @@ impl LlmGateway {
             model,
             inputs,
         };
-        let held = self.reserve(ctx, estimate).await?;
+        let mut held = self.reserve(ctx, estimate).await?;
         let attempt = self
             .with_retries(
                 tally,
+                &mut held,
                 || provider.embed(&config, &provider_request),
                 |answer| answer.usage,
             )
@@ -543,6 +554,7 @@ impl LlmGateway {
                 organization_id: ctx.organization_id,
                 window_start,
                 tokens,
+                billed: 0,
                 pending: true,
             }),
             None => Err(LlmError::BudgetExhausted {
@@ -555,7 +567,15 @@ impl LlmGateway {
     /// One provider request, bounded by the request timeout, with transient failures retried at
     /// most [`GatewaySettings::MAX_TRANSIENT_RETRIES`] times. `billed` sums the (capped) usage
     /// reported by every request, failed ones included.
-    async fn with_retries<'a, R, F, U>(&'a self, tally: &mut Tally, call: F, usage: U) -> Attempt<R>
+    /// Runs `call` with bounded retries. After each attempt, `held` learns what has been billed
+    /// so far, so a call dropped mid-retry settles that usage.
+    async fn with_retries<'a, R, F, U>(
+        &'a self,
+        tally: &mut Tally,
+        held: &mut Reservation,
+        call: F,
+        usage: U,
+    ) -> Attempt<R>
     where
         F: Fn() -> crate::ai::BoxFuture<'a, Result<R, ProviderError>>,
         U: Fn(&R) -> TokenUsage,
@@ -581,6 +601,7 @@ impl LlmGateway {
                 }
                 Err(failure) => {
                     billed.add(clamp(failure.billed));
+                    held.billed = billed.total();
                     failure.error
                 }
             };
