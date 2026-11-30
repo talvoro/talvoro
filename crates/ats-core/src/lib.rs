@@ -1,5 +1,11 @@
 //! Talvoro Community Edition core domain crate (AGPL-3.0).
 
+pub mod config;
+pub mod db;
+pub mod secret;
+#[cfg(feature = "test-support")]
+pub mod testing;
+
 pub fn edition_name() -> &'static str {
     "Talvoro Community Edition"
 }

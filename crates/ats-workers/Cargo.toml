@@ -8,3 +8,11 @@ license.workspace = true
 
 [dependencies]
 ats-core = { path = "../ats-core", version = "0.1.0" }
+serde = { workspace = true }
+sqlx = { workspace = true }
+thiserror = { workspace = true }
+underway = { workspace = true }
+
+[dev-dependencies]
+ats-core = { path = "../ats-core", version = "0.1.0", features = ["test-support"] }
+tokio = { workspace = true }
