@@ -68,12 +68,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 ## Tenancy and authentication
 
 - **Organization slug**: the globally unique, lowercase name of an organization (`[a-z0-9-]`, 3 to 63 characters). Sign-in takes it with the email and password, because email is unique only within an organization.
-- **Business unit (`business_unit_id`)**: a subdivision of an organization, such as a country subsidiary or an RPO agency's external client. Access to business units comes from role assignments.
-- **Role assignment**: a grant of one role to one user, for the whole organization (no business unit) or for one business unit.
-- **`AuthContext`**: the Axum extractor that resolves the caller (session or API key) on every request and carries the organization, the user or key, the granted business units, and the permissions. It is the only public way to obtain a tenant transaction.
 - **Tenant transaction (`TenantTx`)**: a database transaction bound to one organization. It sets the transaction-local `talvoro.organization_id` setting that row-level security policies read.
 - **System scope (`SystemTx`)**: a transaction that may cross tenants, used only by named functions in `ats-core` (credential lookups, organization bootstrap, cleanup jobs).
 - **Row-level security (RLS)**: the PostgreSQL policies that hide every row of another organization, a backstop for a missing `organization_id` filter.
-- **Session**: a server-side record of a signed-in browser, identified by a random token in the `__Host-talvoro_session` cookie. The database stores only the token's SHA-256 hash.
-- **API key**: a credential for programmatic access, `tlv_<key_id>_<secret>`, sent as a Bearer token. The key ID is public; only the secret's SHA-256 hash is stored.
-- **Extensions**: the set of edition-specific implementations (`SsoProvider`, `PiiPolicy`) that the API binary builds at startup: Community defaults, or Enterprise implementations with `--features enterprise`.
+- **Extensions**: the set of edition-specific implementations (`SsoProvider`, `PiiMasker`) that the API binary builds at startup: Community defaults, or Enterprise implementations with `--features enterprise`.
