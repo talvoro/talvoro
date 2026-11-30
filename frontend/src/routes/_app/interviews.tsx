@@ -1,18 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { CalendarClock } from "lucide-react";
+import { RouteShellPage, shellPage } from "@/components/shell/route-shell-page";
 
-import { RouteShellPage, workspacePage } from "@/components/shell/route-shell-page";
+const page = shellPage("interviews");
 
 export const Route = createFileRoute("/_app/interviews")({
-  staticData: { page: workspacePage("nav.interviews") },
-  component: () => (
-    <RouteShellPage
-      testId="page-interviews"
-      titleKey="nav.interviews"
-      icon={CalendarClock}
-      emptyTitleKey="interviews.empty.title"
-      emptyDescriptionKey="interviews.empty.description"
-    />
-  ),
+  staticData: { page: page.meta },
+  component: () => <RouteShellPage page={page} />,
 });

@@ -1,19 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { ShieldCheck } from "lucide-react";
+import { RouteShellPage, shellPage } from "@/components/shell/route-shell-page";
 
-import { RouteShellPage } from "@/components/shell/route-shell-page";
-import { settingsPage } from "@/components/shell/settings-nav";
+const page = shellPage("settings.roles");
 
 export const Route = createFileRoute("/_app/settings/roles")({
-  staticData: { page: settingsPage("nav.settingsRoles") },
-  component: () => (
-    <RouteShellPage
-      testId="page-settings-roles"
-      titleKey="nav.settingsRoles"
-      icon={ShieldCheck}
-      emptyTitleKey="settings.roles.empty.title"
-      emptyDescriptionKey="settings.roles.empty.description"
-    />
-  ),
+  staticData: { page: page.meta },
+  component: () => <RouteShellPage page={page} />,
 });

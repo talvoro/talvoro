@@ -1,18 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { Inbox } from "lucide-react";
+import { RouteShellPage, shellPage } from "@/components/shell/route-shell-page";
 
-import { RouteShellPage, workspacePage } from "@/components/shell/route-shell-page";
+const page = shellPage("inbox");
 
 export const Route = createFileRoute("/_app/inbox")({
-  staticData: { page: workspacePage("nav.inbox") },
-  component: () => (
-    <RouteShellPage
-      testId="page-inbox"
-      titleKey="nav.inbox"
-      icon={Inbox}
-      emptyTitleKey="inbox.empty.title"
-      emptyDescriptionKey="inbox.empty.description"
-    />
-  ),
+  staticData: { page: page.meta },
+  component: () => <RouteShellPage page={page} />,
 });

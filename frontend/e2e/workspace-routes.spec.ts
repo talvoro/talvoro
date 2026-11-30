@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 
 import { type AppDriver, expect, test } from "./support/app-test";
 import { focusRingUsesRingToken } from "./support/audits";
+import { type AppLocale, translate } from "./support/locale-bundles";
 
 type RouteCase = {
   key: string;
@@ -94,15 +95,17 @@ test.describe("Workspace and settings routes", () => {
       await page.getByTestId(route.sidebarNav).click();
       await expect(page).toHaveURL(route.path);
       await expectRouteShell(app, route);
-      await expect(page).toHaveTitle(app.t("common.titleTemplate", { page: app.t(route.headingKey) }));
+      await expectNoDemoContent(page);
+      await app.expectGlobalCriteria(route.headingKey);
     }
 
     // The Settings link lands on the first settings page.
     await page.getByTestId("nav-settings").click();
     await expect(page).toHaveURL("/settings/team");
-    await expectRouteShell(app, SETTINGS_ROUTES[0] as RouteCase);
-    expect(app.monitor.consoleErrors).toEqual([]);
-    expect(app.monitor.pageErrors).toEqual([]);
+    const team = SETTINGS_ROUTES[0] as RouteCase;
+    await expectRouteShell(app, team);
+    await expectNoDemoContent(page);
+    await app.expectGlobalCriteria(team.headingKey);
   });
 
   test("/settings redirects to Team, and the sub-nav switches between Team and Roles", async ({ app, page }) => {
@@ -158,6 +161,7 @@ test.describe("Command palette", () => {
     const input = page.getByTestId("command-palette-input");
     await expect(input).toBeFocused();
     await expect(input).toHaveAttribute("placeholder", app.t("shell.commandPalette.placeholder"));
+    await expect(input).toHaveAccessibleName(app.t("shell.commandPalette.title"));
 
     // Every route is listed before filtering.
     const items = palette.locator('[data-testid^="command-item-"]');
@@ -171,6 +175,14 @@ test.describe("Command palette", () => {
     await expect(page.getByTestId("command-item-nav-candidates")).toBeVisible();
     await expect(page.getByTestId("command-item-nav-candidates")).toHaveAttribute("data-selected", "true");
     await expect(page.getByTestId("command-item-nav-jobs")).toHaveCount(0);
+
+    // A route name in the other locale matches nothing: the list filters on translated labels only.
+    const otherLocale: AppLocale = app.locale === "en-US" ? "pt-BR" : "en-US";
+    await input.fill(translate(otherLocale, "nav.jobs"));
+    await expect(page.getByTestId("command-palette-empty")).toBeVisible();
+    await expect(items).toHaveCount(0);
+    await input.fill(label.slice(0, 6).toLocaleLowerCase(app.locale));
+    await expect(page.getByTestId("command-item-nav-candidates")).toHaveAttribute("data-selected", "true");
 
     await page.keyboard.press("Enter");
     await expect(palette).toBeHidden();

@@ -1,18 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { Users } from "lucide-react";
+import { RouteShellPage, shellPage } from "@/components/shell/route-shell-page";
 
-import { RouteShellPage, workspacePage } from "@/components/shell/route-shell-page";
+const page = shellPage("candidates");
 
 export const Route = createFileRoute("/_app/candidates")({
-  staticData: { page: workspacePage("nav.candidates") },
-  component: () => (
-    <RouteShellPage
-      testId="page-candidates"
-      titleKey="nav.candidates"
-      icon={Users}
-      emptyTitleKey="candidates.empty.title"
-      emptyDescriptionKey="candidates.empty.description"
-    />
-  ),
+  staticData: { page: page.meta },
+  component: () => <RouteShellPage page={page} />,
 });

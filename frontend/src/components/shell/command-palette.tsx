@@ -115,12 +115,9 @@ export function CommandPalette() {
         >
           <DialogTitle className="sr-only">{t("shell.commandPalette.title")}</DialogTitle>
           <DialogDescription className="sr-only">{t("shell.commandPalette.description")}</DialogDescription>
+          {/* cmdk names the input through `aria-labelledby` from this label, not from the placeholder. */}
           <Command loop label={t("shell.commandPalette.title")}>
-            <CommandInput
-              placeholder={t("shell.commandPalette.placeholder")}
-              aria-label={t("shell.commandPalette.placeholder")}
-              data-testid="command-palette-input"
-            />
+            <CommandInput placeholder={t("shell.commandPalette.placeholder")} data-testid="command-palette-input" />
             <CommandList label={t("shell.commandPalette.resultsLabel")}>
               <CommandEmpty data-testid="command-palette-empty">{t("shell.commandPalette.empty")}</CommandEmpty>
               <CommandGroup heading={workspaceGroup}>

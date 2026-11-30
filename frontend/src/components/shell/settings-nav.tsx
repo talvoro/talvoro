@@ -1,10 +1,8 @@
 import { Link } from "@tanstack/react-router";
 
-import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
 
 import { SETTINGS_SUB_NAV } from "./nav-items";
-import type { PageMeta } from "./page-meta";
 
 // The current item is marked with a neutral surface and weight; Signal Teal stays in the sidebar.
 const SUB_NAV_LINK_CLASSES =
@@ -31,9 +29,4 @@ export function SettingsNav() {
       </ul>
     </nav>
   );
-}
-
-/** Breadcrumb and `document.title` data for a settings route. */
-export function settingsPage(titleKey: ParseKeys): PageMeta {
-  return { titleKey, groupKey: "nav.settings" };
 }

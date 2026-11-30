@@ -1,6 +1,6 @@
 import { test as base, expect, type Page } from "@playwright/test";
 
-import { expectLocalizedStrings, findContrastFailures, PageMonitor } from "./audits";
+import { animationsFinished, expectLocalizedStrings, findContrastFailures, PageMonitor } from "./audits";
 import { type AppLocale, translate } from "./locale-bundles";
 
 export type AppTheme = "light" | "dark";
@@ -73,6 +73,8 @@ export class AppDriver {
     expect(monitor.foreignRequests(appOrigin), "third-party requests (AC-G5)").toEqual([]);
     const apiBaseUrl = process.env.VITE_API_BASE_URL ?? `${appOrigin}/api/`;
     expect(monitor.apiRequests(apiBaseUrl), "API requests (AC-G6)").toEqual([]);
+    // Contrast multiplies in ancestor opacity, so an element that is still fading in must settle first.
+    await animationsFinished(page);
     expect(await findContrastFailures(page), `contrast in ${this.theme} mode (AC-G7)`).toEqual([]);
     await expect(page).toHaveTitle(this.t("common.titleTemplate", { page: this.t(pageHeadingKey) }));
     await expect(page.locator("html")).toHaveAttribute("lang", this.locale);

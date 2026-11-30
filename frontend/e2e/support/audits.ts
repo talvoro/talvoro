@@ -81,6 +81,22 @@ export async function expectLocalizedStrings(page: Page, locale: AppLocale): Pro
   expect(foreign, `strings that are not in ${locale}.json (AC-G4)`).toEqual([]);
 }
 
+/**
+ * Resolves once every finite CSS animation and transition in the document has finished, such as a
+ * dialog's fade-in. `toBeVisible()` passes at the first frame, so an audit that reads opacity must
+ * wait for this event first. Infinite animations (spinners) are left running.
+ */
+export async function animationsFinished(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((animation) => animation.effect?.getComputedTiming().endTime !== Number.POSITIVE_INFINITY)
+        .map((animation) => animation.finished.catch(() => undefined)),
+    ).then(() => undefined),
+  );
+}
+
 export type ContrastFailure = { text: string; ratio: number; required: number; color: string; background: string };
 
 /**

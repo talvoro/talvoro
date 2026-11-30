@@ -1,18 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { Briefcase } from "lucide-react";
+import { RouteShellPage, shellPage } from "@/components/shell/route-shell-page";
 
-import { RouteShellPage, workspacePage } from "@/components/shell/route-shell-page";
+const page = shellPage("jobs");
 
 export const Route = createFileRoute("/_app/jobs")({
-  staticData: { page: workspacePage("nav.jobs") },
-  component: () => (
-    <RouteShellPage
-      testId="page-jobs"
-      titleKey="nav.jobs"
-      icon={Briefcase}
-      emptyTitleKey="jobs.empty.title"
-      emptyDescriptionKey="jobs.empty.description"
-    />
-  ),
+  staticData: { page: page.meta },
+  component: () => <RouteShellPage page={page} />,
 });

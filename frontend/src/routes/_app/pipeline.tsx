@@ -1,18 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { KanbanSquare } from "lucide-react";
+import { RouteShellPage, shellPage } from "@/components/shell/route-shell-page";
 
-import { RouteShellPage, workspacePage } from "@/components/shell/route-shell-page";
+const page = shellPage("pipeline");
 
 export const Route = createFileRoute("/_app/pipeline")({
-  staticData: { page: workspacePage("nav.pipeline") },
-  component: () => (
-    <RouteShellPage
-      testId="page-pipeline"
-      titleKey="nav.pipeline"
-      icon={KanbanSquare}
-      emptyTitleKey="pipeline.empty.title"
-      emptyDescriptionKey="pipeline.empty.description"
-    />
-  ),
+  staticData: { page: page.meta },
+  component: () => <RouteShellPage page={page} />,
 });
