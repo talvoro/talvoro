@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import {
+  type ApiClient,
   ApiError,
   buildUrl,
   createApiClient,
@@ -8,26 +9,74 @@ import {
   INVALID_RESPONSE_TYPE,
   isApiError,
   NETWORK_ERROR_TYPE,
+  type ProblemDetails,
 } from "./api-client";
+import type { components } from "./api-types.gen";
 
 const ORIGIN = "http://app.test";
 
-type FetchCall = { url: string; init: RequestInit };
+type Job = { id: string; openings: number };
+type JobInput = { title: string; remote?: boolean };
+type NoParams = { query?: never; header?: never; path?: never; cookie?: never };
+type JsonResponse<T> = { headers: { [name: string]: unknown }; content: { "application/json": T } };
+type Problem = {
+  headers: { [name: string]: unknown };
+  content: { "application/problem+json": components["schemas"]["ProblemDetails"] };
+};
+type Operation<Params, Responses> = {
+  parameters: Params;
+  requestBody?: never;
+  responses: Responses & { 500: Problem };
+};
+type WriteOperation<Params, Responses, Body> = {
+  parameters: Params;
+  requestBody: { content: { "application/json": Body } };
+  responses: Responses & { 500: Problem };
+};
+type JobParams = { query?: never; header?: never; path: { id: string }; cookie?: never };
+type Unused = {
+  put?: never;
+  post?: never;
+  delete?: never;
+  options?: never;
+  head?: never;
+  patch?: never;
+  trace?: never;
+};
+
+/**
+ * A stand-in for the generated `paths` with writes and a path parameter, which the real document
+ * does not have yet. It is shaped exactly like `openapi-typescript` output, so the client handles
+ * it the same way it handles the generated file.
+ */
+type TestPaths = {
+  "/jobs": Omit<Unused, "post"> & {
+    parameters: NoParams;
+    get: Operation<Omit<NoParams, "query"> & { query?: { page?: number } }, { 200: JsonResponse<Job[]> }>;
+    post: WriteOperation<NoParams, { 201: JsonResponse<Job> }, JobInput>;
+  };
+  "/jobs/{id}": Omit<Unused, "put" | "patch" | "delete"> & {
+    parameters: JobParams;
+    get: Operation<JobParams, { 200: JsonResponse<Job> }>;
+    put: WriteOperation<JobParams, { 200: JsonResponse<Job> }, JobInput>;
+    patch: WriteOperation<JobParams, { 200: JsonResponse<Job> }, Partial<JobInput>>;
+    delete: Operation<JobParams, { 204: { headers: { [name: string]: unknown }; content?: never } }>;
+  };
+};
+
+/** A client whose `fetch` records every request and answers with `respond`. */
+function clientWith(respond: (request: Request) => Promise<Response> | Response, baseUrl?: string) {
+  const requests: Request[] = [];
+  const fetch = vi.fn(async (request: Request) => {
+    requests.push(request);
+    return respond(request);
+  });
+  const config = { ...(baseUrl === undefined ? {} : { baseUrl }), origin: ORIGIN, fetch };
+  return { client: createApiClient(config), jobs: createApiClient<TestPaths>(config), requests };
+}
 
 function jsonResponse(body: unknown, init: ResponseInit = {}, type = "application/json"): Response {
   return new Response(JSON.stringify(body), { status: 200, ...init, headers: { "content-type": type } });
-}
-
-/** A client whose `fetch` records every call and answers with `respond`. */
-function clientWith(respond: (call: FetchCall) => Promise<Response> | Response, baseUrl?: string) {
-  const calls: FetchCall[] = [];
-  const fetch = vi.fn(async (url: string, init: RequestInit) => {
-    const call = { url, init };
-    calls.push(call);
-    return respond(call);
-  });
-  const client = createApiClient({ ...(baseUrl === undefined ? {} : { baseUrl }), origin: ORIGIN, fetch });
-  return { client, calls };
 }
 
 async function rejection(promise: Promise<unknown>): Promise<unknown> {
@@ -70,71 +119,81 @@ describe("buildUrl", () => {
 });
 
 describe("createApiClient", () => {
-  it("sends each method to the joined URL", async () => {
-    const { client, calls } = clientWith(() => jsonResponse({}), "http://api.test/v1/");
-    await client.get("/jobs");
-    await client.post("/jobs", { title: "Engineer" });
-    await client.put("/jobs/1", { title: "Engineer" });
-    await client.patch("/jobs/1", { title: "Engineer" });
-    await client.delete("/jobs/1");
-    expect(calls.map(({ url, init }) => `${init.method} ${url}`)).toEqual([
-      "GET http://api.test/v1/jobs",
+  it("sends each method to the joined URL, with path and query parameters", async () => {
+    const { jobs, requests } = clientWith(() => jsonResponse({}), "http://api.test/v1/");
+    const params = { path: { id: "job 1" } };
+    await jobs.GET("/jobs", { params: { query: { page: 2 } } });
+    await jobs.POST("/jobs", { body: { title: "Engineer" } });
+    await jobs.PUT("/jobs/{id}", { params, body: { title: "Engineer" } });
+    await jobs.PATCH("/jobs/{id}", { params, body: { remote: true } });
+    await jobs.DELETE("/jobs/{id}", { params });
+    expect(requests.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      "GET http://api.test/v1/jobs?page=2",
       "POST http://api.test/v1/jobs",
-      "PUT http://api.test/v1/jobs/1",
-      "PATCH http://api.test/v1/jobs/1",
-      "DELETE http://api.test/v1/jobs/1",
+      "PUT http://api.test/v1/jobs/job%201",
+      "PATCH http://api.test/v1/jobs/job%201",
+      "DELETE http://api.test/v1/jobs/job%201",
     ]);
   });
 
-  it("sends requests to the app's own origin when no base URL is set", async () => {
-    const { client, calls } = clientWith(() => jsonResponse({}));
-    await client.get("/jobs");
-    expect(calls[0]?.url).toBe("http://app.test/jobs");
+  it("sends requests to the app's own origin, or a path base on it, when no absolute base is set", async () => {
+    for (const [base, expected] of [
+      [undefined, "http://app.test/readyz"],
+      ["", "http://app.test/readyz"],
+      ["/api/", "http://app.test/api/readyz"],
+    ] as const) {
+      const { client, requests } = clientWith(() => jsonResponse({ status: "ready", checks: [] }), base);
+      await client.GET("/readyz");
+      expect(requests[0]?.url, String(base)).toBe(expected);
+    }
   });
 
   it("falls back to the page origin when no origin is given", async () => {
-    const fetch = vi.fn(async () => jsonResponse({}));
+    const fetch = vi.fn(async (_request: Request) => jsonResponse({ status: "ok" }));
     vi.stubGlobal("location", { origin: "http://page.test" });
     try {
-      await createApiClient({ fetch }).get("/jobs");
+      await createApiClient({ fetch }).GET("/healthz");
     } finally {
       vi.unstubAllGlobals();
     }
-    expect(fetch).toHaveBeenCalledWith("http://page.test/jobs", expect.anything());
+    expect(fetch.mock.calls[0]?.[0].url).toBe("http://page.test/healthz");
   });
 
   it("sends JSON bodies with JSON headers, and no body or content type without one", async () => {
-    const { client, calls } = clientWith(() => jsonResponse({}));
-    await client.post("/jobs", { title: "Engineer", remote: true });
-    await client.get("/jobs", { headers: { "x-request-id": "abc" } });
+    const { jobs, requests } = clientWith(() => jsonResponse({}));
+    await jobs.POST("/jobs", { body: { title: "Engineer", remote: true } });
+    await jobs.GET("/jobs", { headers: { "x-request-id": "abc" } });
 
-    const [post, get] = calls as [FetchCall, FetchCall];
-    expect(post.init.body).toBe('{"title":"Engineer","remote":true}');
-    expect(post.init.headers).toMatchObject({
-      "content-type": "application/json",
-      accept: "application/json, application/problem+json",
-    });
-    expect(get.init.body).toBeUndefined();
-    expect(get.init.headers).not.toHaveProperty("content-type");
-    expect(get.init.headers).toMatchObject({ "x-request-id": "abc" });
+    const [post, get] = requests as [Request, Request];
+    expect(await post.text()).toBe('{"title":"Engineer","remote":true}');
+    expect(post.headers.get("content-type")).toBe("application/json");
+    expect(post.headers.get("accept")).toBe("application/json, application/problem+json");
+    expect(get.body).toBeNull();
+    expect(get.headers.has("content-type")).toBe(false);
+    expect(get.headers.get("accept")).toBe("application/json, application/problem+json");
+    expect(get.headers.get("x-request-id")).toBe("abc");
   });
 
-  it("parses a JSON response into the requested type", async () => {
-    const { client } = clientWith(() => jsonResponse({ id: "job_1", openings: 2 }));
-    const job = await client.get<{ id: string; openings: number }>("/jobs/job_1");
-    expect(job).toEqual({ id: "job_1", openings: 2 });
+  it("returns the documented response body", async () => {
+    const readiness = { status: "ready", checks: [{ name: "database", status: "pass" }] };
+    const { client } = clientWith(() => jsonResponse(readiness));
+    const body = await client.GET("/readyz");
+    expect(body).toEqual(readiness);
+    expect(body.checks[0]?.status).toBe("pass");
   });
 
   it("returns undefined for an empty response", async () => {
-    const { client } = clientWith(() => new Response(null, { status: 204 }));
-    await expect(client.delete("/jobs/1")).resolves.toBeUndefined();
+    const { jobs } = clientWith(() => new Response(null, { status: 204 }));
+    await expect(jobs.DELETE("/jobs/{id}", { params: { path: { id: "1" } } })).resolves.toBeUndefined();
+    const { jobs: emptyOk } = clientWith(() => new Response("", { status: 200 }));
+    await expect(emptyOk.GET("/jobs")).resolves.toBeUndefined();
   });
 
   it("rejects a 2xx body that is not JSON", async () => {
     const { client } = clientWith(
       () => new Response("<html>oops</html>", { status: 200, headers: { "content-type": "text/html" } }),
     );
-    const error = await rejection(client.get("/jobs"));
+    const error = await rejection(client.GET("/readyz"));
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({ type: INVALID_RESPONSE_TYPE, status: 200 });
     expect(JSON.stringify({ ...(error as ApiError), message: (error as ApiError).message })).not.toContain("oops");
@@ -144,50 +203,69 @@ describe("createApiClient", () => {
     const { client } = clientWith(
       () => new Response("{not json", { status: 200, headers: { "content-type": "application/json" } }),
     );
-    await expect(client.get("/jobs")).rejects.toMatchObject({ type: INVALID_RESPONSE_TYPE, status: 200 });
+    await expect(client.GET("/readyz")).rejects.toMatchObject({ type: INVALID_RESPONSE_TYPE, status: 200 });
   });
 
-  it("maps RFC 7807 Problem Details to an ApiError with every member", async () => {
-    const problem = {
-      type: "https://talvoro.dev/problems/job-closed",
-      title: "Job is closed",
-      status: 409,
-      detail: "The job stopped accepting applications.",
-      instance: "/jobs/job_1",
-      internalTrace: "secret stack",
+  it("maps a 503 Problem Details from /readyz to a typed ApiError with type, status, and trace_id", async () => {
+    const problem: components["schemas"]["ProblemDetails"] = {
+      type: "urn:talvoro:problem:not-ready",
+      title: "Not Ready",
+      status: 503,
+      detail: "A dependency is not ready.",
+      instance: "/readyz",
+      trace_id: "01JZ8Q6W3M4X2Y7V9T5R1N0K8P",
+      checks: [
+        { name: "database", status: "fail" },
+        { name: "migrations", status: "pass" },
+      ],
     };
-    const { client } = clientWith(() => jsonResponse(problem, { status: 409 }, "application/problem+json"));
-    const error = await rejection(client.post("/jobs/job_1/applications", {}));
+    const { client } = clientWith(() => jsonResponse(problem, { status: 503 }, "application/problem+json"));
+    const error = await rejection(client.GET("/readyz"));
 
     expect(isApiError(error)).toBe(true);
     const apiError = error as ApiError;
     expect(apiError).toMatchObject({
       name: "ApiError",
-      type: problem.type,
-      title: problem.title,
-      status: 409,
+      type: "urn:talvoro:problem:not-ready",
+      title: "Not Ready",
+      status: 503,
       detail: problem.detail,
-      instance: problem.instance,
-      message: "409 Job is closed",
+      instance: "/readyz",
+      trace_id: problem.trace_id,
+      message: "503 Not Ready",
     });
-    // Extension members are dropped, so nothing else from the body travels with the error.
-    expect(Object.values(apiError)).not.toContain(problem.internalTrace);
     expect(apiError.message).not.toContain(problem.detail);
+  });
+
+  it("drops undocumented members of a Problem Details body", async () => {
+    const problem = {
+      type: "https://talvoro.dev/problems/job-closed",
+      title: "Job is closed",
+      status: 409,
+      detail: "The job stopped accepting applications.",
+      internalTrace: "secret stack",
+    };
+    const { jobs } = clientWith(() => jsonResponse(problem, { status: 409 }, "application/problem+json"));
+    const apiError = (await rejection(jobs.POST("/jobs", { body: { title: "Engineer" } }))) as ApiError;
+    expect(apiError).toMatchObject({ type: problem.type, title: problem.title, status: 409 });
+    expect(Object.values(apiError)).not.toContain(problem.internalTrace);
+    expect(apiError.trace_id).toBeUndefined();
   });
 
   it("accepts a content type with parameters and fills missing Problem Details members", async () => {
     const { client } = clientWith(
       () =>
-        new Response(JSON.stringify({ detail: 42 }), {
+        new Response(JSON.stringify({ detail: 42, trace_id: 7 }), {
           status: 422,
           statusText: "Unprocessable Content",
           headers: { "content-type": "application/problem+json; charset=utf-8" },
         }),
     );
-    const error = (await rejection(client.get("/jobs"))) as ApiError;
+    const error = (await rejection(client.GET("/readyz"))) as ApiError;
     expect(error).toMatchObject({ type: HTTP_ERROR_TYPE, title: "Unprocessable Content", status: 422 });
     expect(error.detail).toBeUndefined();
     expect(error.instance).toBeUndefined();
+    expect(error.trace_id).toBeUndefined();
   });
 
   it("trusts the HTTP status over the Problem Details status member", async () => {
@@ -198,7 +276,7 @@ describe("createApiClient", () => {
         "application/problem+json",
       ),
     );
-    await expect(client.get("/jobs/x")).rejects.toMatchObject({ status: 404, title: "Not found" });
+    await expect(client.GET("/readyz")).rejects.toMatchObject({ status: 404, title: "Not found" });
   });
 
   it("maps a non-JSON error response to a generic ApiError without its body", async () => {
@@ -210,7 +288,7 @@ describe("createApiClient", () => {
           headers: { "content-type": "text/html" },
         }),
     );
-    const error = (await rejection(client.get("/jobs"))) as ApiError;
+    const error = (await rejection(client.GET("/readyz"))) as ApiError;
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({
       type: HTTP_ERROR_TYPE,
@@ -218,40 +296,51 @@ describe("createApiClient", () => {
       status: 502,
       message: "502 Bad Gateway",
     });
+    expect(error.trace_id).toBeUndefined();
     expect(JSON.stringify({ ...error, message: error.message })).not.toContain("proxy-17");
   });
 
   it("maps a plain JSON error response (not Problem Details) to a generic ApiError", async () => {
-    const { client } = clientWith(() => jsonResponse({ title: "ignored", secret: "x" }, { status: 500 }));
-    await expect(client.get("/jobs")).rejects.toMatchObject({ type: HTTP_ERROR_TYPE, title: "HTTP 500", status: 500 });
+    const { client } = clientWith(() =>
+      jsonResponse({ title: "ignored", trace_id: "not-a-problem", secret: "x" }, { status: 500 }),
+    );
+    const error = (await rejection(client.GET("/readyz"))) as ApiError;
+    expect(error).toMatchObject({ type: HTTP_ERROR_TYPE, title: "HTTP 500", status: 500 });
+    expect(error.trace_id).toBeUndefined();
   });
 
   it("maps an unparsable Problem Details body to a generic ApiError", async () => {
     const { client } = clientWith(
       () => new Response("{", { status: 400, headers: { "content-type": "application/problem+json" } }),
     );
-    await expect(client.get("/jobs")).rejects.toMatchObject({ type: HTTP_ERROR_TYPE, status: 400 });
+    await expect(client.GET("/readyz")).rejects.toMatchObject({ type: HTTP_ERROR_TYPE, status: 400 });
   });
 
   it("maps a network failure to an ApiError with status 0", async () => {
     const failure = new TypeError("fetch failed");
     const { client } = clientWith(() => Promise.reject(failure));
-    const error = (await rejection(client.get("/jobs"))) as ApiError;
+    const error = (await rejection(client.GET("/readyz"))) as ApiError;
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({ type: NETWORK_ERROR_TYPE, status: 0, message: "Network request failed" });
+    expect(error.trace_id).toBeUndefined();
     expect(error.cause).toBe(failure);
   });
 
   it("passes the abort signal to fetch and rejects with the abort reason, not an ApiError", async () => {
     const controller = new AbortController();
-    const { client, calls } = clientWith(
-      ({ init }) =>
+    let sent: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      sent = resolve;
+    });
+    const { client } = clientWith(
+      (request) =>
         new Promise<Response>((_resolve, reject) => {
-          init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+          request.signal.addEventListener("abort", () => reject(request.signal.reason));
+          sent();
         }),
     );
-    const pending = rejection(client.get("/jobs", { signal: controller.signal }));
-    expect(calls[0]?.init.signal).toBe(controller.signal);
+    const pending = rejection(client.GET("/readyz", { signal: controller.signal }));
+    await started;
 
     controller.abort();
     const error = await pending;
@@ -264,7 +353,37 @@ describe("createApiClient", () => {
     const controller = new AbortController();
     const reason = new Error("navigated away");
     controller.abort(reason);
-    const { client } = clientWith(({ init }) => Promise.reject(init.signal?.reason));
-    await expect(client.get("/jobs", { signal: controller.signal })).rejects.toBe(reason);
+    const { client } = clientWith((request) => Promise.reject(request.signal.reason));
+    await expect(client.GET("/readyz", { signal: controller.signal })).rejects.toBe(reason);
   });
 });
+
+describe("types (AC 3 and AC 4)", () => {
+  it("type the client by the generated paths", () => {
+    expectTypeOf<Awaited<ReturnType<ApiClient["GET"]>>>().not.toBeAny();
+    expectTypeOf<ProblemDetails["trace_id"]>().toEqualTypeOf<components["schemas"]["ProblemDetails"]["trace_id"]>();
+    expectTypeOf<ProblemDetails["type"]>().toEqualTypeOf<components["schemas"]["ProblemDetails"]["type"]>();
+    expectTypeOf<ApiError["trace_id"]>().toEqualTypeOf<string | undefined>();
+  });
+
+  it("reject undocumented paths and methods at compile time (see `typeOnlyChecks`)", () => {
+    expect(typeOnlyChecks).toBeTypeOf("function");
+  });
+});
+
+/**
+ * Compiled by `pnpm --dir frontend typecheck`, never called. Each `@ts-expect-error` fails the
+ * typecheck if the line below it stops being a type error.
+ */
+async function typeOnlyChecks(client: ApiClient): Promise<void> {
+  const readiness: components["schemas"]["Readiness"] = await client.GET("/readyz");
+  const liveness: components["schemas"]["Liveness"] = await client.GET("/healthz", { signal: AbortSignal.abort() });
+  void [readiness, liveness];
+
+  // @ts-expect-error An undocumented path is not callable.
+  await client.GET("/jobs");
+  // @ts-expect-error A documented path with an undocumented method is not callable.
+  await client.POST("/readyz");
+  // @ts-expect-error The body is typed by the document: `/readyz` returns no `uptime`.
+  (await client.GET("/readyz")).uptime;
+}

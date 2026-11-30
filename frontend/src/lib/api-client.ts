@@ -1,14 +1,20 @@
 /**
- * Typed client for the Talvoro API (spec section 8).
+ * Typed client for the Talvoro API (spec section 8; shared core spec section 5.8).
  *
- * - Request and response bodies are JSON.
+ * - Paths, parameters, request bodies, and response bodies are typed by `api-types.gen.ts`, which
+ *   `pnpm --dir frontend generate:api` generates from `openapi/openapi.json`. Calling a path or
+ *   method the document does not list fails `typecheck`. `openapi-fetch` builds the requests.
+ * - Request and response bodies are JSON. A successful call resolves with the response body.
  * - Non-2xx responses become an `ApiError`. RFC 7807 Problem Details (`application/problem+json`)
- *   keep their `type`, `title`, `status`, `detail`, and `instance`; any other error response and
- *   any network failure gets a generic `type`. The raw response body is never kept.
+ *   keep their `type`, `title`, `status`, `detail`, `instance`, and `trace_id`; any other error
+ *   response and any network failure gets a generic `type`. The raw response body is never kept.
  * - An aborted request rejects with the signal's abort reason, so callers (and React Query) can
  *   tell a cancellation from a failure.
  * - The client never logs request or response bodies, tokens, or personal data.
  */
+import createClient, { type FetchResponse, type MaybeOptionalInit } from "openapi-fetch";
+
+import type { components, paths } from "./api-types.gen";
 
 /** RFC 7807: "about:blank" means the problem has no meaning beyond its HTTP status. */
 export const HTTP_ERROR_TYPE = "about:blank";
@@ -17,15 +23,17 @@ export const NETWORK_ERROR_TYPE = "urn:talvoro:problem:network";
 /** A 2xx response whose body is not valid JSON. */
 export const INVALID_RESPONSE_TYPE = "urn:talvoro:problem:invalid-response";
 
-/** The RFC 7807 members the client keeps. Extension members are dropped. */
-export type ProblemDetails = {
-  type: string;
-  title: string;
-  /** HTTP status, or 0 when no response arrived. */
-  status: number;
-  detail?: string;
-  instance?: string;
-};
+/** The generated RFC 7807 Problem Details schema (`components.schemas.ProblemDetails`). */
+type GeneratedProblemDetails = components["schemas"]["ProblemDetails"];
+
+/**
+ * The Problem Details members an `ApiError` keeps, typed by the generated schema. `detail`,
+ * `instance`, and `trace_id` are optional because a network failure or a response that is not
+ * Problem Details has none of them. `status` is the HTTP status, or 0 when no response arrived.
+ * Extension members such as `checks` and `errors` are dropped.
+ */
+export type ProblemDetails = Pick<GeneratedProblemDetails, "type" | "title" | "status"> &
+  Partial<Pick<GeneratedProblemDetails, "detail" | "instance" | "trace_id">>;
 
 export class ApiError extends Error implements ProblemDetails {
   override readonly name = "ApiError";
@@ -34,6 +42,8 @@ export class ApiError extends Error implements ProblemDetails {
   readonly status: number;
   readonly detail?: string;
   readonly instance?: string;
+  /** The API's request ID (`x-request-id`), for support. Only on Problem Details responses. */
+  readonly trace_id?: string;
 
   constructor(problem: ProblemDetails, options?: { cause?: unknown }) {
     // The message carries the status and title only, never a body or a URL with query data.
@@ -47,6 +57,9 @@ export class ApiError extends Error implements ProblemDetails {
     if (problem.instance !== undefined) {
       this.instance = problem.instance;
     }
+    if (problem.trace_id !== undefined) {
+      this.trace_id = problem.trace_id;
+    }
   }
 }
 
@@ -54,12 +67,52 @@ export function isApiError(error: unknown): error is ApiError {
   return error instanceof ApiError;
 }
 
-export type RequestOptions = {
-  signal?: AbortSignal;
-  headers?: Record<string, string>;
+type HttpMethod = "get" | "put" | "post" | "delete" | "options" | "head" | "patch" | "trace";
+type MediaType = `${string}/${string}`;
+
+/** A generated `paths` interface, or a test's stand-in for one. */
+type PathsObject = object;
+
+/** The paths of `Paths` that document `Method`. */
+type PathsWithMethod<Paths, Method extends HttpMethod> = {
+  [Path in keyof Paths]: Paths[Path] extends { [M in Method]: unknown } ? Path : never;
+}[keyof Paths];
+
+/** Required when the operation has required parameters or a required body, optional otherwise. */
+type InitParam<Init> = undefined extends Init ? [init?: Init] : [init: Init];
+
+/** The body of the operation's documented 2xx responses (`undefined` when it has none). */
+type SuccessBody<Operation extends Record<string | number, unknown>, Init> = Extract<
+  FetchResponse<Operation, Init, MediaType>,
+  { error?: never }
+>["data"];
+
+/**
+ * One HTTP method of the client: `url` is a documented path template, `init` carries its
+ * `params` (`path`, `query`, `header`), its `body`, and optional `headers` and `signal`.
+ */
+type ApiMethod<Paths extends PathsObject, Method extends HttpMethod> = <
+  Path extends PathsWithMethod<Paths, Method>,
+  Init extends MaybeOptionalInit<Paths[Path], Method & keyof Paths[Path]>,
+>(
+  url: Path,
+  ...init: InitParam<Init>
+) => Promise<
+  Paths[Path] extends Record<Method, infer Operation extends Record<string | number, unknown>>
+    ? SuccessBody<Operation, Init>
+    : never
+>;
+
+/** `Paths` defaults to the generated `paths`; tests may pass a document of their own. */
+export type ApiClient<Paths extends PathsObject = paths> = {
+  GET: ApiMethod<Paths, "get">;
+  POST: ApiMethod<Paths, "post">;
+  PUT: ApiMethod<Paths, "put">;
+  PATCH: ApiMethod<Paths, "patch">;
+  DELETE: ApiMethod<Paths, "delete">;
 };
 
-type FetchFunction = (input: string, init: RequestInit) => Promise<Response>;
+type FetchFunction = (request: Request) => Promise<Response>;
 
 export type ApiClientConfig = {
   /** `VITE_API_BASE_URL`: absolute, or a path on the app's origin. Empty or unset means the origin. */
@@ -67,14 +120,6 @@ export type ApiClientConfig = {
   /** The origin relative base URLs resolve against. Defaults to the page's origin. */
   origin?: string;
   fetch?: FetchFunction;
-};
-
-export type ApiClient = {
-  get<T>(path: string, options?: RequestOptions): Promise<T>;
-  post<T>(path: string, body?: unknown, options?: RequestOptions): Promise<T>;
-  put<T>(path: string, body?: unknown, options?: RequestOptions): Promise<T>;
-  patch<T>(path: string, body?: unknown, options?: RequestOptions): Promise<T>;
-  delete<T>(path: string, options?: RequestOptions): Promise<T>;
 };
 
 /**
@@ -102,7 +147,7 @@ function statusTitle(response: Response): string {
   return response.statusText.trim() || `HTTP ${response.status}`;
 }
 
-/** Reads the RFC 7807 members of an error response. Anything else in the body is ignored. */
+/** Reads the documented Problem Details members of an error response. Anything else in the body is ignored. */
 async function toApiError(response: Response): Promise<ApiError> {
   const generic: ProblemDetails = { type: HTTP_ERROR_TYPE, title: statusTitle(response), status: response.status };
   if (!PROBLEM_TYPE.test(contentType(response))) {
@@ -120,6 +165,7 @@ async function toApiError(response: Response): Promise<ApiError> {
   const problem = body as Record<string, unknown>;
   const detail = optionalString(problem.detail);
   const instance = optionalString(problem.instance);
+  const traceId = optionalString(problem.trace_id);
   return new ApiError({
     type: optionalString(problem.type) || HTTP_ERROR_TYPE,
     title: optionalString(problem.title) || generic.title,
@@ -127,73 +173,88 @@ async function toApiError(response: Response): Promise<ApiError> {
     status: response.status,
     ...(detail === undefined ? {} : { detail }),
     ...(instance === undefined ? {} : { instance }),
+    ...(traceId === undefined ? {} : { trace_id: traceId }),
   });
 }
 
-async function readBody<T>(response: Response): Promise<T> {
+/** Checks a 2xx body: empty, or valid JSON with a JSON content type. Never keeps a rejected body. */
+async function checkedBody(response: Response): Promise<Response> {
   const text = await response.text();
   if (text.trim() === "") {
-    return undefined as T;
+    // `openapi-fetch` resolves a 204 with `undefined`, which is what an empty body means here.
+    return new Response(null, { status: 204 });
   }
   if (!JSON_TYPE.test(contentType(response))) {
     throw new ApiError({ type: INVALID_RESPONSE_TYPE, title: "Unexpected response type", status: response.status });
   }
   try {
-    return JSON.parse(text) as T;
+    JSON.parse(text);
   } catch (cause) {
     throw new ApiError(
       { type: INVALID_RESPONSE_TYPE, title: "Invalid JSON response", status: response.status },
       { cause },
     );
   }
+  return new Response(text, { status: response.status, headers: { "content-type": "application/json" } });
 }
 
-function isAbort(error: unknown, signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true || (error instanceof DOMException && error.name === "AbortError");
+function isAbort(error: unknown, signal: AbortSignal): boolean {
+  return signal.aborted || (error instanceof DOMException && error.name === "AbortError");
 }
 
 function defaultOrigin(): string {
   return globalThis.location?.origin ?? "http://localhost";
 }
 
-export function createApiClient(config: ApiClientConfig = {}): ApiClient {
-  const doFetch: FetchFunction = config.fetch ?? ((input, init) => globalThis.fetch(input, init));
+type RawInit = Record<string, unknown> | undefined;
+type SendMethod = (url: string, init?: RawInit) => Promise<{ data?: unknown }>;
+type DataMethod = (url: string, init?: RawInit) => Promise<unknown>;
 
-  async function request<T>(method: string, path: string, body: unknown, options: RequestOptions = {}): Promise<T> {
-    const url = buildUrl(config.baseUrl, path, config.origin ?? defaultOrigin());
-    const headers: Record<string, string> = { accept: "application/json, application/problem+json" };
-    if (body !== undefined) {
-      headers["content-type"] = "application/json";
-    }
-    const init: RequestInit = {
-      method,
-      headers: { ...headers, ...options.headers },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      ...(options.signal ? { signal: options.signal } : {}),
-    };
+export function createApiClient<Paths extends PathsObject = paths>(config: ApiClientConfig = {}): ApiClient<Paths> {
+  const doFetch: FetchFunction = config.fetch ?? ((request) => globalThis.fetch(request));
 
+  /** Sends the request and turns every outcome other than a usable 2xx into a rejection. */
+  async function transport(request: Request): Promise<Response> {
     let response: Response;
     try {
-      response = await doFetch(url, init);
+      response = await doFetch(request);
     } catch (error) {
-      if (isAbort(error, options.signal)) {
-        throw options.signal?.reason ?? error;
+      if (isAbort(error, request.signal)) {
+        throw request.signal.reason ?? error;
       }
       throw new ApiError({ type: NETWORK_ERROR_TYPE, title: "Network request failed", status: 0 }, { cause: error });
     }
     if (!response.ok) {
       throw await toApiError(response);
     }
-    return readBody<T>(response);
+    return checkedBody(response);
   }
 
+  const client = createClient<Record<string, Record<HttpMethod, object>>>({
+    fetch: transport,
+    headers: { accept: "application/json, application/problem+json" },
+  });
+
+  /**
+   * `transport` rejects every failure, so `openapi-fetch` only ever resolves with `data`. The base
+   * URL is resolved per request, because the page origin is only known in the browser.
+   */
+  function method(send: SendMethod): DataMethod {
+    return async (url, init) => {
+      const baseUrl = buildUrl(config.baseUrl, "", config.origin ?? defaultOrigin()).replace(/\/+$/, "");
+      const { data } = await send(url, { ...init, baseUrl });
+      return data;
+    };
+  }
+
+  // The typed signatures above describe exactly what `method` does for the paths of `Paths`.
   return {
-    get: (path, options) => request("GET", path, undefined, options),
-    post: (path, body, options) => request("POST", path, body, options),
-    put: (path, body, options) => request("PUT", path, body, options),
-    patch: (path, body, options) => request("PATCH", path, body, options),
-    delete: (path, options) => request("DELETE", path, undefined, options),
-  };
+    GET: method(client.GET as unknown as SendMethod),
+    POST: method(client.POST as unknown as SendMethod),
+    PUT: method(client.PUT as unknown as SendMethod),
+    PATCH: method(client.PATCH as unknown as SendMethod),
+    DELETE: method(client.DELETE as unknown as SendMethod),
+  } as unknown as ApiClient<Paths>;
 }
 
 /** The app's client, pointed at `VITE_API_BASE_URL` or, when it is unset, the app's own origin. */

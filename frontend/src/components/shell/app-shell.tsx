@@ -2,6 +2,7 @@ import { type ReactNode, useCallback, useState } from "react";
 
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { readPreference, STORAGE_KEYS, writePreference } from "@/lib/preferences";
+import { useReadiness } from "@/lib/readiness";
 
 import { AppHeader } from "./app-header";
 import { AppSidebar } from "./app-sidebar";
@@ -15,6 +16,8 @@ function readSidebarOpen(): boolean {
 export function AppShell({ page, children }: { page: PageMeta; children: ReactNode }) {
   const [open, setOpenState] = useState(readSidebarOpen);
   useDocumentTitle(page);
+  // Non-visual: the shell's one API call, `GET /readyz` through the generated client (spec section 5.8).
+  useReadiness();
 
   const setOpen = useCallback((next: boolean) => {
     writePreference(STORAGE_KEYS.sidebar, next ? "expanded" : "collapsed");

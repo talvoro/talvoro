@@ -19,6 +19,9 @@ type AppFixtures = {
 };
 
 export class AppDriver {
+  /** The layout the last `open` waited for. */
+  private layout: AppLayout = "app";
+
   constructor(
     readonly page: Page,
     readonly locale: AppLocale,
@@ -35,6 +38,7 @@ export class AppDriver {
    * color scheme); `pt-BR` is chosen through the locale switcher, as a user would.
    */
   async open(path: string, { layout = "app" }: { layout?: AppLayout } = {}): Promise<void> {
+    this.layout = layout;
     await this.page.goto(path);
     await expect(this.page.getByTestId(layout === "app" ? "app-sidebar" : "auth-layout")).toBeVisible();
     await this.expectTheme(this.theme);
@@ -80,7 +84,13 @@ export class AppDriver {
     monitor.expectNoErrorResponses();
     await expectLocalizedStrings(page, this.locale);
     expect(monitor.foreignRequests(), "third-party requests (AC-G5)").toEqual([]);
-    expect(monitor.apiRequests(), "API requests (AC-G6)").toEqual([]);
+    // AC-G6: the auth layout calls no API at all (D2). The app shell's one API call is its
+    // readiness probe, `GET /readyz` through the generated client (shared core spec S7, AC 5).
+    const allowedApiRequests = this.layout === "app" ? [monitor.readinessUrl()] : [];
+    expect(
+      monitor.apiRequests().filter((url) => !allowedApiRequests.includes(url)),
+      "API requests (AC-G6)",
+    ).toEqual([]);
     // Contrast multiplies in ancestor opacity, so an element that is still fading in must settle first.
     await animationsFinished(page);
     expect(await findContrastFailures(page), `contrast in ${this.theme} mode (AC-G7)`).toEqual([]);
