@@ -6,6 +6,8 @@ status: proposed
 
 Talvoro keeps every customer in one PostgreSQL 17 database. A query that forgets its `organization_id` filter leaks one customer's candidates to another, and that is the worst failure this product can have. This ADR decides how tenant scoping is enforced, how browsers and API clients authenticate, where Single Sign-On and PII masking live across the open-core boundary, and how stored third-party secrets are encrypted.
 
+This ADR owns the architecture contracts of identity and tenancy: isolation, sessions, API keys, the edition split, and the error codes below. `docs/specs/multi-tenant-workspaces.md` owns product behaviour and follows this ADR on those contracts. A change to one of these contracts is a change to this ADR first.
+
 ## Decision
 
 ### 1. Two layers of tenant isolation: typed scoping in the application, row-level security in the database
@@ -35,12 +37,12 @@ Talvoro keeps every customer in one PostgreSQL 17 database. A query that forgets
   - looking up an API key by key ID;
   - looking up a user by organization slug and email at sign-in or password reset;
   - looking up an invitation or a password reset token by token hash;
-  - creating an organization, its first business unit, and its first owner (the bootstrap command);
+  - creating an organization, its first business unit, and its first owner (the operator command `bootstrap`, which reads the owner's password from standard input, never from an argument or an environment variable; there is no public sign-up);
   - deleting expired sessions and expired rate-limit windows.
 
   They run in a `SystemTx`, which sets `talvoro.system_access = 'on'` for its transaction only. `SystemTx` has a `pub(crate)` constructor in `ats-core`. Each system-scope operation is a named function in `ats-core` (for example `auth::sessions::find_by_token_hash`), and API handlers and workers call those functions; they can never open a `SystemTx` themselves. Adding one is a reviewed change to `ats-core`.
 - **What this protects against.** Row-level security protects against the bug we expect: a query that is missing its tenant filter or uses the wrong ID. It does not protect against SQL injection or a compromised API process, which could set the same settings. Bind parameters (SQLx) are the defence against injection.
-- **The database role must not bypass policies.** Superusers and roles with `BYPASSRLS` skip every policy silently. At startup the API checks `rolsuper` and `rolbypassrls` for `current_user` and **refuses to start** if either is true, unless `DATABASE_ALLOW_RLS_BYPASS=true` is set; with that override it logs a warning on every start. CI must therefore connect as a non-superuser role with `CREATEDB` (the role the local test environment already uses). Today CI uses the PostgreSQL image's superuser, so the first ATS-001 slice changes `.github/workflows/ci.yml` to create and use such a role. That change needs CODEOWNERS review.
+- **The database role must not bypass policies.** Superusers and roles with `BYPASSRLS` skip every policy silently. At startup the API checks `rolsuper` and `rolbypassrls` for `current_user` and **refuses to start** if either is true, unless `DATABASE_ALLOW_RLS_BYPASS=true` is set; with that override it logs a warning on every start. The override is for installs that knowingly accept the risk; **CI and the Board's staging environment run with it unset**, so every test exercises the policies. CI must therefore connect as a non-superuser role with `CREATEDB` (the role the local test environment already uses). Today CI uses the PostgreSQL image's superuser, so the first ATS-001 slice changes `.github/workflows/ci.yml` to create and use such a role. That change needs CODEOWNERS review.
 - **A schema test keeps the rule true for later epics.** One integration test lists every table in the `public` schema that has an `organization_id` column and fails unless it has row-level security enabled and forced and a `tenant_isolation` policy. The only exemptions are in an explicit list in that test (see the LLM metering tables below).
 
 **Business units are scoped in the application only.** A user's access to business units depends on organization roles and memberships (section 2), which change at run time and are awkward to express in policies.
@@ -50,11 +52,19 @@ Talvoro keeps every customer in one PostgreSQL 17 database. A query that forgets
 - A resource read, changed, or deleted by its own ID is loaded in the caller's organization (`404` otherwise), and the permission is checked in the resource's own unit (`403` otherwise).
 - Repository functions for business-unit-owned data take `(&mut TenantTx, BusinessUnitId, …)` and filter on both `organization_id` and `business_unit_id`. List functions that span units take the `BusinessUnitFilter`.
 
-**Errors.**
+**Errors.** These problem types (RFC 7807, `urn:talvoro:problem:<slug>`) are the identity and tenancy error contract. Each slug has exactly one status code.
 
-- A missing, expired, or invalid credential returns `401` (`urn:talvoro:problem:unauthenticated`).
-- A resource in **another organization** returns `404`, exactly like a resource that does not exist. Row-level security produces this naturally, and it reveals nothing about other tenants.
-- Inside the caller's organization, a missing permission or an ungranted business unit returns `403` (`urn:talvoro:problem:forbidden`).
+| Slug | Status | When |
+| :--- | :--- | :--- |
+| `unauthenticated` | 401 | No credential, or a session or API key that is expired, revoked, or unknown; or both a cookie and a Bearer key in one request. |
+| `invalid-credentials` | 401 | Sign-in failed. One body for every cause (section 2). |
+| `not-found` | 404 | The resource does not exist **or belongs to another organization**. Row-level security produces this naturally, and it reveals nothing about other tenants. |
+| `forbidden` | 403 | Inside the caller's organization: a missing permission or an ungranted business unit. |
+| `csrf-rejected` | 403 | An unsafe request without a Bearer key whose `Origin` is missing or wrong (section 3). |
+| `enterprise-feature` | 403 | A Community build receives a request that needs an Enterprise feature (section 5). |
+| `invalid-token` | 400 | An invitation or password reset token that is unknown, expired, used, or revoked. |
+| `rate-limited` | 429 | Sign-in or password reset throttling, with `Retry-After` (section 2). |
+| `encryption-not-configured` | 503 | A third-party secret must be stored and `SECRETS_ENCRYPTION_KEYS` is not set; nothing is stored (section 6). |
 
 **LLM metering tables.** ATS-000's `llm_token_budgets`, `llm_token_budget_overrides`, `llm_rate_windows`, and `llm_usage_records` get a foreign key to `organizations(id)` in an ATS-001 migration. If any row references an organization that does not exist, the migration fails and names the table; it never deletes rows. The foreign keys have no `ON DELETE` action; what happens to these rows when an organization is deleted is decided by the data-retention epic. These tables stay **exempt from row-level security**. Only the LLM gateway writes them, with the organization from its call context; they hold no prompt or candidate text; and the cleanup job reads them across tenants. Any future screen that reads them for a tenant goes through a `TenantTx` and filters by `organization_id` like any other query.
 
@@ -64,7 +74,7 @@ Talvoro keeps every customer in one PostgreSQL 17 database. A query that forgets
 
 - `users.organization_id` is `NOT NULL`. Email is unique **per organization** (`UNIQUE (organization_id, email)`, stored lowercased), not globally. A person who works for two organizations, such as a freelance recruiter, has two accounts and may use the same address in both. A global email index would reveal across tenants that an address is registered: inviting an address that another organization already uses would fail with a `409`.
 - `organizations.slug` is globally unique (`[a-z0-9-]`, 3 to 63 characters). Sign-in and password reset take the organization slug with the email. The frontend may remember the last slug used on the device. The bootstrap command sets the slug.
-- Roles follow `docs/specs/multi-tenant-workspaces.md`: one organization role per user (`users.org_role`), and one business unit role per membership row (`business_unit_memberships`). A membership's organization must equal both its user's and its unit's; composite foreign keys on `(organization_id, user_id)` and `(organization_id, business_unit_id)` enforce that in the database. In code, permissions are Rust enums, and handlers check them with `ctx.require(…)` and `ctx.require_in(…)`.
+- Roles are fixed and built in; custom roles are out of scope for this ADR. The role set and the permission matrix follow `docs/specs/multi-tenant-workspaces.md`: one organization role per user (`users.org_role`), and one business unit role per membership row (`business_unit_memberships`). A membership's organization must equal both its user's and its unit's; composite foreign keys on `(organization_id, user_id)` and `(organization_id, business_unit_id)` enforce that in the database. In code, permissions are Rust enums, and handlers check them with `ctx.require(…)` and `ctx.require_in(…)`.
 - Passwords are hashed with **Argon2id** (`argon2` crate, RustCrypto, MIT/Apache-2.0) using OWASP's parameters (19 MiB memory, 2 iterations, parallelism 1). They are stored as PHC strings and rehashed at the next sign-in when the parameters change. When the organization or user does not exist, sign-in still verifies against a fixed dummy hash, so response time does not reveal which accounts exist. Every sign-in failure returns the same error.
 - **Login rate limiting** uses PostgreSQL counters in fixed windows, the same pattern as the LLM rate windows, so the limit holds across API processes and restarts. Failed attempts are counted per `(organization slug, email)` (stored as a SHA-256 hash, never in clear) and per client IP. Exceeding either limit returns `429` with `Retry-After`. The client IP is read from `X-Forwarded-For` only when the socket peer is inside `TRUSTED_PROXY_CIDRS`, taking the rightmost address that is not itself a trusted proxy; otherwise it is the socket address. A hop count is not used: when the API is reachable directly, the rightmost entry would be whatever the client sent. The per-IP limit counts failed attempts only, so a shared office address or a misconfigured proxy cannot lock out every user. The specification sets the limits.
 
@@ -90,19 +100,26 @@ Talvoro keeps every customer in one PostgreSQL 17 database. A query that forgets
 - **Use:** only in `Authorization: Bearer <key>`, never in a query string. A key is an organization credential with one grant (organization-wide `admin`, or one business unit role in one unit, as the spec defines). It is not a user session and keeps working when its creator is deactivated; `created_by` is kept for audit, and an admin revokes the key when it should stop.
 - No pepper (server-side HMAC key). With 256-bit secrets it adds key management without adding security.
 
-### 5. Community/Enterprise split: extension traits in `ats-core`, implementations in `ats-ee`
+### 5. Community/Enterprise split: extension traits in `ats-core`, implementations and composition in `ats-ee`
 
-- **Community Edition (AGPL-3.0):** organizations, business units (including `country_code`, `is_external_client`, `branding_config`), users, organization roles and business unit memberships, password sign-in, sessions, API keys, login rate limiting, the `CountryPack` trait and the `US`, `EU`, and `BR` packs.
-- **Enterprise Edition (`crates/ats-ee`, commercial):** SAML and OIDC Single Sign-On, custom white-label domains, and PII masking for users of external-client business units.
-- **How they meet.** `ats-core` defines the extension traits and an `Extensions` value that holds one implementation of each:
-  - `SsoProvider`: starts an SSO sign-in for an organization and turns the identity provider's response into a verified identity. The Community implementation reports that SSO is not available.
+- **Community Edition (AGPL-3.0):** organizations, business units (including `country_code`, `is_external_client`, `branding_config`), users, the fixed built-in roles, business unit memberships, password sign-in, sessions, API keys, login rate limiting, the `CountryPack` trait and the `US`, `EU`, and `BR` packs.
+- **Enterprise Edition (`crates/ats-ee`, commercial):** OIDC Single Sign-On, and PII masking for users of external-client business units. SAML and custom white-label domains are deferred to later epics; each needs its own dependency clearance before it lands.
+- **Extension traits.** `ats-core` defines the extension traits and an `Extensions` value that holds one implementation of each, plus the build's edition:
+  - `SsoProvider`: starts an OIDC sign-in for an organization and turns the identity provider's response into a verified identity. The Community implementation reports that SSO is not available.
   - `PiiMasker`: for an `AuthContext`, a business unit, and one PII field of a person, returns the value or `Masked` (the signature and masking policy are in the spec). The Community implementation always returns the value, because the role that triggers masking cannot exist there.
 
-  `Extensions::community()` is the default. `ats-ee` exports a function that builds the Enterprise `Extensions`. The API binary's entry point (`crates/ats-api/src/main.rs`) is the **only** place that names `ats_ee`, behind `#[cfg(feature = "enterprise")]`, exactly as it does on `main` today. No library code in `ats-core`, `ats-api`, `ats-workers`, or `frontend/` refers to Enterprise code.
-- **One API contract for both editions.** Enterprise routes, such as SSO, exist in both builds and appear in the single committed OpenAPI document; there is no second document. In the Community Edition they return `403` (`urn:talvoro:problem:enterprise-feature`), the same problem type as any other Enterprise-only request. The frontend therefore has one generated client. It hides Enterprise features based on an `edition` field (`community` or `enterprise`) in the signed-in user's `Me` response; the edition parity test normalizes that one field.
-- **External-client users are Enterprise-only.** The Community Edition stores `is_external_client` but refuses to grant the external-client role, so a Community build never shows unmasked PII to an external client. With that rule, the CE vs EE parity test compares the two builds on every request made by a non-external-client user, and they must return identical responses.
-- **Masking happens at the response boundary.** Response serializers pass every PII field of a person through `PiiMasker` before the value is written. Logs never contain PII in either edition (REL-08).
-- **Dependencies for Single Sign-On.** OIDC can use crates that run on `reqwest` with rustls. Most Rust SAML crates bind `libxml2`/`xmlsec` and OpenSSL, which our TLS policy forbids. The SAML library is chosen in the SSO ticket and confirmed against `deny.toml` before it lands; a library whose licence or native dependencies are unclear is escalated first.
+  `Extensions::community()` is the Community value. `ats-ee` exports a function that builds the Enterprise value.
+- **Composition: two binaries, and no Community crate depends on `ats-ee`.**
+  - `ats-core`, `ats-api`, `ats-workers`, `ats-diff-oracle`, and `frontend/` have no dependency on `ats-ee`, optional or not, and no source file in them names `ats_ee`, not even behind `#[cfg]`. `ats-api` has no `enterprise` feature.
+  - `ats-api` is a library plus the **Community binary** `ats-api`. The library exposes the whole command-line entry (`serve`, `migrate`, `openapi`, `bootstrap`) as one function that takes an `Extensions` value. The Community binary's `main` calls it with `Extensions::community()`.
+  - The **Enterprise binary** `talvoro-ee` is a binary target of the `ats-ee` package (`crates/ats-ee/src/bin/talvoro-ee.rs`, `required-features = ["enterprise"]`), so it carries the Enterprise licence. Its `main` calls the same `ats-api` entry function with the Enterprise `Extensions`. The dependency points one way only: `ats-ee` depends on `ats-core` and `ats-api`.
+  - The Enterprise binary adds no routes and no middleware of its own; every route is defined in `ats-api` and behaves according to the `Extensions` value. The two builds therefore differ only in the trait implementations and the reported edition.
+  - The gate commands do not change: `--workspace --exclude ats-ee --no-default-features` builds and tests the Community Edition without any Enterprise code, and `--workspace --all-features` builds `talvoro-ee` too. `cargo build -p ats-ee --features enterprise` builds the Enterprise binary.
+  - A boundary test in the Community workspace reads `cargo metadata` and fails if any Community package depends on `ats-ee`, directly or through another package, and scans Community sources for `ats_ee`.
+- **One API contract for both editions.** Enterprise routes, such as SSO, exist in both builds and appear in the single committed OpenAPI document, generated by `ats-api openapi`; there is no second document. In the Community Edition they return `403 enterprise-feature`, the same problem type as any other Enterprise-only request. The frontend therefore has one generated client. It hides Enterprise features based on an `edition` field (`community` or `enterprise`) in the signed-in user's `Me` response, which comes from `Extensions`; the edition parity test normalizes that one field.
+- **External-client users are Enterprise-only.** The Community Edition stores `is_external_client` but refuses to grant the external-client role (`403 enterprise-feature`), so a Community build never shows unmasked PII to an external client. With that rule, the parity test runs the `ats-api` and `talvoro-ee` binaries on every request made by a non-external-client user, and they must return identical responses.
+- **Masking happens at the response boundary.** Response serializers pass every PII field of a person through `PiiMasker` before the value is written. In ATS-001 the first consumer is the unit-scoped users directory; property tests and API integration tests prove it in both builds. Candidate responses use the same seam when a later epic adds them. Logs never contain PII in either edition (REL-08).
+- **Dependencies for Single Sign-On.** OIDC can use crates that run on `reqwest` with rustls; the OIDC library is confirmed against `deny.toml` in the SSO ticket before it lands. Most Rust SAML crates bind `libxml2`/`xmlsec` and OpenSSL, which our TLS policy forbids, so SAML needs its own decision when a later epic takes it up.
 
 ### 6. Stored third-party secrets are encrypted with AES-256-GCM under a configured key
 
@@ -126,6 +143,8 @@ Some secrets must be read back, not only compared: each organization's LLM provi
 - **Globally unique email.** It would make sign-in one field shorter. Rejected: it couples tenants (an address registered by one organization cannot join another without a second email) and reveals across tenants that an address is registered.
 - **A business-unit request header** (`X-Talvoro-Business-Unit`) chosen by the switcher. Rejected: an ambient header makes the unit invisible in URLs, logs, and caches, and a stale header from another tab acts on the wrong unit. The unit is in the path instead.
 - **API keys that die with their creator.** Rejected: integrations would break whenever their creator leaves, and the key's grant is already capped at `admin`. Revocation is explicit.
+- **Enterprise composition behind `#[cfg(feature = "enterprise")]` in `crates/ats-api/src/main.rs`**, as on `main` before this ADR. It needs no new binary. Rejected by the Board: it leaves an optional `ats-ee` dependency and an `ats_ee` import inside an AGPL crate, which blurs the open-core boundary for contributors and for licence review.
+- **A separate `ats-ee-server` package** for the Enterprise binary. Rejected in favour of a binary target inside `ats-ee`: a new package would have to be excluded by name from every Community gate command (`CLAUDE.md`, the verify skill, CI), while a target of `ats-ee` is already excluded by `--exclude ats-ee`.
 - **A key management service or envelope encryption for stored secrets.** Stronger key custody, but it needs an external service that a small self-hosted install does not have. The versioned format leaves room to add one later.
 
 ## Consequences
@@ -136,4 +155,6 @@ Some secrets must be read back, not only compared: each organization's LLM provi
 - Every later epic that adds a table with `organization_id` must add the policy; the schema test fails until it does.
 - Sign-in and password reset ask for an organization slug. This is the main user-facing cost of per-organization accounts.
 - Every install sets `SECRETS_ENCRYPTION_KEYS` before it stores a BYOK or OIDC secret. Losing that key makes those secrets unreadable; organizations then enter them again.
-- `CLAUDE.md` says Community crates never import `ats-ee`. This ADR reads that rule as "no Community library code", and it records the binary entry point's `#[cfg(feature = "enterprise")]` composition as the single, already-existing exception.
+- The first ATS-001 slice moves today's Enterprise composition out of `crates/ats-api/src/main.rs`: it removes the `enterprise` feature and the optional `ats-ee` dependency from `ats-api`, adds the `talvoro-ee` binary target to `ats-ee`, and adds the boundary test. CI needs no command change (the Enterprise job's `--all-features` builds and tests the new binary). The repository has no Dockerfile today; the first image build ships one image per edition, from `ats-api` and `talvoro-ee`.
+- Operators run `ats-api` for the Community Edition and `talvoro-ee` for the Enterprise Edition. Both accept the same subcommands, configuration, and database.
+- `CLAUDE.md`'s rule that Community crates never import `ats-ee` now holds with no exception.
