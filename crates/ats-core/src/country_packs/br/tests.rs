@@ -4,7 +4,9 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::country_packs::test_support::{Mutation, assert_mutation_rejected, mutation, vectors};
+use crate::country_packs::test_support::{
+    MAX_EXEMPTED_SHARE, MAX_EXEMPTED_SHARE_CNPJ, Mutation, check_every_mutation, vectors,
+};
 
 const VECTORS: &str = include_str!("test_vectors.tsv");
 
@@ -173,30 +175,6 @@ proptest! {
         check_valid(TaxIdKind::CNPJ, &cnpj)?;
     }
 
-    #[test]
-    fn a_mutated_cpf_fails(cpf in valid_cpf(), change in mutation()) {
-        if let Some(mutated) = change.apply(&cpf) {
-            let result = validate(TaxIdKind::CPF, &mutated);
-            assert_mutation_rejected(&mutated, &result, reference::cpf_is_valid(&mutated))?;
-        }
-    }
-
-    #[test]
-    fn a_mutated_numeric_cnpj_fails(cnpj in valid_numeric_cnpj(), change in mutation()) {
-        if let Some(mutated) = change.apply(&cnpj) {
-            let result = validate(TaxIdKind::CNPJ, &mutated);
-            assert_mutation_rejected(&mutated, &result, reference::cnpj_is_valid(&mutated))?;
-        }
-    }
-
-    #[test]
-    fn a_mutated_alphanumeric_cnpj_fails(cnpj in valid_alphanumeric_cnpj(), change in mutation()) {
-        if let Some(mutated) = change.apply(&cnpj) {
-            let result = validate(TaxIdKind::CNPJ, &mutated);
-            assert_mutation_rejected(&mutated, &result, reference::cnpj_is_valid(&mutated))?;
-        }
-    }
-
     /// Differential: on any 11 digits, the pack and the reference agree.
     #[test]
     fn cpf_agrees_with_the_reference(digits in "[0-9]{11}") {
@@ -221,22 +199,95 @@ proptest! {
     }
 }
 
-/// Collisions the mod-11 check digit cannot detect: each pair differs in one character and both
-/// are valid, so the validator accepts both.
+/// AC 2: every single-character change and adjacent swap of a generated CPF fails, except the
+/// few the reference also accepts, which stay under 5 % of all mutations (7 % for the CNPJ).
 #[test]
-fn documented_collisions_are_valid() {
-    // Remainders 0 and 1 both give the check digit 0, and the first digit's weight in the second
-    // check digit is 11.
+fn a_mutated_cpf_fails() {
+    check_every_mutation(
+        "CPF",
+        MAX_EXEMPTED_SHARE,
+        valid_cpf(),
+        |v| validate(TaxIdKind::CPF, v),
+        reference::cpf_is_valid,
+    );
+}
+
+#[test]
+fn a_mutated_numeric_cnpj_fails() {
+    check_every_mutation(
+        "CNPJ (numeric)",
+        MAX_EXEMPTED_SHARE_CNPJ,
+        valid_numeric_cnpj(),
+        |v| validate(TaxIdKind::CNPJ, v),
+        reference::cnpj_is_valid,
+    );
+}
+
+#[test]
+fn a_mutated_alphanumeric_cnpj_fails() {
+    check_every_mutation(
+        "CNPJ (alphanumeric)",
+        MAX_EXEMPTED_SHARE_CNPJ,
+        valid_alphanumeric_cnpj(),
+        |v| validate(TaxIdKind::CNPJ, v),
+        reference::cnpj_is_valid,
+    );
+}
+
+/// Limit of the CPF check digits: remainders 0 and 1 both give the check digit 0, and the first
+/// digit's weight in the second check is 11 (≡ 0 mod 11). So changing the first digit by one,
+/// when that moves the first remainder between 0 and 1, changes neither check digit.
+#[test]
+fn cpf_collision_from_folded_remainders() {
     let mutated = Mutation::Replace { at: 0, with: b'8' }.apply("70499962206");
     assert_eq!(mutated.as_deref(), Some("80499962206"));
     for cpf in ["704.999.622-06", "804.999.622-06"] {
         assert!(validate(TaxIdKind::CPF, cpf).is_ok(), "{cpf}");
         assert!(reference::cpf_is_valid(&normalized(TaxIdKind::CPF, cpf)));
     }
-    // `L` - `A` = 11, a multiple of 11.
+}
+
+/// Limit of the alphanumeric CNPJ: a character counts as its ASCII code minus 48, so `L` and `A`
+/// are 11 apart and weigh the same modulo 11 in both check digits.
+#[test]
+fn alphanumeric_cnpj_collision_from_letters_eleven_apart() {
+    let mutated = Mutation::Replace { at: 2, with: b'L' }.apply("12ABC34501DE35");
+    assert_eq!(mutated.as_deref(), Some("12LBC34501DE35"));
     for cnpj in ["12.ABC.345/01DE-35", "12.LBC.345/01DE-35"] {
         assert!(validate(TaxIdKind::CNPJ, cnpj).is_ok(), "{cnpj}");
         assert!(reference::cnpj_is_valid(&normalized(TaxIdKind::CNPJ, cnpj)));
+    }
+}
+
+/// Limit of the CNPJ, numeric or not: a digit and a letter whose values (ASCII code minus 48)
+/// are equal modulo 11 weigh the same in both check digits, so a CNPJ stays valid when one
+/// replaces the other. `1` is 1 and `G` is 23.
+#[test]
+fn cnpj_collision_from_a_digit_and_its_letter_twin() {
+    let mutated = Mutation::Replace { at: 0, with: b'G' }.apply("12ABC34501DE35");
+    assert_eq!(mutated.as_deref(), Some("G2ABC34501DE35"));
+    for cnpj in ["12.ABC.345/01DE-35", "G2.ABC.345/01DE-35"] {
+        assert!(validate(TaxIdKind::CNPJ, cnpj).is_ok(), "{cnpj}");
+        assert!(reference::cnpj_is_valid(&normalized(TaxIdKind::CNPJ, cnpj)));
+    }
+}
+
+/// The reference is checked on its own against the published vectors, so a wrong reference
+/// cannot make the AC 2 exemptions vacuous.
+#[test]
+fn the_reference_agrees_with_the_published_vectors() {
+    for row in vectors(VECTORS) {
+        let plain: String = row
+            .value
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        let accepted = match row.columns[0] {
+            "cpf" => reference::cpf_is_valid(&plain),
+            "cnpj" => reference::cnpj_is_valid(&plain),
+            other => panic!("unknown kind {other}"),
+        };
+        assert_eq!(accepted, row.columns[1] == "valid", "{}", row.value);
     }
 }
 

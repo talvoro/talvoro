@@ -1,6 +1,9 @@
 //! Helpers shared by the packs' checksum tests (AC 2 and AC 4).
 
+use std::cell::Cell;
+
 use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
 
 use super::{TaxId, TaxIdError};
 
@@ -39,12 +42,81 @@ impl Mutation {
     }
 }
 
-pub fn mutation() -> impl Strategy<Value = Mutation> {
-    prop_oneof![
-        (any::<usize>(), prop::sample::select(MUTATION_ALPHABET))
-            .prop_map(|(at, with)| Mutation::Replace { at, with }),
-        any::<usize>().prop_map(|at| Mutation::Swap { at }),
-    ]
+/// Every mutation of `value`: each character replaced by each other character of
+/// [`MUTATION_ALPHABET`], and each swap of two different adjacent characters.
+pub fn every_mutation(value: &str) -> impl Iterator<Item = String> + '_ {
+    let len = value.len();
+    let replacements = (0..len).flat_map(|at| {
+        MUTATION_ALPHABET
+            .iter()
+            .map(move |&with| Mutation::Replace { at, with })
+    });
+    let swaps = (0..len.saturating_sub(1)).map(|at| Mutation::Swap { at });
+    replacements
+        .chain(swaps)
+        .filter_map(move |mutation| mutation.apply(value))
+}
+
+/// The largest share of a checksum kind's mutations that the reference may accept. The published
+/// algorithms miss only a few changes (see the named collision tests); a larger share means the
+/// reference, the generator, or the mutations are wrong, and the property would prove little.
+pub const MAX_EXEMPTED_SHARE: f64 = 0.05;
+
+/// The bound for the CNPJ. Its published check digits give each character its ASCII code minus
+/// 48, so every digit has letter twins in the same class modulo 11 (`1` and `G`, `0` and `F`
+/// and `Q`), and no check digit can tell them apart. That alone is about 4.6 % of all mutations.
+pub const MAX_EXEMPTED_SHARE_CNPJ: f64 = 0.07;
+
+/// The number of valid values whose every mutation is checked, per checksum kind.
+const VALUES_PER_KIND: u32 = 256;
+
+/// AC 2 for one checksum kind: for each of [`VALUES_PER_KIND`] values that `valid` builds, every
+/// mutation fails as [`assert_mutation_rejected`] requires. Then the mutations the reference
+/// accepts (the exemptions) must stay under `max_exempted_share` of all mutations.
+pub fn check_every_mutation<S, V, R>(
+    kind: &str,
+    max_exempted_share: f64,
+    valid: S,
+    validate: V,
+    reference_accepts: R,
+) where
+    S: Strategy<Value = String>,
+    V: Fn(&str) -> Result<TaxId, TaxIdError>,
+    R: Fn(&str) -> bool,
+{
+    let checked = Cell::new(0u64);
+    let exempted = Cell::new(0u64);
+    let mut runner = TestRunner::new(Config {
+        cases: VALUES_PER_KIND,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let outcome = runner.run(&valid, |value| {
+        for mutated in every_mutation(&value) {
+            let accepted = reference_accepts(&mutated);
+            checked.set(checked.get() + 1);
+            if accepted {
+                exempted.set(exempted.get() + 1);
+            }
+            assert_mutation_rejected(&mutated, &validate(&mutated), accepted)?;
+        }
+        Ok(())
+    });
+    if let Err(failure) = outcome {
+        panic!("{kind}: {failure}");
+    }
+    let (checked, exempted) = (checked.get(), exempted.get());
+    assert!(checked > 0, "{kind}: no mutation was checked");
+    let share = exempted as f64 / checked as f64;
+    println!(
+        "{kind}: {exempted} of {checked} mutations exempted ({:.2} %)",
+        share * 100.0
+    );
+    assert!(
+        share < max_exempted_share,
+        "{kind}: the reference accepts {exempted} of {checked} mutations ({:.2} %)",
+        share * 100.0
+    );
 }
 
 /// AC 2 for one mutated value. The value must fail with `InvalidChecksum` or `InvalidFormat`,

@@ -4,7 +4,7 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::country_packs::test_support::{assert_mutation_rejected, mutation, vectors};
+use crate::country_packs::test_support::{MAX_EXEMPTED_SHARE, check_every_mutation, vectors};
 
 const VECTORS: &str = include_str!("test_vectors.tsv");
 
@@ -336,16 +336,6 @@ proptest! {
         );
     }
 
-    #[test]
-    fn a_mutated_vat_number_fails(value in valid_vat(), change in mutation()) {
-        let country = country_of(&value);
-        if let Some(mutated) = change.apply(&value) {
-            let result = validate(country, &mutated);
-            let accepted = reference::accepts(country, &mutated);
-            assert_mutation_rejected(&mutated, &result, accepted)?;
-        }
-    }
-
     /// Differential: on random values of each format, the pack and the reference agree.
     #[test]
     fn the_checksums_agree_with_the_reference(
@@ -363,6 +353,118 @@ proptest! {
                 "{}", value
             );
         }
+    }
+}
+
+/// AC 2 for one checksum kind of one member state.
+fn check_kind(kind: &str, country: &'static str, valid: impl Strategy<Value = String>) {
+    check_every_mutation(
+        kind,
+        MAX_EXEMPTED_SHARE,
+        valid,
+        |v| validate(country, v),
+        |v| reference::accepts(country, v),
+    );
+}
+
+/// AC 2: every single-character change and adjacent swap of a generated VAT number fails, except
+/// the few the reference also accepts, which stay under 5 % of each kind's mutations.
+#[test]
+fn a_mutated_de_vat_number_fails() {
+    check_kind("DE", "DE", valid_de());
+}
+
+#[test]
+fn a_mutated_fr_numeric_vat_number_fails() {
+    check_kind("FR (numeric key)", "FR", valid_fr_numeric());
+}
+
+#[test]
+fn a_mutated_fr_alphanumeric_vat_number_fails() {
+    check_kind("FR (alphanumeric key)", "FR", valid_fr_alphanumeric());
+}
+
+#[test]
+fn a_mutated_it_vat_number_fails() {
+    check_kind("IT", "IT", valid_it());
+}
+
+#[test]
+fn a_mutated_es_vat_number_fails() {
+    check_kind("ES", "ES", valid_es());
+}
+
+#[test]
+fn a_mutated_nl_eleven_test_vat_number_fails() {
+    check_kind("NL (eleven-test)", "NL", valid_nl_bsn());
+}
+
+#[test]
+fn a_mutated_nl_mod_97_vat_number_fails() {
+    check_kind("NL (MOD 97-10)", "NL", valid_nl_mod97());
+}
+
+/// Both values of a pinned collision pass the validator and the reference.
+fn both_valid(country: &'static str, pair: [&str; 2]) {
+    for value in pair {
+        assert!(validate(country, value).is_ok(), "{value}");
+        assert!(reference::accepts(country, value), "{value}");
+    }
+}
+
+/// Limit of the Dutch eleven-test: it covers the 9 digits only, so a number that passes it stays
+/// valid whatever its 2-digit suffix.
+#[test]
+fn nl_collision_in_the_suffix_outside_the_eleven_test() {
+    both_valid("NL", ["NL004495445B01", "NL004495445B02"]);
+}
+
+/// The 2020 rule: a btw-id issued to a sole proprietor need not pass the eleven-test; it is valid
+/// when MOD 97-10 over `NL` and the whole number gives 1 (python-stdnum 2.1, `nl/btw.py`).
+#[test]
+fn nl_sole_proprietor_number_passes_mod_97_only() {
+    let digits: Vec<u32> = "002455799"
+        .chars()
+        .map(|c| c.to_digit(10).unwrap())
+        .collect();
+    assert!(!reference::bsn_ok(&digits));
+    assert_eq!(reference::nl_mod97_value("002455799B11"), Some(1));
+    let vat = validate("NL", "NL 0024.55.799.B.11").unwrap();
+    assert_eq!(vat.normalized(), "NL002455799B11");
+    assert!(reference::accepts("NL", vat.normalized()));
+}
+
+/// Limit of the Spanish CIF: its control covers the 7 middle digits, not the first letter.
+#[test]
+fn es_collision_in_the_cif_letter_outside_the_control() {
+    both_valid("ES", ["ESB58378431", "ESA58378431"]);
+}
+
+/// Limit of the French alphanumeric key: it is checked modulo 11, so about one key in 11 fits a
+/// given SIREN.
+#[test]
+fn fr_collision_between_alphanumeric_keys() {
+    both_valid("FR", ["FR0H303265045", "FR1H303265045"]);
+}
+
+/// Limit of the Luhn check (IT, and the SIREN in FR): it misses a swap of adjacent `0` and `9`.
+#[test]
+fn it_collision_from_swapping_0_and_9() {
+    both_valid("IT", ["IT00193180932", "IT00193189032"]);
+}
+
+/// The reference is checked on its own against the published vectors, so a wrong reference
+/// cannot make the AC 2 exemptions vacuous.
+#[test]
+fn the_reference_agrees_with_the_published_vectors() {
+    for row in vectors(VECTORS) {
+        let country = country_of(row.value);
+        assert_eq!(
+            reference::accepts(country, row.value),
+            row.columns[0] == "valid",
+            "{}",
+            row.value
+        );
     }
 }
 

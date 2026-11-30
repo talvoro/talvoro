@@ -6,6 +6,9 @@
 # https://github.com/arthurdejong/python-stdnum/blob/2.1/tests/test_eu_vat.doctest
 # Left out: NL00449544B01, NL4495445B01, and NL68357370B01, which the source accepts only after
 # padding the number with leading zeros; the Dutch format has exactly 9 digits before `B`.
+# The NL rows below `[stdnum-btw]` come from python-stdnum 2.1, stdnum/nl/btw.py, module doctest,
+# https://github.com/arthurdejong/python-stdnum/blob/2.1/stdnum/nl/btw.py (NL002455799B11 is
+# marked there as "valid since 2020-01-01": it fails the eleven-test and passes MOD 97-10).
 # One tab between columns.
 valid	DE113866163
 valid	DE231969187
@@ -217,3 +220,5 @@ invalid_checksum	ES54362415K
 invalid_checksum	ESK2814015F
 invalid_checksum	ESX2322300W
 invalid_checksum	ESA48951310
+# [stdnum-btw]
+invalid_checksum	NL123456789B90
