@@ -79,12 +79,14 @@ pub enum DistanceUnitName {
     Mi,
 }
 
-/// The signed-in user. `Debug` never shows the email or the name (REL-08).
+/// The signed-in user.
+// `Debug` never shows the email or the name (REL-08). These notes are plain comments so the
+// OpenAPI description stays as it is.
 #[derive(Serialize, ToSchema)]
 pub struct MeUser {
     #[schema(value_type = String, format = "uuid")]
     pub id: Uuid,
-    /// Personal data: never log it.
+    // Personal data: never log it.
     pub email: String,
     pub display_name: String,
     pub org_role: OrgRoleName,
@@ -137,7 +139,8 @@ pub struct MePermissions {
 }
 
 /// The signed-in user, their organization, the business units they can read, and their
-/// permissions. `Debug` shows the user through [`MeUser`]'s, so never the email.
+/// permissions.
+// `Debug` shows the user through `MeUser`'s, so never the email (REL-08).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Me {
     pub edition: EditionName,
