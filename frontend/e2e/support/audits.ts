@@ -109,6 +109,11 @@ export class PageMonitor {
     return this.apiCalls.filter((url) => url.startsWith(this.apiBase));
   }
 
+  /** The URL of the app shell's readiness probe, `GET /readyz` on the API base. */
+  readinessUrl(): string {
+    return new URL("readyz", this.apiBase).toString();
+  }
+
   private settle(): void {
     this.inFlight = Math.max(0, this.inFlight - 1);
     if (this.inFlight === 0) {

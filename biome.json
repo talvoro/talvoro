@@ -15,6 +15,7 @@
       "!frontend/dist",
       "!frontend/.tanstack",
       "!frontend/src/routeTree.gen.ts",
+      "!frontend/src/lib/api-types.gen.ts",
       "!frontend/src/styles/tokens.css"
     ]
   },

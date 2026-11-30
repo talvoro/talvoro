@@ -12,11 +12,15 @@
  *   404 with no shell body, so the E2E page monitor sees it.
  * - A path that resolves outside `dist/client` (for example an encoded `..%2F`) gets 404.
  * - A path with malformed percent-encoding (for example `/%E0%A4%A`) gets 400.
+ * - With `--api-origin`, a path the OpenAPI document lists (for example `/readyz`) is forwarded
+ *   to the API there, as the reverse proxy in front of a deployment does when
+ *   `VITE_API_BASE_URL` is unset. The app and the API then share one origin, so the browser needs
+ *   no CORS. Without `--api-origin`, those paths follow the rules above.
  *
- * Usage: node e2e/static-server.ts [--port <port>] [--host <host>]
+ * Usage: node e2e/static-server.ts [--port <port>] [--host <host>] [--api-origin <url>]
  */
-import { createReadStream, existsSync, statSync } from "node:fs";
-import { createServer, type ServerResponse } from "node:http";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { createServer, request as forward, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize, posix, sep } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -24,6 +28,7 @@ const { values } = parseArgs({
   options: {
     port: { type: "string", default: "4173" },
     host: { type: "string", default: "127.0.0.1" },
+    "api-origin": { type: "string" },
   },
 });
 
@@ -33,6 +38,49 @@ const shell = join(root, "index.html");
 if (!existsSync(shell)) {
   console.error(`Missing ${shell}. Run \`pnpm --dir frontend build\` first.`);
   process.exit(1);
+}
+
+/** The API's documented paths, as patterns: a `{parameter}` template segment matches any one segment. */
+const API_PATHS: RegExp[] = Object.keys(
+  (
+    JSON.parse(readFileSync(join(import.meta.dirname, "..", "..", "openapi", "openapi.json"), "utf8")) as {
+      paths: Record<string, unknown>;
+    }
+  ).paths,
+).map((template) => {
+  const pattern = template
+    .split("/")
+    .map((segment) => (/^\{[^}]+\}$/.test(segment) ? "[^/]+" : segment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+    .join("/");
+  return new RegExp(`^${pattern}$`);
+});
+
+const apiOrigin = values["api-origin"] ? new URL(values["api-origin"]) : undefined;
+
+/** Forwards the request to the API unchanged and streams the API's answer back. */
+function proxyToApi(api: URL, request: IncomingMessage, response: ServerResponse): void {
+  const upstream = forward(
+    {
+      protocol: api.protocol,
+      hostname: api.hostname,
+      port: api.port,
+      method: request.method,
+      path: request.url,
+      headers: { ...request.headers, host: api.host },
+    },
+    (answer) => {
+      response.writeHead(answer.statusCode ?? 502, answer.headers);
+      answer.pipe(response);
+    },
+  );
+  upstream.on("error", () => {
+    // The API is down: answer like a gateway would, so the page monitor reports it.
+    if (!response.headersSent) {
+      response.writeHead(502, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+    }
+    response.end("Bad Gateway\n");
+  });
+  request.pipe(upstream);
 }
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -77,6 +125,10 @@ function sendError(response: ServerResponse, status: 400 | 404): void {
 
 const server = createServer((request, response) => {
   const { pathname } = new URL(request.url ?? "/", "http://localhost");
+  if (apiOrigin && API_PATHS.some((pattern) => pattern.test(pathname))) {
+    proxyToApi(apiOrigin, request, response);
+    return;
+  }
   const resolution = resolvePath(pathname);
   if (resolution.kind === "error") {
     sendError(response, resolution.status);
@@ -91,5 +143,6 @@ const server = createServer((request, response) => {
 });
 
 server.listen(Number(values.port), values.host, () => {
-  console.log(`Serving ${root} at http://${values.host}:${values.port}`);
+  const api = apiOrigin ? `, forwarding the API's documented paths to ${apiOrigin.origin}` : "";
+  console.log(`Serving ${root} at http://${values.host}:${values.port}${api}`);
 });

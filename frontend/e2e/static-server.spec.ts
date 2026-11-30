@@ -58,4 +58,18 @@ test.describe("E2E static server", () => {
     }
     expect((await request.get("/")).status()).toBe(200);
   });
+
+  test("a path the OpenAPI document lists is forwarded to the API", async ({ request }) => {
+    const liveness = await request.get("/healthz");
+    expect(liveness.status()).toBe(200);
+    expect(liveness.headers()["content-type"]).toContain("application/json");
+    expect(await liveness.json()).toEqual({ status: "ok" });
+
+    // Only the documented paths: a near miss is still a client route and gets the SPA shell.
+    for (const path of ["/healthz/extra", "/readyzz"]) {
+      const response = await request.get(path);
+      expect(response.status(), path).toBe(200);
+      expect(await response.text(), path).toMatch(SHELL_MARKER);
+    }
+  });
 });

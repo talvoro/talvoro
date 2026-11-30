@@ -19,6 +19,7 @@ Runtime (shipped in the browser bundle):
 - **zod** — MIT
 - **Radix UI (`radix-ui`)** — MIT
 - **cmdk** (command palette) — MIT
+- **openapi-fetch** (typed API client, with its dependency `openapi-typescript-helpers`) — MIT
 - **i18next, react-i18next** — MIT
 - **lucide-react** — ISC
 - **class-variance-authority** — Apache-2.0
@@ -30,5 +31,6 @@ Build and test tooling (not shipped):
 - **Vite, @vitejs/plugin-react, Tailwind CSS, @tailwindcss/vite, tw-animate-css, Vitest** — MIT
 - **TypeScript, Playwright** — Apache-2.0
 - **Biome** — MIT OR Apache-2.0
+- **openapi-typescript** (API type generator) — MIT. Its dependencies (`@redocly/openapi-core` and others) are MIT, ISC, Apache-2.0 (`yaml-ast-parser`), or MIT OR CC0-1.0 (`type-fest`).
 - **lightningcss** (transitive, CSS compiler used by Tailwind CSS v4 at build time) — MPL-2.0; not shipped and not modified.
 - **caniuse-lite** (transitive, browser support data) — CC-BY-4.0
