@@ -87,7 +87,7 @@ Every error response from the API is `application/problem+json` and follows RFC 
 | `errors` | Extension, only for `validation-failed`: an array of `{ "pointer": "<JSON Pointer>", "message": "<en-US>" }`. |
 
 - Code inside the API returns `Result<T, ApiError>`. `ApiError` is the only type that becomes an HTTP error response, and each variant maps to exactly one `type`, `title`, and `status`.
-- Errors from the adapters in this spec map as follows: database unavailable → `503 service-unavailable`; object not found → `404 not-found`; unsupported or mismatched file content → `415 unsupported-media-type`; file too large → `413 payload-too-large`; LLM rate limit → `429 rate-limited` with a `Retry-After` header; LLM budget exhausted → `429 budget-exhausted` with a `Retry-After` header set to the start of the next budget period; any other adapter failure → `502 upstream-failed` or `500 internal-error`.
+- Errors from the adapters in this spec map as follows: database unavailable → `503 service-unavailable`; object not found → `404 not-found`; unsupported or mismatched file content → `415 unsupported-media-type`; file too large → `413 payload-too-large`; LLM prompt over the input limit (`InputTooLarge`) → `413 payload-too-large`; LLM rate limit → `429 rate-limited` with a `Retry-After` header; LLM budget exhausted → `429 budget-exhausted` with a `Retry-After` header set to the start of the next budget period; any other adapter failure → `502 upstream-failed` or `500 internal-error`.
 - Framework errors are converted too: unknown route → `404 not-found`; wrong method → `405 method-not-allowed`; malformed JSON → `400 malformed-request`; JSON that fails validation → `422 validation-failed`; a body over the limit → `413 payload-too-large`; a panic in a handler → `500 internal-error`. No error leaves the API as plain text or as an empty body.
 - For every `5xx`, the cause is logged once at `error` level with the `trace_id`, without PII or secrets, and the response `detail` does not include the cause.
 - The `ProblemDetails` schema is part of the OpenAPI document, and every documented operation lists its possible error responses with that schema (REL-04).
@@ -127,7 +127,7 @@ Rules:
   - PNG: starts with the 8-byte PNG signature `89 50 4E 47 0D 0A 1A 0A`.
   - JPEG: starts with `FF D8 FF`.
   - OGG: starts with `OggS`, and the first page has a valid stream structure version (`0`).
-  - DOCX: a ZIP archive (`PK 03 04`) whose central directory lists `[Content_Types].xml` and `word/document.xml`, and whose content types declare the WordprocessingML main document type. Macro-enabled documents (`.docm`) are rejected. Detection reads only the central directory and never decompresses entries, so an oversized or malicious archive cannot exhaust memory.
+  - DOCX: a single-disk ZIP archive (`PK 03 04`) whose central directory lists the part names `[Content_Types].xml` and `word/document.xml` exactly once each and has no encrypted entry. Detection is by part names only: it reads only the central directory, never decompresses an entry, and so does not parse `[Content_Types].xml`. Macro-enabled documents (`.docm`, `.dotm`) are rejected when any part name ends with `vbaProject.bin` or `vbaData.xml` (case-insensitive). Every read is bounded by the input length, so an oversized or malicious archive cannot exhaust memory.
   - Anything else, including empty input and other ZIP formats such as XLSX, is `UnsupportedContent`.
 - **Declared versus detected.** If the detected kind differs from `declared`, `put` fails with `ContentMismatch`. Nothing is stored.
 - **Size limit.** One configurable maximum (`STORAGE_MAX_OBJECT_BYTES`, default 25 MiB). The limit is checked before the bytes are fully buffered where the transport allows it.
@@ -178,7 +178,7 @@ Rules:
 - `label` is restricted to `[a-z0-9_-]{1,32}` and is never taken from user input.
 - Sanitization is a pure function and is idempotent: sanitizing twice gives the same result as sanitizing once.
 
-**Structured output.** Each adapter uses the provider's native structured-output feature (OpenAI-compatible `response_format` with a JSON Schema, Anthropic tool input schema, Gemini `responseSchema`, Ollama `format`). The gateway always validates the result against `schema` itself, whatever the provider claims. If validation fails, it retries once with the validation errors appended to the instructions. If the second answer also fails, it returns `SchemaViolation`. Both attempts count against the budget.
+**Structured output.** Each adapter uses the provider's native structured-output feature (OpenAI-compatible `response_format` with a JSON Schema, Anthropic tool input schema, Gemini `responseJsonSchema` with `responseMimeType: application/json`, Ollama `format`). The gateway always validates the result against `schema` itself, whatever the provider claims. If validation fails, it retries once with the validation errors appended to the instructions. If the second answer also fails, it returns `SchemaViolation`. Both attempts count against the budget.
 
 **Guardrails** (per organization):
 
@@ -386,3 +386,4 @@ These scope decisions were taken before implementation. They are binding for eve
 | D4 | The gateway has an embeddings interface (OpenAI-compatible, Gemini, Ollama, fake; Anthropic returns `Unsupported`). Every result carries `model` and `dimensions`. Vector storage and the production dimension are out of scope and get their own ADR. | §5.6, S4, S5 |
 | D5 | BYOK credentials are not stored in this epic: a `CredentialResolver` trait with an environment resolver and a test resolver. Encrypted per-organization storage comes with tenants (ATS-001). | §5.6, S4 |
 | D6 | TLS uses `rustls` with native root certificates (`tls-rustls-ring-native-roots` for SQLx, `rustls-tls-native-roots` for `reqwest`). `deny.toml` stays unchanged. | §4, S1, S5, S6 |
+| D7 | Amended after implementation to match `main`: `InputTooLarge` maps to `413 payload-too-large`; Gemini structured output uses `responseJsonSchema` (`responseSchema` accepts only an OpenAPI subset and rejects keywords such as `additionalProperties`); DOCX detection is by ZIP part names only, with no decompression. | §5.3, §5.5, §5.6 |
