@@ -6,7 +6,21 @@ import { IDENTICAL_TRANSLATION_ALLOWLIST } from "@/locales/translation-allowlist
 
 import { FRONTEND_ROOT, listFiles, readSource } from "./source-files";
 
-const NAMESPACES = ["common", "nav", "shell", "overview", "auth", "errors", "locale", "theme"];
+const ROUTE_NAMESPACES = ["overview", "jobs", "candidates", "pipeline", "interviews", "inbox", "documents", "settings"];
+const NAMESPACES = ["common", "nav", "shell", ...ROUTE_NAMESPACES, "auth", "errors", "locale", "theme"];
+
+/** Route shells and their empty-state key prefixes (spec section 4, AC-R1). */
+const EMPTY_STATE_PREFIXES = [
+  "overview",
+  "jobs",
+  "candidates",
+  "pipeline",
+  "interviews",
+  "inbox",
+  "documents",
+  "settings.team",
+  "settings.roles",
+];
 
 function flatten(value: unknown, prefix = ""): Map<string, string> {
   const entries = new Map<string, string>();
@@ -71,6 +85,22 @@ describe("locale bundles", () => {
     expect(english.get("locale.pt-BR")).toBe(portugueseSelfName);
     expect(portuguese.get("locale.en-US")).toBe(english.get("locale.en-US"));
     expect(portuguese.get("locale.pt-BR")).toBe(english.get("locale.pt-BR"));
+  });
+
+  it("give every route shell an empty-state title and description (AC-R1)", () => {
+    const missing = EMPTY_STATE_PREFIXES.flatMap((prefix) =>
+      ["title", "description"].map((part) => `${prefix}.empty.${part}`).filter((key) => !english.has(key)),
+    );
+    expect(missing).toEqual([]);
+  });
+
+  it("keep the coming-soon copy free of dates and numbers (AC-R4)", () => {
+    const keys = [...english.keys()].filter((key) => /^(?:pipeline|interviews)\.empty\./.test(key));
+    expect(keys).toHaveLength(4);
+    const withDigits = keys.flatMap((key) =>
+      [english.get(key), portuguese.get(key)].filter((text) => /\d/.test(text ?? "")).map(() => key),
+    );
+    expect(withDigits).toEqual([]);
   });
 
   it("keep non-English text inside the locale bundles only (English-only rule)", () => {

@@ -1,9 +1,32 @@
 import type { LucideIcon } from "lucide-react";
-import { Briefcase, CalendarClock, FileText, Inbox, KanbanSquare, LayoutGrid, Settings, Users } from "lucide-react";
+import {
+  Briefcase,
+  CalendarClock,
+  FileText,
+  Inbox,
+  KanbanSquare,
+  LayoutGrid,
+  Settings,
+  ShieldCheck,
+  Users,
+  UsersRound,
+} from "lucide-react";
+
+type NavLabelKey = `nav.${
+  | "overview"
+  | "jobs"
+  | "candidates"
+  | "pipeline"
+  | "interviews"
+  | "inbox"
+  | "documents"
+  | "settings"
+  | "settingsTeam"
+  | "settingsRoles"}`;
 
 export type NavItem = {
   /** Translation key of the label and of the page heading (spec section 4). */
-  labelKey: `nav.${"overview" | "jobs" | "candidates" | "pipeline" | "interviews" | "inbox" | "documents" | "settings"}`;
+  labelKey: NavLabelKey;
   to: string;
   testId: string;
   icon: LucideIcon;
@@ -20,9 +43,16 @@ export const WORKSPACE_NAV: readonly NavItem[] = [
   { labelKey: "nav.documents", to: "/documents", testId: "nav-documents", icon: FileText },
 ];
 
+/** The sidebar Settings link; `/settings` redirects to its first sub-page (AC-R3). */
 export const SETTINGS_NAV: NavItem = {
   labelKey: "nav.settings",
   to: "/settings",
   testId: "nav-settings",
   icon: Settings,
 };
+
+/** Settings sub-pages, in sub-nav order (spec section 4). */
+export const SETTINGS_SUB_NAV: readonly NavItem[] = [
+  { labelKey: "nav.settingsTeam", to: "/settings/team", testId: "nav-settings-team", icon: UsersRound },
+  { labelKey: "nav.settingsRoles", to: "/settings/roles", testId: "nav-settings-roles", icon: ShieldCheck },
+];

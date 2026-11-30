@@ -11,6 +11,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 
+import { CommandPalette } from "./command-palette";
 import { LocaleSwitcher } from "./locale-switcher";
 import type { PageMeta } from "./page-meta";
 
@@ -38,6 +39,7 @@ export function AppHeader({ page }: { page: PageMeta }) {
         </BreadcrumbList>
       </Breadcrumb>
       <div className="ml-auto flex items-center gap-1">
+        <CommandPalette />
         <LocaleSwitcher />
         <ThemeToggle />
       </div>
