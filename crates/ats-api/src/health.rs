@@ -6,10 +6,10 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::State;
 use serde::Serialize;
-use serde_json::{Value, json};
+use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::error::ApiError;
+use crate::error::{ApiError, ProblemDetails};
 use crate::safe_cause::SafeCause;
 
 /// Per-check timeouts. The checks run concurrently, so `/readyz` answers within the largest one.
@@ -28,7 +28,7 @@ impl Default for ReadinessConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckStatus {
     Pass,
@@ -36,19 +36,70 @@ pub enum CheckStatus {
 }
 
 /// One readiness check result. It never carries the failure's cause.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Check {
+    /// The dependency checked: `database` or `migrations`.
     pub name: &'static str,
     pub status: CheckStatus,
 }
 
-/// `GET /healthz`: the process is up. Checks no dependency.
-pub async fn healthz() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveStatus {
+    Ok,
 }
 
-/// `GET /readyz`: the database answers and every embedded migration is applied.
-pub async fn readyz(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+/// The `/healthz` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Liveness {
+    pub status: LiveStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadyStatus {
+    Ready,
+}
+
+/// The `/readyz` body when every check passes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Readiness {
+    pub status: ReadyStatus,
+    pub checks: Vec<Check>,
+}
+
+/// Liveness: the process is up.
+///
+/// Checks no dependency.
+#[utoipa::path(
+    get,
+    path = "/healthz",
+    tag = "health",
+    operation_id = "getLiveness",
+    responses(
+        (status = 200, description = "The process is up. No dependency is checked.", body = Liveness),
+    ),
+)]
+pub async fn healthz() -> Json<Liveness> {
+    Json(Liveness {
+        status: LiveStatus::Ok,
+    })
+}
+
+/// Readiness: the database answers and every embedded migration is applied.
+///
+/// The checks run concurrently, each with its own timeout.
+#[utoipa::path(
+    get,
+    path = "/readyz",
+    tag = "health",
+    operation_id = "getReadiness",
+    responses(
+        (status = 200, description = "The database answers and every embedded migration is applied.", body = Readiness),
+        (status = 503, description = "Not Ready: a check failed. `checks` lists each check's result, never its cause.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn readyz(State(state): State<AppState>) -> Result<Json<Readiness>, ApiError> {
     let config = state.readiness;
     let pool = &state.pool;
     let (database, migrations) = tokio::join!(
@@ -63,7 +114,10 @@ pub async fn readyz(State(state): State<AppState>) -> Result<Json<Value>, ApiErr
     );
     let checks = vec![database, migrations];
     if checks.iter().all(|c| c.status == CheckStatus::Pass) {
-        Ok(Json(json!({ "status": "ready", "checks": checks })))
+        Ok(Json(Readiness {
+            status: ReadyStatus::Ready,
+            checks,
+        }))
     } else {
         Err(ApiError::NotReady { checks })
     }

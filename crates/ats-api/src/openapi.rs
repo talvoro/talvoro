@@ -1,0 +1,146 @@
+//! The OpenAPI 3.1 document (spec §5.4).
+//!
+//! Routes are registered only through [`documented_routes`], which takes `utoipa-axum`
+//! `routes!(handler)` items: each one adds the handler to the router and its `#[utoipa::path]`
+//! operation to the document in the same step, so a route cannot be served without appearing in
+//! the document. [`to_json`] renders the document canonically: sorted keys, two-space
+//! indentation, a trailing newline, and nothing taken from the environment, the clock, or the
+//! build. `ats-api openapi` prints it, `GET /openapi.json` serves it, and a test compares it with
+//! the committed `openapi/openapi.json`.
+
+use std::sync::OnceLock;
+
+use axum::Router;
+use axum::http::HeaderValue;
+use axum::http::header::CONTENT_TYPE;
+use axum::response::{IntoResponse, Response};
+use serde_json::Value;
+use utoipa::OpenApi;
+use utoipa::openapi::path::Operation;
+use utoipa::openapi::{ContentBuilder, Ref, ResponseBuilder};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::app::AppState;
+use crate::error::{PROBLEM_JSON, ProblemDetails};
+use crate::health;
+
+/// The fixed parts of the document. The version is the API contract's version, written here by
+/// hand, so that a build never changes the document by itself.
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "Talvoro API",
+        version = "0.1.0",
+        description = "The Talvoro HTTP API. Every error response is RFC 7807 Problem Details \
+                       (`application/problem+json`).",
+        license(name = "AGPL-3.0-only", identifier = "AGPL-3.0-only"),
+    ),
+    components(schemas(ProblemDetails)),
+    tags(
+        (name = "health", description = "Liveness and readiness probes."),
+        (name = "meta", description = "The API's own description."),
+    ),
+)]
+struct ApiDoc;
+
+/// Every route the API serves, each with its operation in the document.
+fn documented_routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(health::healthz))
+        .routes(routes!(health::readyz))
+        .routes(routes!(openapi_json))
+}
+
+/// The API's routes, before state and the cross-cutting layers.
+pub fn routes() -> Router<AppState> {
+    documented_routes().split_for_parts().0
+}
+
+/// The OpenAPI document of [`routes`].
+pub fn document() -> utoipa::openapi::OpenApi {
+    let (_, mut document) = documented_routes().split_for_parts();
+    for item in document.paths.paths.values_mut() {
+        for operation in [
+            &mut item.get,
+            &mut item.put,
+            &mut item.post,
+            &mut item.delete,
+            &mut item.options,
+            &mut item.head,
+            &mut item.patch,
+            &mut item.trace,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            add_internal_error(operation);
+        }
+    }
+    document
+}
+
+/// Any handler can fail unexpectedly (a panic becomes a `500`), so every operation lists the
+/// `500` Problem Details response. Operations list their other error responses themselves.
+fn add_internal_error(operation: &mut Operation) {
+    operation
+        .responses
+        .responses
+        .entry("500".to_owned())
+        .or_insert_with(|| {
+            ResponseBuilder::new()
+                .description("Internal Error: the server could not complete the request.")
+                .content(
+                    PROBLEM_JSON,
+                    ContentBuilder::new()
+                        .schema(Some(Ref::from_schema_name("ProblemDetails")))
+                        .build(),
+                )
+                .build()
+                .into()
+        });
+}
+
+/// The document as canonical JSON: keys sorted at every level, a trailing newline.
+pub fn to_json() -> String {
+    let value = serde_json::to_value(document()).expect("the OpenAPI document always serializes");
+    let mut text =
+        serde_json::to_string_pretty(&sorted(value)).expect("a JSON value always serializes");
+    text.push('\n');
+    text
+}
+
+/// Rebuilds every object with its keys in sorted order, whatever map type `serde_json` uses.
+fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.into_iter().collect();
+            entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+            Value::Object(entries.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
+    }
+}
+
+/// This OpenAPI document.
+///
+/// The same bytes as `ats-api openapi` prints and the committed `openapi/openapi.json`.
+#[utoipa::path(
+    get,
+    path = "/openapi.json",
+    tag = "meta",
+    operation_id = "getOpenApiDocument",
+    responses(
+        (status = 200, description = "This OpenAPI 3.1 document.", body = Object, content_type = "application/json"),
+    ),
+)]
+pub async fn openapi_json() -> Response {
+    static DOCUMENT: OnceLock<String> = OnceLock::new();
+    let body: &'static str = DOCUMENT.get_or_init(to_json);
+    (
+        [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+        body,
+    )
+        .into_response()
+}
