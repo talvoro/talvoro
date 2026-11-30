@@ -64,3 +64,12 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Download token**: the signed part of a local-backend signed URL (`/v1/files/{token}`): the object key and the expiry, signed with HMAC-SHA256 under `STORAGE_SIGNING_KEY`. A malformed, tampered, expired, or unknown token gets the same `404`.
 - **Conditional write**: an S3 `PUT` with `If-None-Match: *`. The server creates the object only if the key is free, so two racing uploads to one key can never both succeed.
 - **Delete marker**: what a plain `DELETE` leaves on a versioned S3 bucket: it hides the object but keeps every version. A hard delete removes every version and every delete marker of the key.
+
+## Tenancy and authentication
+
+- **Organization slug**: the globally unique, lowercase name of an organization (`[a-z0-9-]`, 3 to 63 characters). Sign-in takes it with the email and password, because email is unique only within an organization.
+- **Tenant transaction (`TenantTx`)**: a database transaction bound to one organization. It sets the transaction-local `talvoro.organization_id` setting that row-level security policies read.
+- **System scope (`SystemTx`)**: a transaction that may cross tenants, used only by named functions in `ats-core` (credential lookups, organization bootstrap, cleanup jobs).
+- **Row-level security (RLS)**: the PostgreSQL policies that hide every row of another organization, a backstop for a missing `organization_id` filter.
+- **Extensions**: the set of edition-specific implementations (`SsoProvider`, `PiiMasker`) and the edition name that a binary passes to `ats-api` at startup: the Community defaults in `ats-api`, or the Enterprise implementations in `talvoro-ee`.
+- **Enterprise binary (`talvoro-ee`)**: the Enterprise Edition server, a binary target of `crates/ats-ee` that runs `ats-api` with the Enterprise `Extensions`. No Community crate depends on it.
