@@ -10,6 +10,9 @@ import { PageMonitor } from "./support/audits";
 const MISSING = "/__monitor-probe/missing";
 const BROKEN = "/__monitor-probe/broken";
 const HEALTH = "/health";
+// Not stubbed: the static server itself answers, as it would for a broken build.
+const MISSING_SCRIPT = "/assets/__monitor-probe-missing.js";
+const MISSING_STYLE = "/assets/__monitor-probe-missing.css";
 
 function appOrigin(baseURL: string | undefined): string {
   if (!baseURL) {
@@ -30,6 +33,30 @@ async function fetchFromPage(page: Page, monitor: PageMonitor, paths: string[]):
     paths,
   );
   expect(statuses).toHaveLength(paths.length);
+  await monitor.idle();
+}
+
+/** Adds a script and a stylesheet to the page, as a build would, and waits for both to load or fail. */
+async function loadAssets(page: Page, monitor: PageMonitor, script: string, style: string): Promise<void> {
+  const outcomes = await page.evaluate(
+    ({ scriptUrl, styleUrl }) => {
+      const load = (element: HTMLScriptElement | HTMLLinkElement) =>
+        new Promise<string>((resolve) => {
+          element.addEventListener("load", () => resolve("load"));
+          element.addEventListener("error", () => resolve("error"));
+          document.head.append(element);
+        });
+      const scriptElement = document.createElement("script");
+      scriptElement.type = "module";
+      scriptElement.src = scriptUrl;
+      const styleElement = document.createElement("link");
+      styleElement.rel = "stylesheet";
+      styleElement.href = styleUrl;
+      return Promise.all([load(scriptElement), load(styleElement)]);
+    },
+    { scriptUrl: script, styleUrl: style },
+  );
+  expect(outcomes).toEqual(["error", "error"]);
   await monitor.idle();
 }
 
@@ -98,5 +125,35 @@ test.describe("Page monitor", () => {
 
     expect(monitor.apiRequests()).toEqual([`${origin}${HEALTH}`]);
     expect(previousFallback.apiRequests()).toEqual([]);
+  });
+
+  test("fails on a missing /assets/ file the server answers with 404", async ({ page, baseURL }) => {
+    const origin = appOrigin(baseURL);
+    const monitor = new PageMonitor(page, origin);
+    await openApp(page);
+    await monitor.idle();
+    expect(() => monitor.expectNoErrorResponses()).not.toThrow();
+
+    await loadAssets(page, monitor, MISSING_SCRIPT, MISSING_STYLE);
+
+    const unexpected = [...monitor.unexpectedErrorResponses()].sort((a, b) => a.url.localeCompare(b.url));
+    expect(unexpected).toEqual([
+      { url: `${origin}${MISSING_STYLE}`, status: 404 },
+      { url: `${origin}${MISSING_SCRIPT}`, status: 404 },
+    ]);
+    expect(() => monitor.expectNoErrorResponses()).toThrow(/status >= 400/);
+  });
+
+  test("passes a missing /assets/ file only when the test declares it", async ({ page, baseURL }) => {
+    const origin = appOrigin(baseURL);
+    const monitor = new PageMonitor(page, origin);
+    await openApp(page);
+
+    monitor.expectErrorResponse({ url: `${origin}${MISSING_SCRIPT}`, status: 404 });
+    monitor.expectErrorResponse({ url: /\/assets\/__monitor-probe-missing\.css$/, status: 404 });
+    await loadAssets(page, monitor, MISSING_SCRIPT, MISSING_STYLE);
+
+    expect(monitor.errorResponses).toHaveLength(2);
+    expect(() => monitor.expectNoErrorResponses()).not.toThrow();
   });
 });
