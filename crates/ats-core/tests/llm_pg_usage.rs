@@ -371,6 +371,22 @@ async fn counters_survive_restarts_and_are_shared_by_every_gateway() {
     pool.close().await;
 }
 
+/// purpose, operation, provider, model, input and output tokens, attempts, duration, outcome,
+/// request ID, and the time as epoch seconds.
+type RecordRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    i64,
+    i64,
+    i32,
+    i64,
+    String,
+    String,
+    f64,
+);
+
 /// AC 12 in PostgreSQL: the record row has the §5.6 fields and nothing else.
 #[tokio::test]
 async fn usage_records_are_stored_with_ids_names_and_counts_only() {
@@ -384,19 +400,7 @@ async fn usage_records_are_stored_with_ids_names_and_counts_only() {
         .await
         .unwrap();
 
-    let row: (
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        i64,
-        i64,
-        i32,
-        i64,
-        String,
-        String,
-        f64,
-    ) = sqlx::query_as(
+    let row: RecordRow = sqlx::query_as(
         "SELECT purpose, operation, provider, model, input_tokens, output_tokens, attempts,
                     duration_ms, outcome, request_id, extract(epoch FROM occurred_at)::float8
              FROM llm_usage_records WHERE organization_id = $1",
