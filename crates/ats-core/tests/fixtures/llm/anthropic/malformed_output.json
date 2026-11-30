@@ -1,0 +1,27 @@
+{
+  "status": 200,
+  "body": {
+    "id": "msg_fixture0005",
+    "type": "message",
+    "role": "assistant",
+    "model": "test-model-20260101",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_fixture0005",
+        "name": "respond",
+        "input": {
+          "skills": "Rust, PostgreSQL"
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 410,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 20
+    }
+  }
+}

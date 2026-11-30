@@ -1,0 +1,24 @@
+{
+  "requests": [
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "Rust engineer"
+          }
+        ]
+      },
+      "model": "models/test-embed"
+    },
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "PostgreSQL"
+          }
+        ]
+      },
+      "model": "models/test-embed"
+    }
+  ]
+}

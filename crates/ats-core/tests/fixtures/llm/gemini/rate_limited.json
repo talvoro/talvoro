@@ -1,0 +1,19 @@
+{
+  "status": 429,
+  "headers": {
+    "retry-after": "7"
+  },
+  "body": {
+    "error": {
+      "code": 429,
+      "message": "You exceeded your current quota. PROVIDER-MESSAGE",
+      "status": "RESOURCE_EXHAUSTED",
+      "details": [
+        {
+          "@type": "type.googleapis.com/google.rpc.RetryInfo",
+          "retryDelay": "7s"
+        }
+      ]
+    }
+  }
+}

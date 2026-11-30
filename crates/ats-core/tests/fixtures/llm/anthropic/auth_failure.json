@@ -1,0 +1,11 @@
+{
+  "status": 401,
+  "body": {
+    "type": "error",
+    "error": {
+      "type": "authentication_error",
+      "message": "invalid x-api-key PROVIDER-MESSAGE"
+    },
+    "request_id": "req_fixture0002"
+  }
+}

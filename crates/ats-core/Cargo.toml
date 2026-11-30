@@ -16,6 +16,7 @@ test-support = []
 jiff = "0.1"
 # Default features off: no HTTP or file resolution of remote `$ref`s, so no HTTP client.
 jsonschema = { version = "0.20", default-features = false }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true, features = ["uuid"] }
@@ -28,6 +29,8 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 ats-core = { path = ".", version = "0.1.0", features = ["test-support"] }
+# The loopback mock provider server in the contract tests.
+axum = { workspace = true }
 proptest = { workspace = true }
 tokio = { workspace = true }
 tracing-subscriber = { workspace = true }

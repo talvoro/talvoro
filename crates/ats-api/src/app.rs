@@ -4,6 +4,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Instant;
 
+use ats_core::ai::{EnvCredentialResolver, GatewaySettings};
 use ats_core::config::{ConfigError, DatabaseSettings, env_lookup, lookup_var, parse_var};
 use ats_core::db::{self, DbError};
 use ats_workers::{WorkerError, Workers};
@@ -28,6 +29,11 @@ pub struct ApiConfig {
     /// `TALVORO_MIGRATE_ON_START` (`true` or `false`), default `true`.
     pub migrate_on_start: bool,
     pub layers: LayerConfig,
+    /// The LLM provider (`LLM_PROVIDER` and its variables). Parsed at startup so an unknown
+    /// provider or an invalid value stops the process before it serves.
+    pub llm: EnvCredentialResolver,
+    /// The LLM gateway limits (`LLM_RATE_PER_MINUTE`, …).
+    pub llm_limits: GatewaySettings,
 }
 
 impl ApiConfig {
@@ -61,6 +67,8 @@ impl ApiConfig {
             listen_addr,
             migrate_on_start,
             layers: LayerConfig { max_body_bytes },
+            llm: EnvCredentialResolver::from_lookup(&lookup)?,
+            llm_limits: GatewaySettings::from_lookup(&lookup)?,
         })
     }
 }

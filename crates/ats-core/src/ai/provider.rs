@@ -8,8 +8,8 @@ use serde_json::Value;
 use crate::ai::credentials::ProviderConfig;
 use crate::ai::{BoxFuture, LlmError, TokenUsage};
 
-/// The provider families the gateway knows. Adapters for the real providers come in a later
-/// slice; [`ProviderKind::Fake`] is the deterministic test provider.
+/// The provider families the gateway knows. The real adapters live in [`crate::ai::adapters`];
+/// [`ProviderKind::Fake`] is the deterministic test provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProviderKind {
     /// OpenAI and every API that follows its chat-completions shape.
@@ -146,6 +146,31 @@ pub struct ProviderEmbeddings {
     pub usage: TokenUsage,
 }
 
+/// A failed provider call, with the tokens the provider reported as used before it failed (for
+/// example an answer whose body the adapter could not read). The gateway settles `billed` like
+/// the usage of a successful answer, so a failure never hides spent tokens from the budget.
+#[derive(Debug)]
+pub struct ProviderError {
+    pub error: LlmError,
+    pub billed: TokenUsage,
+}
+
+impl ProviderError {
+    pub fn billed(error: LlmError, billed: TokenUsage) -> Self {
+        Self { error, billed }
+    }
+}
+
+/// A failure before the provider reported any usage.
+impl From<LlmError> for ProviderError {
+    fn from(error: LlmError) -> Self {
+        Self {
+            error,
+            billed: TokenUsage::default(),
+        }
+    }
+}
+
 /// An LLM provider adapter. It performs one call and maps the provider's failures to
 /// [`LlmError`]; retries, guardrails, and validation belong to the gateway.
 pub trait LlmProvider: Send + Sync {
@@ -155,15 +180,22 @@ pub trait LlmProvider: Send + Sync {
         &'a self,
         config: &'a ProviderConfig,
         request: &'a ProviderRequest,
-    ) -> BoxFuture<'a, Result<ProviderResponse, LlmError>>;
+    ) -> BoxFuture<'a, Result<ProviderResponse, ProviderError>>;
 
-    /// Providers without embeddings return `Unsupported { capability: "embeddings" }` without
-    /// a network call.
+    /// Whether this provider offers embeddings. The gateway asks before any I/O (rate slot,
+    /// reservation, or network call) and answers `Unsupported { capability: "embeddings" }`
+    /// when it does not.
+    fn supports_embeddings(&self) -> bool {
+        true
+    }
+
+    /// Providers without embeddings also return `Unsupported { capability: "embeddings" }` here
+    /// without a network call, should anything call them directly.
     fn embed<'a>(
         &'a self,
         config: &'a ProviderConfig,
         request: &'a ProviderEmbedRequest,
-    ) -> BoxFuture<'a, Result<ProviderEmbeddings, LlmError>>;
+    ) -> BoxFuture<'a, Result<ProviderEmbeddings, ProviderError>>;
 }
 
 /// The deterministic token estimate: one token per four characters, rounded up.

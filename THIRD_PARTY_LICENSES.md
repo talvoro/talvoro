@@ -7,6 +7,7 @@ Talvoro incorporates or adapts open-source components licensed under permissive 
 - **TanStack (Router, Query, Table)** — MIT License (https://github.com/TanStack)
 - **Axum / Tokio / SQLx / Underway** — MIT / Apache-2.0 Licenses
 - **jsonschema** — MIT; **unicode-normalization** — MIT OR Apache-2.0; **jiff** — Unlicense OR MIT (LLM gateway)
+- **reqwest** (rustls with native root certificates) — MIT OR Apache-2.0 (LLM provider adapters)
 
 ## Frontend dependencies (`frontend/package.json`)
 

@@ -32,10 +32,23 @@ impl Clock for SystemClock {
 
 /// A clock that moves only when told to. `sleep` returns at once and moves the clock forward by
 /// the requested duration, and every sleep is recorded.
+///
+/// A clock can also *hold* some sleeps: a held sleep never completes, never moves the clock, and
+/// is not recorded. Tests that talk to a real (loopback) server hold the gateway's request
+/// timeout, which would otherwise win its race against real I/O at once.
 #[derive(Debug)]
 pub struct ManualClock {
     now: Mutex<Timestamp>,
     sleeps: Mutex<Vec<Duration>>,
+    hold: Hold,
+}
+
+/// Which sleeps a [`ManualClock`] never completes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    Nothing,
+    Exactly(Duration),
+    Every,
 }
 
 impl ManualClock {
@@ -43,7 +56,20 @@ impl ManualClock {
         Self {
             now: Mutex::new(start),
             sleeps: Mutex::new(Vec::new()),
+            hold: Hold::Nothing,
         }
+    }
+
+    /// Sleeps of exactly `duration` never complete.
+    pub fn holding(mut self, duration: Duration) -> Self {
+        self.hold = Hold::Exactly(duration);
+        self
+    }
+
+    /// No sleep ever completes: time stands still and no timeout fires.
+    pub fn holding_every_sleep(mut self) -> Self {
+        self.hold = Hold::Every;
+        self
     }
 
     pub fn set(&self, now: Timestamp) {
@@ -67,6 +93,14 @@ impl Clock for ManualClock {
     }
 
     fn sleep(&self, duration: Duration) -> BoxFuture<'_, ()> {
+        let held = match self.hold {
+            Hold::Nothing => false,
+            Hold::Exactly(held) => held == duration,
+            Hold::Every => true,
+        };
+        if held {
+            return Box::pin(std::future::pending());
+        }
         // The clock moves when the future is first polled, not when it is created: a timeout
         // that loses its race against an answer never moves the clock.
         Box::pin(async move {
@@ -109,5 +143,31 @@ mod tests {
         assert_eq!(clock.sleeps(), vec![Duration::from_secs(5)]);
         assert_eq!(until(start, clock.now()), Duration::from_secs(5));
         assert_eq!(until(clock.now(), start), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn held_sleeps_never_complete_and_never_move_the_clock() {
+        let start = Timestamp::from_second(1_800_000_000).unwrap();
+        let clock = ManualClock::new(start).holding(Duration::from_secs(60));
+        let answer = async { "answered" };
+        let outcome = tokio::select! {
+            biased;
+            () = clock.sleep(Duration::from_secs(60)) => "timed out",
+            outcome = answer => outcome,
+        };
+        assert_eq!(outcome, "answered");
+        clock.sleep(Duration::from_secs(2)).await;
+        assert_eq!(clock.sleeps(), vec![Duration::from_secs(2)]);
+        assert_eq!(clock.now(), add(start, Duration::from_secs(2)));
+
+        let frozen = ManualClock::new(start).holding_every_sleep();
+        let outcome = tokio::select! {
+            biased;
+            () = frozen.sleep(Duration::from_millis(1)) => "slept",
+            () = std::future::ready(()) => "ready",
+        };
+        assert_eq!(outcome, "ready");
+        assert!(frozen.sleeps().is_empty());
+        assert_eq!(frozen.now(), start);
     }
 }

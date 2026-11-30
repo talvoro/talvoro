@@ -1,0 +1,11 @@
+{
+  "status": 500,
+  "body": {
+    "error": {
+      "message": "The server had an error while processing your request. PROVIDER-MESSAGE",
+      "type": "server_error",
+      "param": null,
+      "code": null
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "status": 401,
+  "headers": {
+    "www-authenticate": "Bearer"
+  },
+  "raw_body": "Unauthorized PROVIDER-MESSAGE"
+}

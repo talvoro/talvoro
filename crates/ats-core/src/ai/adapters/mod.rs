@@ -1,0 +1,420 @@
+//! The real provider adapters (spec §5.6): OpenAI-compatible, Anthropic, Gemini, and Ollama.
+//!
+//! Each adapter turns one [`ProviderRequest`](crate::ai::provider::ProviderRequest) into the
+//! provider's native request, with its native structured-output feature, sends it through the
+//! shared [`ProviderHttp`] client, and maps the answer:
+//!
+//! - a success becomes the answer text with the usage and the model the provider reported;
+//! - a failure becomes an [`LlmError`] chosen by the HTTP status and the provider's
+//!   machine-readable error type only. The provider's error message is never read into an
+//!   error or a log line.
+//!
+//! The API key goes only in the provider's documented header, marked sensitive, and never in a
+//! URL. Adapters never retry: the gateway does, on the injectable clock.
+
+pub mod anthropic;
+pub mod gemini;
+pub mod ollama;
+pub mod openai;
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
+use serde_json::Value;
+
+pub use anthropic::AnthropicProvider;
+pub use gemini::GeminiProvider;
+pub use ollama::OllamaProvider;
+pub use openai::OpenAiCompatibleProvider;
+
+use crate::ai::clock::{self, Clock};
+use crate::ai::credentials::ProviderConfig;
+use crate::ai::provider::{LlmProvider, ProviderKind};
+use crate::ai::{FakeProvider, LlmError, TokenUsage};
+
+/// The largest response body an adapter reads. A larger answer fails as `ProviderUnavailable`.
+pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+/// How long opening a connection to a provider may take. The whole request is bounded by the
+/// gateway's request timeout.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The HTTP client cannot be built (for example, no usable TLS root certificate).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the HTTP client for the LLM providers cannot be built")]
+pub struct HttpClientError;
+
+/// The HTTP client shared by every adapter. Cheap to clone.
+///
+/// TLS is rustls with the operating system's root certificates. Redirects are never followed,
+/// so a key header can never be replayed to another host.
+#[derive(Clone)]
+pub struct ProviderHttp {
+    client: reqwest::Client,
+    clock: Arc<dyn Clock>,
+}
+
+impl fmt::Debug for ProviderHttp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderHttp").finish_non_exhaustive()
+    }
+}
+
+impl ProviderHttp {
+    /// The production client. It honours the standard proxy variables (`HTTPS_PROXY`,
+    /// `NO_PROXY`, …), for deployments whose egress goes through a proxy.
+    pub fn new(clock: Arc<dyn Clock>) -> Result<Self, HttpClientError> {
+        Self::build(reqwest::Client::builder(), clock)
+    }
+
+    /// A client that ignores the proxy variables and connects directly. Tests use it, so a
+    /// proxy set on the host can never route a test request off the loopback interface.
+    pub fn direct(clock: Arc<dyn Clock>) -> Result<Self, HttpClientError> {
+        Self::build(reqwest::Client::builder().no_proxy(), clock)
+    }
+
+    fn build(
+        builder: reqwest::ClientBuilder,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, HttpClientError> {
+        let client = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .user_agent(concat!("talvoro/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|_| HttpClientError)?;
+        Ok(Self { client, clock })
+    }
+
+    /// Posts `body` as JSON and reads the reply, at most [`MAX_RESPONSE_BYTES`].
+    pub(crate) async fn post_json(
+        &self,
+        url: &str,
+        mut headers: HeaderMap,
+        body: &Value,
+    ) -> Result<Reply, LlmError> {
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        let body =
+            serde_json::to_vec(body).map_err(|_| LlmError::ProviderRejected { status: 0 })?;
+        let mut response = self
+            .client
+            .post(url)
+            .headers(headers)
+            .body(body)
+            .send()
+            .await
+            .map_err(transport_error)?;
+        let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| parse_retry_after(value, self.clock.now()));
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+            if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                return Err(LlmError::ProviderUnavailable);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(Reply {
+            status,
+            retry_after,
+            body: bytes,
+        })
+    }
+}
+
+/// A `reqwest` failure. Its text (which may contain the URL) is never kept.
+fn transport_error(err: reqwest::Error) -> LlmError {
+    if err.is_timeout() {
+        LlmError::Timeout
+    } else if err.is_builder() {
+        // An unusable base URL: a configuration problem, not a provider failure.
+        LlmError::NotConfigured
+    } else {
+        LlmError::ProviderUnavailable
+    }
+}
+
+/// One HTTP answer from a provider.
+pub(crate) struct Reply {
+    pub status: u16,
+    /// The `Retry-After` header, as a duration from now.
+    pub retry_after: Option<Duration>,
+    pub body: Vec<u8>,
+}
+
+impl Reply {
+    pub fn is_success(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    /// The body as JSON, or `ProviderUnavailable` when a success body is not JSON.
+    pub fn json(&self) -> Result<Value, LlmError> {
+        serde_json::from_slice(&self.body).map_err(|_| LlmError::ProviderUnavailable)
+    }
+
+    /// The body as JSON, or `Null` (error bodies are often HTML from a proxy).
+    pub fn json_or_null(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+    }
+}
+
+/// What a provider's error body says, by its machine-readable type only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ErrorHint {
+    None,
+    /// The provider says the key is missing, invalid, or not allowed.
+    Authentication,
+    /// The account is out of credit: retrying cannot help.
+    QuotaExhausted,
+}
+
+/// Maps a failed HTTP answer to an [`LlmError`].
+pub(crate) fn status_error(
+    provider: ProviderKind,
+    status: u16,
+    retry_after: Option<Duration>,
+    hint: ErrorHint,
+) -> LlmError {
+    tracing::warn!(
+        provider = provider.as_str(),
+        status,
+        "llm provider answered with an error status"
+    );
+    match (status, hint) {
+        (_, ErrorHint::Authentication) | (401 | 403, _) => LlmError::AuthenticationFailed,
+        (429, ErrorHint::QuotaExhausted) => LlmError::ProviderRejected { status },
+        (429, _) => LlmError::ProviderRateLimited { retry_after },
+        (408, _) => LlmError::Timeout,
+        (500..=599, _) => LlmError::ProviderUnavailable,
+        _ => LlmError::ProviderRejected { status },
+    }
+}
+
+/// Parses a `Retry-After` value: a number of seconds, or an HTTP date (RFC 9110 §10.2.3).
+/// A date in the past gives zero.
+pub fn parse_retry_after(value: &str, now: Timestamp) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let at = jiff::fmt::rfc2822::DateTimeParser::new()
+        .parse_timestamp(value)
+        .ok()?;
+    Some(clock::until(now, at))
+}
+
+/// A header value holding a key, marked sensitive so `reqwest` and `http` never print it.
+/// A key that is not a valid header value is a configuration error.
+pub(crate) fn key_header(name: HeaderName, key: &str, prefix: &str) -> Result<HeaderMap, LlmError> {
+    let mut value =
+        HeaderValue::from_str(&format!("{prefix}{key}")).map_err(|_| LlmError::NotConfigured)?;
+    value.set_sensitive(true);
+    let mut headers = HeaderMap::new();
+    headers.insert(name, value);
+    Ok(headers)
+}
+
+/// The organization's base URL, or the provider's documented one, without a trailing slash.
+pub(crate) fn base_url<'a>(config: &'a ProviderConfig, default: &'a str) -> &'a str {
+    config
+        .base_url
+        .as_deref()
+        .unwrap_or(default)
+        .trim_end_matches('/')
+}
+
+/// Percent-encodes `segment` for use as one URL path segment (RFC 3986 unreserved characters
+/// stay as they are), so a model name can never change the path or add a query.
+pub(crate) fn path_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// A token count reported by a provider. Anything that is not a non-negative number counts as
+/// zero; a number too large for `u64` saturates (the gateway caps it before settling).
+pub(crate) fn tokens(value: Option<&Value>) -> u64 {
+    match value {
+        Some(Value::Number(number)) => number.as_u64().unwrap_or_else(|| {
+            // Negative integers and floats; `as` saturates and maps negatives to zero.
+            number.as_f64().map_or(0, |f| f as u64)
+        }),
+        _ => 0,
+    }
+}
+
+/// Usage from two token fields of a JSON body, by JSON pointer.
+pub(crate) fn usage_at(body: &Value, input: &[&str], output: &[&str]) -> TokenUsage {
+    let sum = |pointers: &[&str]| {
+        pointers
+            .iter()
+            .map(|p| tokens(body.pointer(p)))
+            .fold(0_u64, u64::saturating_add)
+    };
+    TokenUsage {
+        input: sum(input),
+        output: sum(output),
+    }
+}
+
+/// One embedding vector from a JSON array of numbers; `None` when any value is not a number.
+pub(crate) fn vector(value: &Value) -> Option<Vec<f32>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|v| v.as_f64().map(|f| f as f32))
+        .collect()
+}
+
+/// The adapter for `kind`. [`ProviderKind::Fake`] gets a fresh [`FakeProvider`].
+pub fn adapter_for(kind: ProviderKind, http: &ProviderHttp) -> Arc<dyn LlmProvider> {
+    match kind {
+        ProviderKind::OpenAiCompatible => Arc::new(OpenAiCompatibleProvider::new(http.clone())),
+        ProviderKind::Anthropic => Arc::new(AnthropicProvider::new(http.clone())),
+        ProviderKind::Gemini => Arc::new(GeminiProvider::new(http.clone())),
+        ProviderKind::Ollama => Arc::new(OllamaProvider::new(http.clone())),
+        ProviderKind::Fake => Arc::new(FakeProvider::new()),
+    }
+}
+
+/// The base URL each adapter uses when the configuration has none: the provider's documented
+/// endpoint. Ollama runs next to Talvoro, so its documented default is local plain HTTP.
+pub fn default_base_url(kind: ProviderKind) -> Option<&'static str> {
+    match kind {
+        ProviderKind::OpenAiCompatible => Some(openai::DEFAULT_BASE_URL),
+        ProviderKind::Anthropic => Some(anthropic::DEFAULT_BASE_URL),
+        ProviderKind::Gemini => Some(gemini::DEFAULT_BASE_URL),
+        ProviderKind::Ollama => Some(ollama::DEFAULT_BASE_URL),
+        ProviderKind::Fake => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn at(text: &str) -> Timestamp {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn retry_after_accepts_seconds_and_http_dates() {
+        let now = at("2026-11-30T10:15:30Z");
+        assert_eq!(parse_retry_after(" 7 ", now), Some(Duration::from_secs(7)));
+        assert_eq!(
+            parse_retry_after("Mon, 30 Nov 2026 10:15:42 GMT", now),
+            Some(Duration::from_secs(12))
+        );
+        assert_eq!(
+            parse_retry_after("Mon, 30 Nov 2026 10:00:00 GMT", now),
+            Some(Duration::ZERO),
+            "a date in the past means retry now"
+        );
+        assert_eq!(parse_retry_after("soon", now), None);
+        assert_eq!(parse_retry_after("-3", now), None);
+    }
+
+    #[test]
+    fn statuses_map_by_code_and_hint_only() {
+        let kind = ProviderKind::OpenAiCompatible;
+        let secs = Some(Duration::from_secs(3));
+        assert!(matches!(
+            status_error(kind, 401, None, ErrorHint::None),
+            LlmError::AuthenticationFailed
+        ));
+        assert!(matches!(
+            status_error(kind, 403, None, ErrorHint::None),
+            LlmError::AuthenticationFailed
+        ));
+        assert!(matches!(
+            status_error(kind, 400, None, ErrorHint::Authentication),
+            LlmError::AuthenticationFailed
+        ));
+        assert!(matches!(
+            status_error(kind, 429, secs, ErrorHint::None),
+            LlmError::ProviderRateLimited { retry_after } if retry_after == secs
+        ));
+        assert!(matches!(
+            status_error(kind, 429, secs, ErrorHint::QuotaExhausted),
+            LlmError::ProviderRejected { status: 429 }
+        ));
+        assert!(matches!(
+            status_error(kind, 408, None, ErrorHint::None),
+            LlmError::Timeout
+        ));
+        for status in [500, 502, 503, 529] {
+            assert!(matches!(
+                status_error(kind, status, None, ErrorHint::None),
+                LlmError::ProviderUnavailable
+            ));
+        }
+        assert!(matches!(
+            status_error(kind, 404, None, ErrorHint::None),
+            LlmError::ProviderRejected { status: 404 }
+        ));
+    }
+
+    #[test]
+    fn path_segments_cannot_escape_the_path() {
+        assert_eq!(path_segment("gemini-2.0-flash"), "gemini-2.0-flash");
+        assert_eq!(path_segment("a/../b?key=x#f"), "a%2F..%2Fb%3Fkey%3Dx%23f");
+    }
+
+    #[test]
+    fn token_counts_are_lenient_and_saturate() {
+        assert_eq!(tokens(Some(&json!(12))), 12);
+        assert_eq!(tokens(Some(&json!(-5))), 0);
+        assert_eq!(tokens(Some(&json!(1e300))), u64::MAX);
+        assert_eq!(tokens(Some(&json!("12"))), 0);
+        assert_eq!(tokens(None), 0);
+        let body = json!({"u": {"a": u64::MAX, "b": 1, "c": 2}});
+        assert_eq!(
+            usage_at(&body, &["/u/a", "/u/b"], &["/u/c", "/u/missing"]),
+            TokenUsage {
+                input: u64::MAX,
+                output: 2
+            }
+        );
+    }
+
+    #[test]
+    fn production_defaults_are_the_documented_endpoints() {
+        for kind in ProviderKind::ALL {
+            let Some(url) = default_base_url(kind) else {
+                assert_eq!(kind, ProviderKind::Fake);
+                continue;
+            };
+            if kind == ProviderKind::Ollama {
+                assert_eq!(url, "http://localhost:11434");
+            } else {
+                assert!(url.starts_with("https://"), "{kind}: {url}");
+            }
+        }
+    }
+
+    #[test]
+    fn key_headers_are_sensitive_and_reject_invalid_keys() {
+        let headers = key_header(HeaderName::from_static("x-api-key"), "k-1", "").unwrap();
+        let value = headers.get("x-api-key").unwrap();
+        assert!(value.is_sensitive());
+        assert!(!format!("{headers:?}").contains("k-1"));
+        assert!(matches!(
+            key_header(HeaderName::from_static("x-api-key"), "bad\nkey", ""),
+            Err(LlmError::NotConfigured)
+        ));
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "encoding_format": "float",
+  "input": [
+    "Rust engineer",
+    "PostgreSQL"
+  ],
+  "model": "test-embed"
+}

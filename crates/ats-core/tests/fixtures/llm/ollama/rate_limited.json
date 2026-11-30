@@ -1,0 +1,9 @@
+{
+  "status": 429,
+  "headers": {
+    "retry-after": "7"
+  },
+  "body": {
+    "error": "too many requests PROVIDER-MESSAGE"
+  }
+}

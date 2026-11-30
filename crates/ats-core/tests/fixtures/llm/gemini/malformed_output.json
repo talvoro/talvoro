@@ -1,0 +1,26 @@
+{
+  "status": 200,
+  "body": {
+    "candidates": [
+      {
+        "content": {
+          "parts": [
+            {
+              "text": "Here are the skills: Rust, PostgreSQL"
+            }
+          ],
+          "role": "model"
+        },
+        "finishReason": "STOP",
+        "index": 0
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 98,
+      "candidatesTokenCount": 10,
+      "totalTokenCount": 108
+    },
+    "modelVersion": "test-model-001",
+    "responseId": "fixture0002"
+  }
+}

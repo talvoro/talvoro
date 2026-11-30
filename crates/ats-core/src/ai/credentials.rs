@@ -2,10 +2,12 @@
 //! Talvoro never falls back to a key of its own.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::ai::provider::ProviderKind;
+use crate::ai::adapters::{ProviderHttp, adapter_for};
+use crate::ai::provider::{LlmProvider, ProviderKind};
 use crate::ai::{BoxFuture, LlmError};
 use crate::config::{ConfigError, env_lookup, lookup_var, require_var};
 use crate::secret::Secret;
@@ -35,7 +37,8 @@ pub trait CredentialResolver: Send + Sync {
 /// One configuration for every organization, read once from the environment:
 /// `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_EMBEDDING_MODEL`.
 ///
-/// When `LLM_PROVIDER` is unset, nothing resolves.
+/// When `LLM_PROVIDER` is unset, nothing resolves. When it is set, it also selects the adapter
+/// ([`Self::adapter`]); there is no fallback provider.
 #[derive(Debug, Clone)]
 pub struct EnvCredentialResolver {
     config: Option<ProviderConfig>,
@@ -46,8 +49,9 @@ impl EnvCredentialResolver {
         Self::from_lookup(env_lookup)
     }
 
-    /// Parses the variables from any source. An unknown provider, a missing model, or a missing
-    /// key for a provider that needs one is an error; the message never contains a value.
+    /// Parses the variables from any source. An unknown provider, a missing model, a missing
+    /// key for a provider that needs one, or a base URL that is not an `http` or `https` URL is
+    /// an error; the message never contains a value.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         const PROVIDER: &str = "LLM_PROVIDER";
         let Some(provider) = lookup_var(&lookup, PROVIDER) else {
@@ -63,7 +67,9 @@ impl EnvCredentialResolver {
         } else {
             lookup_var(&lookup, "LLM_API_KEY").unwrap_or_default()
         };
-        let base_url = lookup_var(&lookup, "LLM_BASE_URL").map(|v| v.trim().to_owned());
+        let base_url = lookup_var(&lookup, "LLM_BASE_URL")
+            .map(|v| parse_base_url(v.trim()))
+            .transpose()?;
         let embedding_model =
             lookup_var(&lookup, "LLM_EMBEDDING_MODEL").map(|v| v.trim().to_owned());
         Ok(Self {
@@ -75,6 +81,36 @@ impl EnvCredentialResolver {
                 embedding_model,
             }),
         })
+    }
+}
+
+impl EnvCredentialResolver {
+    /// The configured provider, if any.
+    pub fn provider(&self) -> Option<ProviderKind> {
+        self.config.as_ref().map(|config| config.provider)
+    }
+
+    /// The adapter for `LLM_PROVIDER`, to install in the gateway. `None` when it is unset.
+    pub fn adapter(&self, http: &ProviderHttp) -> Option<Arc<dyn LlmProvider>> {
+        self.provider().map(|kind| adapter_for(kind, http))
+    }
+}
+
+/// `LLM_BASE_URL` must be an absolute `http` or `https` URL without credentials, a query, or a
+/// fragment (adapters append their paths to it).
+fn parse_base_url(raw: &str) -> Result<String, ConfigError> {
+    const NAME: &str = "LLM_BASE_URL";
+    let url = reqwest::Url::parse(raw).map_err(|_| ConfigError::Invalid { name: NAME })?;
+    let valid = matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if valid {
+        Ok(raw.trim_end_matches('/').to_owned())
+    } else {
+        Err(ConfigError::Invalid { name: NAME })
     }
 }
 
@@ -201,6 +237,57 @@ mod tests {
             ]))
             .is_ok(),
             "Ollama needs no key"
+        );
+    }
+
+    #[test]
+    fn env_resolver_selects_the_adapter_from_the_provider() {
+        let http = ProviderHttp::direct(Arc::new(crate::ai::SystemClock)).unwrap();
+        for kind in ProviderKind::ALL {
+            let resolver = EnvCredentialResolver::from_lookup(lookup(&[
+                ("LLM_PROVIDER", kind.as_str()),
+                ("LLM_MODEL", "m"),
+                ("LLM_API_KEY", "k"),
+            ]))
+            .unwrap();
+            assert_eq!(resolver.provider(), Some(kind));
+            assert_eq!(resolver.adapter(&http).map(|a| a.kind()), Some(kind));
+        }
+        let unset = EnvCredentialResolver::from_lookup(lookup(&[])).unwrap();
+        assert!(unset.adapter(&http).is_none(), "no fallback provider");
+    }
+
+    #[test]
+    fn env_resolver_rejects_a_base_url_that_is_not_plain_http() {
+        let with = |url: &'static str| {
+            EnvCredentialResolver::from_lookup(lookup(&[
+                ("LLM_PROVIDER", "ollama"),
+                ("LLM_MODEL", "m"),
+                ("LLM_BASE_URL", url),
+            ]))
+        };
+        for bad in [
+            "not a url",
+            "ftp://host/v1",
+            "https://user:pw@host/v1",
+            "https://host/v1?key=planted",
+            "https://host/v1#f",
+            "file:///etc/passwd",
+        ] {
+            let err = with(bad).unwrap_err();
+            assert_eq!(
+                err,
+                ConfigError::Invalid {
+                    name: "LLM_BASE_URL"
+                },
+                "{bad}"
+            );
+            assert!(!err.to_string().contains("planted"));
+        }
+        let ok = with("http://127.0.0.1:11434/").unwrap();
+        assert_eq!(
+            ok.config.unwrap().base_url.as_deref(),
+            Some("http://127.0.0.1:11434")
         );
     }
 

@@ -1,0 +1,11 @@
+{
+  "status": 500,
+  "body": {
+    "type": "error",
+    "error": {
+      "type": "api_error",
+      "message": "Internal server error PROVIDER-MESSAGE"
+    },
+    "request_id": "req_fixture0004"
+  }
+}
