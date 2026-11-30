@@ -21,9 +21,12 @@ function appOrigin(baseURL: string | undefined): string {
   return new URL(baseURL).origin;
 }
 
+/** Opens the app and waits for the shell's readiness probe to get its answer. */
 async function openApp(page: Page): Promise<void> {
+  const readiness = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/readyz"));
   await page.goto("/");
   await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await readiness;
 }
 
 /** Sends `fetch` requests from the page, as the API client would, and waits for every response. */
@@ -117,13 +120,15 @@ test.describe("Page monitor", () => {
     const previousFallback = new PageMonitor(page, origin, `${origin}/api/`);
     await openApp(page);
     await monitor.idle();
-    // The document, scripts, styles, and fonts share the origin root but are not API requests.
+    // The document, scripts, styles, and fonts share the origin root but are not API requests; the
+    // shell's readiness probe is.
     expect(monitor.requests.length).toBeGreaterThan(0);
-    expect(monitor.apiRequests()).toEqual([]);
+    expect(monitor.readinessUrl()).toBe(`${origin}/readyz`);
+    expect(monitor.apiRequests()).toEqual([`${origin}/readyz`]);
 
     await fetchFromPage(page, monitor, [HEALTH]);
 
-    expect(monitor.apiRequests()).toEqual([`${origin}${HEALTH}`]);
+    expect(monitor.apiRequests()).toEqual([`${origin}/readyz`, `${origin}${HEALTH}`]);
     expect(previousFallback.apiRequests()).toEqual([]);
   });
 
