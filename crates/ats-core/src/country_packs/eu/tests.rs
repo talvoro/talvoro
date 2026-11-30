@@ -412,6 +412,33 @@ fn both_valid(country: &'static str, pair: [&str; 2]) {
     }
 }
 
+/// Limit of ISO 7064 MOD 11,10 (DE): one check digit modulo 10 cannot detect every adjacent swap.
+#[test]
+fn de_collision_from_a_swap_mod_11_10_misses() {
+    both_valid("DE", ["DE764961710", "DE764961701"]);
+}
+
+/// Limit of the 2020 OR rule (NL): a mutation can turn a number that passes MOD 97-10 only into
+/// one that passes the eleven-test only, so the rule accepts both.
+#[test]
+fn nl_mod_97_collision_into_an_eleven_test_number() {
+    fn eleven_test(national: &str) -> bool {
+        let digits: Vec<u32> = national[..9]
+            .chars()
+            .map(|c| c.to_digit(10).unwrap())
+            .collect();
+        reference::bsn_ok(&digits)
+    }
+    let (original, mutation) = ("926756583B54", "626756583B54");
+    assert!(!eleven_test(original));
+    assert_eq!(reference::nl_mod97_value(original), Some(1));
+    assert!(eleven_test(mutation));
+    assert_ne!(reference::nl_mod97_value(mutation), Some(1));
+    both_valid("NL", ["NL926756583B54", "NL626756583B54"]);
+    // The same happens with an adjacent swap.
+    both_valid("NL", ["NL060721576B09", "NL006721576B09"]);
+}
+
 /// Limit of the Dutch eleven-test: it covers the 9 digits only, so a number that passes it stays
 /// valid whatever its 2-digit suffix.
 #[test]
@@ -445,6 +472,46 @@ fn es_collision_in_the_cif_letter_outside_the_control() {
 #[test]
 fn fr_collision_between_alphanumeric_keys() {
     both_valid("FR", ["FR0H303265045", "FR1H303265045"]);
+}
+
+/// Limit of the French keys: a numeric key and an alphanumeric key are checked by different
+/// formulas, so changing one character of a numeric key can give an alphanumeric key that fits
+/// the same SIREN.
+#[test]
+fn fr_collision_between_a_numeric_and_an_alphanumeric_key() {
+    both_valid("FR", ["FR65105488035", "FRR5105488035"]);
+}
+
+/// Limit of the French alphanumeric key: being checked modulo 11, it can also miss a swap of its
+/// two characters.
+#[test]
+fn fr_collision_from_swapping_the_alphanumeric_key() {
+    both_valid("FR", ["FRMA145339057", "FRAM145339057"]);
+    both_valid("FR", ["FR1Y038667010", "FRY1038667010"]);
+}
+
+/// Limit of the Spanish personal numbers: a DNI with a leading `0`, an NIE starting with `X`, and
+/// a `K`, `L` or `M` number all take their control letter from the same 7 digits, so changing
+/// that first character keeps the letter right. A CIF whose control letter is the same letter
+/// collides with them too.
+#[test]
+fn es_collision_between_the_forms_of_a_personal_number() {
+    both_valid("ES", ["ES02876471E", "ESX2876471E"]);
+    both_valid("ES", ["ESK2876471E", "ESM2876471E"]);
+    both_valid("ES", ["ESQ3704015A", "ESX3704015A"]);
+}
+
+/// Limit of the Spanish CIF: its control may be written as a digit or as a letter, and the
+/// reference accepts either form whatever the first letter.
+#[test]
+fn es_collision_between_the_digit_and_letter_forms_of_a_cif_control() {
+    both_valid("ES", ["ESV6459816B", "ESV64598162"]);
+}
+
+/// The Luhn limit in a Spanish CIF: its control misses a swap of adjacent `0` and `9`.
+#[test]
+fn es_collision_from_swapping_0_and_9_in_a_cif() {
+    both_valid("ES", ["ESV12093928", "ESV12903928"]);
 }
 
 /// Limit of the Luhn check (IT, and the SIREN in FR): it misses a swap of adjacent `0` and `9`.

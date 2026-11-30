@@ -272,6 +272,48 @@ fn cnpj_collision_from_a_digit_and_its_letter_twin() {
     }
 }
 
+/// Both values of a pinned collision, in their plain form, pass the validator and the reference.
+fn both_valid(kind: TaxIdKind, pair: [&str; 2]) {
+    let reference_accepts = if kind == TaxIdKind::CPF {
+        reference::cpf_is_valid
+    } else {
+        reference::cnpj_is_valid
+    };
+    for value in pair {
+        assert!(validate(kind, value).is_ok(), "{value}");
+        assert!(reference_accepts(value), "{value}");
+    }
+}
+
+/// The folded remainders of the CPF also hide some adjacent swaps: the swap moves each check
+/// sum between remainders 0 and 1, which both give the check digit 0.
+#[test]
+fn cpf_collision_from_a_swap_with_folded_remainders() {
+    both_valid(TaxIdKind::CPF, ["65805888700", "56805888700"]);
+}
+
+/// The CNPJ check digits fold remainders 0 and 1 the same way as the CPF, so a change of one
+/// digit for another can leave both check digits unchanged.
+#[test]
+fn cnpj_collision_from_folded_remainders() {
+    both_valid(TaxIdKind::CNPJ, ["56067578107500", "36067578107500"]);
+}
+
+/// The same folded remainders hide some adjacent swaps of digits in a CNPJ.
+#[test]
+fn cnpj_collision_from_a_swap_with_folded_remainders() {
+    both_valid(TaxIdKind::CNPJ, ["65830558700800", "56830558700800"]);
+}
+
+/// Two characters whose values (ASCII code minus 48) are equal modulo 11 weigh the same in each
+/// position, so swapping them leaves both check digits unchanged: `L` (28) and `A` (17), or `U`
+/// (37) and `4`.
+#[test]
+fn cnpj_collision_from_swapping_characters_eleven_apart() {
+    both_valid(TaxIdKind::CNPJ, ["DNLA0E655DBB82", "DNAL0E655DBB82"]);
+    both_valid(TaxIdKind::CNPJ, ["6P0VU4KG8KS258", "6P0V4UKG8KS258"]);
+}
+
 /// The reference is checked on its own against the published vectors, so a wrong reference
 /// cannot make the AC 2 exemptions vacuous.
 #[test]
