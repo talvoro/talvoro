@@ -71,4 +71,4 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Tenant transaction (`TenantTx`)**: a database transaction bound to one organization. It sets the transaction-local `talvoro.organization_id` setting that row-level security policies read.
 - **System scope (`SystemTx`)**: a transaction that may cross tenants, used only by named functions in `ats-core` (credential lookups, organization bootstrap, cleanup jobs).
 - **Row-level security (RLS)**: the PostgreSQL policies that hide every row of another organization, a backstop for a missing `organization_id` filter.
-- **Extensions**: the set of edition-specific implementations (`SsoProvider`, `PiiPolicy`) that the API binary builds at startup: Community defaults, or Enterprise implementations with `--features enterprise`.
+- **Extensions**: the set of edition-specific implementations (`SsoProvider`, `PiiMasker`) that the API binary builds at startup: Community defaults, or Enterprise implementations with `--features enterprise`.
