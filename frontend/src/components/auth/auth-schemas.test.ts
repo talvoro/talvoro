@@ -3,14 +3,7 @@ import type { z } from "zod";
 
 import enUS from "@/locales/en-US.json";
 
-import {
-  forgotPasswordSchema,
-  isValidationKey,
-  PASSWORD_MIN_LENGTH,
-  signInSchema,
-  signUpSchema,
-  VALIDATION_KEYS,
-} from "./auth-schemas";
+import { forgotPasswordSchema, isValidationKey, signInSchema, VALIDATION_KEYS } from "./auth-schemas";
 
 /** The first message for each field, as the form shows it. */
 function fieldErrors(schema: z.ZodType, values: unknown): Record<string, string> {
@@ -26,8 +19,6 @@ function fieldErrors(schema: z.ZodType, values: unknown): Record<string, string>
   return errors;
 }
 
-const VALID_PASSWORD = "a".repeat(PASSWORD_MIN_LENGTH);
-
 describe("auth form schemas", () => {
   it("use only validation keys that exist in the en-US bundle", () => {
     const validation = enUS.auth.validation as Record<string, string>;
@@ -40,7 +31,8 @@ describe("auth form schemas", () => {
   });
 
   it("require every sign-in field", () => {
-    expect(fieldErrors(signInSchema, { email: "", password: "" })).toEqual({
+    expect(fieldErrors(signInSchema, { organization: " ", email: "", password: "" })).toEqual({
+      organization: "auth.validation.organizationRequired",
       email: "auth.validation.emailRequired",
       password: "auth.validation.passwordRequired",
     });
@@ -53,27 +45,12 @@ describe("auth form schemas", () => {
     expect(fieldErrors(forgotPasswordSchema, { email: "   " })).toEqual({ email: "auth.validation.emailRequired" });
   });
 
-  it("accept valid values and trim the email", () => {
-    expect(signInSchema.parse({ email: " ada@example.com ", password: " pass " })).toEqual({
+  it("accept valid values and trim the organization and the email, never the password", () => {
+    expect(signInSchema.parse({ organization: " acme ", email: " ada@example.com ", password: " pass " })).toEqual({
+      organization: "acme",
       email: "ada@example.com",
       password: " pass ",
     });
     expect(forgotPasswordSchema.safeParse({ email: "ada@example.com" }).success).toBe(true);
-  });
-
-  it("require a sign-up name and a long enough password", () => {
-    expect(fieldErrors(signUpSchema, { name: " ", email: "ada@example.com", password: "short" })).toEqual({
-      name: "auth.validation.nameRequired",
-      password: "auth.validation.passwordTooShort",
-    });
-    expect(fieldErrors(signUpSchema, { name: "Ada", email: "ada@example.com", password: "" })).toEqual({
-      password: "auth.validation.passwordRequired",
-    });
-    expect(
-      signUpSchema.safeParse({ name: "Ada", email: "ada@example.com", password: VALID_PASSWORD.slice(1) }).success,
-    ).toBe(false);
-    expect(signUpSchema.safeParse({ name: "Ada", email: "ada@example.com", password: VALID_PASSWORD }).success).toBe(
-      true,
-    );
   });
 });

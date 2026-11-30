@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 
 type AuthLinkProps = {
-  to: "/auth/sign-in" | "/auth/sign-up" | "/auth/forgot-password";
+  to: "/auth/sign-in" | "/auth/forgot-password";
   testId: string;
   children: string;
 };

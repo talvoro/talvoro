@@ -1,33 +1,78 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
+
+import { zodResolver } from "@hookform/resolvers/zod";
+import { CircleAlert } from "lucide-react";
+import { useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
+import { readPreference, STORAGE_KEYS, writePreference } from "@/lib/preferences";
+import { safeRedirectPath } from "@/lib/safe-redirect";
+import { signIn } from "@/lib/session";
 
-import { AuthCard, NotAvailableNotice } from "./auth-card";
+import { AuthCard } from "./auth-card";
 import { AuthLink } from "./auth-link";
 import { type SignInValues, signInSchema } from "./auth-schemas";
 import { FormField } from "./form-field";
-import { useShellForm } from "./use-shell-form";
+import { signInError } from "./sign-in-error";
 
+/**
+ * Sign-in with organization, email, and password (spec §11 S2, AC 2 and AC 3). The organization
+ * field starts with the last slug signed in to on this device. Success opens the `redirect` path,
+ * if it is on this origin, else the Overview.
+ */
 export function SignInPage() {
   const { t } = useTranslation();
-  const { form, submitted, onSubmit } = useShellForm<SignInValues>(signInSchema, { email: "", password: "" });
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { redirect } = useSearch({ from: "/auth/sign-in" });
+  const form = useForm<SignInValues>({
+    resolver: zodResolver(signInSchema),
+    defaultValues: { organization: readPreference(STORAGE_KEYS.organization) ?? "", email: "", password: "" },
+  });
   const { errors } = form.formState;
+
+  const mutation = useMutation({
+    mutationFn: (values: SignInValues) =>
+      signIn(queryClient, {
+        organization_slug: values.organization,
+        email: values.email,
+        password: values.password,
+      }),
+    onSuccess: (me) => {
+      writePreference(STORAGE_KEYS.organization, me.organization.slug);
+      void navigate({ href: safeRedirectPath(redirect) ?? "/", replace: true });
+    },
+    onError: () => {
+      // The password is never kept after a failed attempt; the user types it again.
+      form.resetField("password");
+      form.setFocus("password");
+    },
+  });
+
+  const onSubmit = form.handleSubmit((values) => mutation.mutate(values));
+  const failure = mutation.isError ? signInError(mutation.error) : null;
 
   return (
     <AuthCard
       testId="page-auth-sign-in"
       title={t("auth.signIn.title")}
       description={t("auth.signIn.description")}
-      footer={
-        <>
-          <span>{t("auth.signIn.noAccount")}</span>
-          <AuthLink to="/auth/sign-up" testId="auth-link-sign-up">
-            {t("auth.signIn.signUpLink")}
-          </AuthLink>
-        </>
-      }
+      footer={<span data-testid="auth-no-account">{t("auth.signIn.noAccount")}</span>}
     >
       <form noValidate onSubmit={onSubmit} data-testid="auth-form" className="flex flex-col gap-4">
+        <FormField
+          testId="organization"
+          label={t("auth.fields.organization")}
+          hint={t("auth.fields.organizationHint")}
+          type="text"
+          autoComplete="organization"
+          autoCapitalize="none"
+          spellCheck={false}
+          error={errors.organization}
+          {...form.register("organization")}
+        />
         <FormField
           testId="email"
           label={t("auth.fields.email")}
@@ -50,10 +95,25 @@ export function SignInPage() {
             {t("auth.signIn.forgotPasswordLink")}
           </AuthLink>
         </div>
-        <Button type="submit" data-testid="auth-submit" className="w-full">
-          {t("auth.signIn.submit")}
+        {/* Always in the DOM, so screen readers announce a message when it appears. */}
+        <div role="alert" aria-live="assertive">
+          {failure ? (
+            <p
+              data-testid="auth-error"
+              className="bg-card text-destructive border-destructive/40 flex items-start gap-2 rounded-md border p-3 text-sm"
+            >
+              <CircleAlert size={16} strokeWidth={1.75} aria-hidden="true" className="mt-0.5 shrink-0" />
+              <span>
+                {failure.key === "auth.signIn.errors.rateLimited"
+                  ? t(failure.key, { count: failure.count })
+                  : t(failure.key)}
+              </span>
+            </p>
+          ) : null}
+        </div>
+        <Button type="submit" data-testid="auth-submit" className="w-full" disabled={mutation.isPending}>
+          {mutation.isPending ? t("auth.signIn.submitting") : t("auth.signIn.submit")}
         </Button>
-        <NotAvailableNotice visible={submitted} />
       </form>
     </AuthCard>
   );

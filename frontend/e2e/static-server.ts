@@ -12,14 +12,18 @@
  *   404 with no shell body, so the E2E page monitor sees it.
  * - A path that resolves outside `dist/client` (for example an encoded `..%2F`) gets 404.
  * - A path with malformed percent-encoding (for example `/%E0%A4%A`) gets 400.
- * - With `--api-origin`, a path the OpenAPI document lists (for example `/readyz`) is forwarded
- *   to the API there, as the reverse proxy in front of a deployment does when
- *   `VITE_API_BASE_URL` is unset. The app and the API then share one origin, so the browser needs
- *   no CORS. Without `--api-origin`, those paths follow the rules above.
+ * - With `--api-origin`, an API path (`/v1` and below, `/healthz`, `/readyz`, `/openapi.json`; see
+ *   `scripts/api-proxy.ts`) is forwarded to the API there, as the reverse proxy in front of a
+ *   deployment does when `VITE_API_BASE_URL` is unset. The app and the API then share one origin,
+ *   so the browser needs no CORS. `Origin`, `Cookie`, and `Set-Cookie` pass through unchanged, so
+ *   the API's `Origin` check runs against the app's real origin. Without `--api-origin`, those
+ *   paths follow the rules above.
  *
  * Usage: node e2e/static-server.ts [--port <port>] [--host <host>] [--api-origin <url>]
  */
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+
+import { isApiPath } from "../scripts/api-proxy.ts";
+import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, request as forward, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize, posix, sep } from "node:path";
 import { parseArgs } from "node:util";
@@ -39,21 +43,6 @@ if (!existsSync(shell)) {
   console.error(`Missing ${shell}. Run \`pnpm --dir frontend build\` first.`);
   process.exit(1);
 }
-
-/** The API's documented paths, as patterns: a `{parameter}` template segment matches any one segment. */
-const API_PATHS: RegExp[] = Object.keys(
-  (
-    JSON.parse(readFileSync(join(import.meta.dirname, "..", "..", "openapi", "openapi.json"), "utf8")) as {
-      paths: Record<string, unknown>;
-    }
-  ).paths,
-).map((template) => {
-  const pattern = template
-    .split("/")
-    .map((segment) => (/^\{[^}]+\}$/.test(segment) ? "[^/]+" : segment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
-    .join("/");
-  return new RegExp(`^${pattern}$`);
-});
 
 const apiOrigin = values["api-origin"] ? new URL(values["api-origin"]) : undefined;
 
@@ -125,7 +114,7 @@ function sendError(response: ServerResponse, status: 400 | 404): void {
 
 const server = createServer((request, response) => {
   const { pathname } = new URL(request.url ?? "/", "http://localhost");
-  if (apiOrigin && API_PATHS.some((pattern) => pattern.test(pathname))) {
+  if (apiOrigin && isApiPath(pathname)) {
     proxyToApi(apiOrigin, request, response);
     return;
   }
@@ -143,6 +132,6 @@ const server = createServer((request, response) => {
 });
 
 server.listen(Number(values.port), values.host, () => {
-  const api = apiOrigin ? `, forwarding the API's documented paths to ${apiOrigin.origin}` : "";
+  const api = apiOrigin ? `, forwarding the API's paths to ${apiOrigin.origin}` : "";
   console.log(`Serving ${root} at http://${values.host}:${values.port}${api}`);
 });

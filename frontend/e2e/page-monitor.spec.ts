@@ -4,8 +4,10 @@
  */
 import { expect, type Page, test } from "@playwright/test";
 
+import { accountFor } from "./support/accounts";
 import { apiBaseUrl } from "./support/api-base";
 import { PageMonitor } from "./support/audits";
+import { signInThroughApi } from "./support/session";
 
 const MISSING = "/__monitor-probe/missing";
 const BROKEN = "/__monitor-probe/broken";
@@ -21,8 +23,9 @@ function appOrigin(baseURL: string | undefined): string {
   return new URL(baseURL).origin;
 }
 
-/** Opens the app and waits for the shell's readiness probe to get its answer. */
-async function openApp(page: Page): Promise<void> {
+/** Signs in, opens the app, and waits for the shell's readiness probe to get its answer. */
+async function openApp(page: Page, origin: string): Promise<void> {
+  await signInThroughApi(page, origin, accountFor(test.info().project.name));
   const readiness = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/readyz"));
   await page.goto("/");
   await expect(page.getByTestId("app-sidebar")).toBeVisible();
@@ -75,7 +78,7 @@ test.describe("Page monitor", () => {
   test("fails on a 404 and on a 500 from a stubbed same-origin route", async ({ page, baseURL }) => {
     const origin = appOrigin(baseURL);
     const monitor = new PageMonitor(page, origin);
-    await openApp(page);
+    await openApp(page, origin);
     await monitor.idle();
     // Loading the app itself produces no error response.
     expect(() => monitor.expectNoErrorResponses()).not.toThrow();
@@ -93,7 +96,7 @@ test.describe("Page monitor", () => {
   test("passes a 4xx only when the test declares it", async ({ page, baseURL }) => {
     const origin = appOrigin(baseURL);
     const monitor = new PageMonitor(page, origin);
-    await openApp(page);
+    await openApp(page, origin);
 
     monitor.expectErrorResponse({ url: `${origin}${MISSING}`, status: 404 });
     // A declaration covers one status: the same URL answering 500 still fails.
@@ -118,24 +121,69 @@ test.describe("Page monitor", () => {
     const monitor = new PageMonitor(page, origin, apiBaseUrl(origin, undefined));
     // The fallback this monitor used before: a request outside `/api/` slipped past it.
     const previousFallback = new PageMonitor(page, origin, `${origin}/api/`);
-    await openApp(page);
+    await openApp(page, origin);
     await monitor.idle();
     // The document, scripts, styles, and fonts share the origin root but are not API requests; the
-    // shell's readiness probe is.
+    // guard's session check and the shell's readiness probe are.
     expect(monitor.requests.length).toBeGreaterThan(0);
     expect(monitor.readinessUrl()).toBe(`${origin}/readyz`);
-    expect(monitor.apiRequests()).toEqual([`${origin}/readyz`]);
+    expect(monitor.sessionUrl()).toBe(`${origin}/v1/me`);
+    expect(monitor.apiRequests().toSorted()).toEqual([`${origin}/readyz`, `${origin}/v1/me`]);
 
     await fetchFromPage(page, monitor, [HEALTH]);
 
-    expect(monitor.apiRequests()).toEqual([`${origin}/readyz`, `${origin}${HEALTH}`]);
+    expect(monitor.apiRequests().toSorted()).toEqual([`${origin}${HEALTH}`, `${origin}/readyz`, `${origin}/v1/me`]);
     expect(previousFallback.apiRequests()).toEqual([]);
+  });
+
+  test("counts the browser's console line for an error response unless that response is declared", async ({
+    page,
+    baseURL,
+  }) => {
+    const origin = appOrigin(baseURL);
+    const monitor = new PageMonitor(page, origin);
+    await openApp(page, origin);
+    await monitor.idle();
+    expect(monitor.consoleErrors).toEqual([]);
+
+    // Undeclared: the 404 is an error response, and the browser's console line is a console error.
+    await fetchFromPage(page, monitor, [MISSING]);
+    await expect.poll(() => monitor.consoleErrors.length).toBe(1);
+    expect(monitor.consoleErrors[0]).toMatch(/status of 404/);
+
+    // Declaring the response (URL and status) also accepts its console line, and nothing else.
+    monitor.expectErrorResponse({ url: `${origin}${MISSING}`, status: 404 });
+    expect(monitor.consoleErrors).toEqual([]);
+    await fetchFromPage(page, monitor, [BROKEN]);
+    await expect.poll(() => monitor.consoleErrors.length).toBe(1);
+    expect(monitor.consoleErrors[0]).toMatch(/status of 500/);
+    await page.evaluate(() => console.error("a real console error"));
+    await expect.poll(() => monitor.consoleErrors).toContain("a real console error");
+  });
+
+  test("accepts the session check's 401 only once the test says the browser is signed out", async ({
+    page,
+    baseURL,
+  }) => {
+    const origin = appOrigin(baseURL);
+    const monitor = new PageMonitor(page, origin);
+    const sessionCheck = page.waitForResponse((response) => response.url() === monitor.sessionUrl());
+    await page.goto("/");
+    expect((await sessionCheck).status()).toBe(401);
+    await expect(page.getByTestId("page-auth-sign-in")).toBeVisible();
+    await monitor.idle();
+    expect(monitor.unexpectedErrorResponses()).toEqual([{ url: `${origin}/v1/me`, status: 401 }]);
+    await expect.poll(() => monitor.consoleErrors.length).toBe(1);
+
+    monitor.expectSignedOutSessionCheck();
+    expect(() => monitor.expectNoErrorResponses()).not.toThrow();
+    expect(monitor.consoleErrors).toEqual([]);
   });
 
   test("fails on a missing /assets/ file the server answers with 404", async ({ page, baseURL }) => {
     const origin = appOrigin(baseURL);
     const monitor = new PageMonitor(page, origin);
-    await openApp(page);
+    await openApp(page, origin);
     await monitor.idle();
     expect(() => monitor.expectNoErrorResponses()).not.toThrow();
 
@@ -152,7 +200,7 @@ test.describe("Page monitor", () => {
   test("passes a missing /assets/ file only when the test declares it", async ({ page, baseURL }) => {
     const origin = appOrigin(baseURL);
     const monitor = new PageMonitor(page, origin);
-    await openApp(page);
+    await openApp(page, origin);
 
     monitor.expectErrorResponse({ url: `${origin}${MISSING_SCRIPT}`, status: 404 });
     monitor.expectErrorResponse({ url: /\/assets\/__monitor-probe-missing\.css$/, status: 404 });

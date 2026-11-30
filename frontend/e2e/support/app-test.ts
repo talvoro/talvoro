@@ -1,7 +1,9 @@
 import { test as base, expect, type Page } from "@playwright/test";
 
+import { accountFor, type E2eAccount } from "./accounts";
 import { animationsFinished, expectLocalizedStrings, findContrastFailures, PageMonitor } from "./audits";
 import { type AppLocale, translate } from "./locale-bundles";
+import { signInThroughApi } from "./session";
 
 export type AppTheme = "light" | "dark";
 
@@ -15,19 +17,54 @@ export type AppOptions = {
 
 type AppFixtures = {
   monitor: PageMonitor;
+  account: E2eAccount;
   app: AppDriver;
+};
+
+export type OpenOptions = {
+  layout?: AppLayout;
+  /**
+   * Whether the browser holds a session when the page opens. App pages need one (spec §11 S2,
+   * AC 4), so it defaults to `true` for the app layout and `false` for the auth layout.
+   */
+  signedIn?: boolean;
 };
 
 export class AppDriver {
   /** The layout the last `open` waited for. */
   private layout: AppLayout = "app";
+  private hasSession = false;
+  /** Whether the browser has held a session in this test, so the app shell may have rendered. */
+  private hadSession = false;
 
   constructor(
     readonly page: Page,
     readonly locale: AppLocale,
     readonly theme: AppTheme,
     readonly monitor: PageMonitor,
+    readonly account: E2eAccount,
   ) {}
+
+  /** Signs this browser in through the API (see `signInThroughApi`). */
+  async signIn(): Promise<void> {
+    await signInThroughApi(this.page, this.monitor.appOrigin, this.account);
+    this.signedIn();
+  }
+
+  /**
+   * Records that the browser no longer holds a session, so the guards' `401` on `GET /v1/me` is
+   * expected from now on.
+   */
+  signedOut(): void {
+    this.hasSession = false;
+    this.monitor.expectSignedOutSessionCheck();
+  }
+
+  /** Records a sign-in the test did through the page itself. */
+  signedIn(): void {
+    this.hasSession = true;
+    this.hadSession = true;
+  }
 
   t(key: string, values?: Record<string, string>): string {
     return translate(this.locale, key, values);
@@ -37,8 +74,14 @@ export class AppDriver {
    * Opens a path on a first visit. The theme comes from `prefers-color-scheme` (the project's
    * color scheme); `pt-BR` is chosen through the locale switcher, as a user would.
    */
-  async open(path: string, { layout = "app" }: { layout?: AppLayout } = {}): Promise<void> {
+  async open(path: string, { layout = "app", signedIn = layout === "app" }: OpenOptions = {}): Promise<void> {
     this.layout = layout;
+    if (signedIn && !this.hasSession) {
+      await this.signIn();
+    }
+    if (!this.hasSession) {
+      this.signedOut();
+    }
     await this.page.goto(path);
     await expect(this.page.getByTestId(layout === "app" ? "app-sidebar" : "auth-layout")).toBeVisible();
     await this.expectTheme(this.theme);
@@ -66,8 +109,14 @@ export class AppDriver {
     await expect(menu).toBeHidden();
   }
 
-  /** AC-G1 to AC-G8 for the page as it is rendered now. */
-  async expectGlobalCriteria(pageHeadingKey: string): Promise<void> {
+  /**
+   * AC-G1 to AC-G8 for the page as it is rendered now. `apiRequests` lists the API URLs the test
+   * itself made the page call (a sign-in, for example), besides the ones every page may send.
+   */
+  async expectGlobalCriteria(
+    pageHeadingKey: string,
+    { apiRequests = [] }: { apiRequests?: string[] } = {},
+  ): Promise<void> {
     const { page, monitor } = this;
     // Fonts and images finish loading, and every request has its response, before the request,
     // status, and contrast audits.
@@ -84,9 +133,14 @@ export class AppDriver {
     monitor.expectNoErrorResponses();
     await expectLocalizedStrings(page, this.locale);
     expect(monitor.foreignRequests(), "third-party requests (AC-G5)").toEqual([]);
-    // AC-G6: the auth layout calls no API at all (D2). The app shell's one API call is its
+    // AC-G6: the route guards check the session, `GET /v1/me` (spec §11 S2, AC 4); the auth layout
+    // calls nothing else. The app shell, which only renders with a session, also sends its
     // readiness probe, `GET /readyz` through the generated client (shared core spec S7, AC 5).
-    const allowedApiRequests = this.layout === "app" ? [monitor.readinessUrl()] : [];
+    const allowedApiRequests = [
+      monitor.sessionUrl(),
+      ...(this.layout === "app" || this.hadSession ? [monitor.readinessUrl()] : []),
+      ...apiRequests,
+    ];
     expect(
       monitor.apiRequests().filter((url) => !allowedApiRequests.includes(url)),
       "API requests (AC-G6)",
@@ -114,8 +168,12 @@ export const test = base.extend<AppOptions & AppFixtures>({
       monitor.expectNoErrorResponses();
     }
   },
-  app: async ({ page, appLocale, appTheme, monitor }, use) => {
-    await use(new AppDriver(page, appLocale, appTheme, monitor));
+  // biome-ignore lint/correctness/noEmptyPattern: Playwright reads a fixture's dependencies from this pattern; it has none.
+  account: async ({}, use, testInfo) => {
+    await use(accountFor(testInfo.project.name));
+  },
+  app: async ({ page, appLocale, appTheme, monitor, account }, use) => {
+    await use(new AppDriver(page, appLocale, appTheme, monitor, account));
   },
 });
 

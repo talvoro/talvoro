@@ -1,6 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
 
-import { PASSWORD_MIN_LENGTH as MIN_LENGTH } from "../src/components/auth/auth-schemas";
 import { type AppDriver, expect, test } from "./support/app-test";
 import { focusRingUsesRingToken } from "./support/audits";
 import { translate } from "./support/locale-bundles";
@@ -26,6 +25,8 @@ type AuthRoute = {
   emptyErrors: Record<string, string>;
   /** Cross-links (AC-A4): test ID, label key, and target path. */
   links: readonly { testId: string; labelKey: string; path: string }[];
+  /** A form shell that sends nothing on a valid submit (D2). Sign-in calls the API (`sign-in.spec.ts`). */
+  sendsNothing: boolean;
 };
 
 const VALID_PASSWORD = "correct horse battery";
@@ -46,6 +47,13 @@ const SIGN_IN: AuthRoute = {
   descriptionKey: "auth.signIn.description",
   submitKey: "auth.signIn.submit",
   fields: [
+    {
+      testId: "organization",
+      labelKey: "auth.fields.organization",
+      type: "text",
+      autocomplete: "organization",
+      valid: "acme",
+    },
     EMAIL,
     {
       testId: "password",
@@ -55,37 +63,15 @@ const SIGN_IN: AuthRoute = {
       valid: VALID_PASSWORD,
     },
   ],
-  emptyErrors: { email: "auth.validation.emailRequired", password: "auth.validation.passwordRequired" },
-  links: [
-    { testId: "auth-link-forgot-password", labelKey: "auth.signIn.forgotPasswordLink", path: "/auth/forgot-password" },
-    { testId: "auth-link-sign-up", labelKey: "auth.signIn.signUpLink", path: "/auth/sign-up" },
-  ],
-};
-
-const SIGN_UP: AuthRoute = {
-  key: "sign-up",
-  path: "/auth/sign-up",
-  testId: "page-auth-sign-up",
-  titleKey: "auth.signUp.title",
-  descriptionKey: "auth.signUp.description",
-  submitKey: "auth.signUp.submit",
-  fields: [
-    { testId: "name", labelKey: "auth.fields.name", type: "text", autocomplete: "name", valid: "Ada Lovelace" },
-    EMAIL,
-    {
-      testId: "password",
-      labelKey: "auth.fields.password",
-      type: "password",
-      autocomplete: "new-password",
-      valid: VALID_PASSWORD,
-    },
-  ],
   emptyErrors: {
-    name: "auth.validation.nameRequired",
+    organization: "auth.validation.organizationRequired",
     email: "auth.validation.emailRequired",
     password: "auth.validation.passwordRequired",
   },
-  links: [{ testId: "auth-link-sign-in", labelKey: "auth.signUp.signInLink", path: "/auth/sign-in" }],
+  links: [
+    { testId: "auth-link-forgot-password", labelKey: "auth.signIn.forgotPasswordLink", path: "/auth/forgot-password" },
+  ],
+  sendsNothing: false,
 };
 
 const FORGOT_PASSWORD: AuthRoute = {
@@ -98,11 +84,10 @@ const FORGOT_PASSWORD: AuthRoute = {
   fields: [EMAIL],
   emptyErrors: { email: "auth.validation.emailRequired" },
   links: [{ testId: "auth-link-sign-in", labelKey: "auth.forgotPassword.backToSignIn", path: "/auth/sign-in" }],
+  sendsNothing: true,
 };
 
-const AUTH_ROUTES: readonly AuthRoute[] = [SIGN_IN, SIGN_UP, FORGOT_PASSWORD];
-
-const PASSWORD_MIN_LENGTH = String(MIN_LENGTH);
+const AUTH_ROUTES: readonly AuthRoute[] = [SIGN_IN, FORGOT_PASSWORD];
 
 function field(page: Page, testId: string): Locator {
   return page.getByTestId(`field-${testId}`);
@@ -155,7 +140,7 @@ async function expectFieldError(app: AppDriver, testId: string, messageKey: stri
   const { page } = app;
   const input = field(page, testId);
   const error = page.getByTestId(`field-${testId}-error`);
-  const message = app.t(messageKey, { min: PASSWORD_MIN_LENGTH });
+  const message = app.t(messageKey);
   await expect(error).toHaveText(message);
   await expect(input).toHaveAttribute("aria-invalid", "true");
   const errorId = await error.getAttribute("id");
@@ -200,13 +185,10 @@ test.describe("Auth shells", () => {
       await page.getByTestId("auth-submit").click();
       await expectFieldError(app, "email", "auth.validation.emailInvalid");
 
-      if (route === SIGN_UP) {
-        // The password hint stays linked next to the error, and a short password is rejected.
-        await field(page, "password").fill("short");
-        await page.getByTestId("auth-submit").click();
-        await expectFieldError(app, "password", "auth.validation.passwordTooShort");
-        await expect(field(page, "password")).toHaveAccessibleDescription(
-          new RegExp(app.t("auth.signUp.passwordHint", { min: PASSWORD_MIN_LENGTH })),
+      if (route === SIGN_IN) {
+        // The organization hint stays linked next to the error.
+        await expect(field(page, "organization")).toHaveAccessibleDescription(
+          new RegExp(app.t("auth.fields.organizationHint").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
         );
       }
 
@@ -216,6 +198,10 @@ test.describe("Auth shells", () => {
         testInfo.outputPath(name),
       );
     });
+
+    if (!route.sendsNothing) {
+      continue;
+    }
 
     test(`${route.path} shows the not-available notice on a valid submit and sends no request`, async ({
       app,
@@ -254,8 +240,11 @@ test.describe("Auth shells", () => {
   test("the auth pages link to each other", async ({ app, page }) => {
     await app.open(SIGN_IN.path, { layout: "auth" });
 
-    // Sign-in links to sign-up and forgot password; both link back to sign-in (AC-A4).
-    for (const target of [SIGN_UP, FORGOT_PASSWORD]) {
+    // Sign-in links to forgot password, which links back to sign-in (AC-A4). There is no sign-up
+    // page (multi-tenant workspaces spec §11 S2, AC 7).
+    await expect(page.getByTestId("auth-link-sign-up")).toHaveCount(0);
+    await expect(page.locator('a[href*="sign-up"]')).toHaveCount(0);
+    for (const target of [FORGOT_PASSWORD]) {
       const link = SIGN_IN.links.find(({ path }) => path === target.path);
       expect(link, `sign-in links to ${target.path}`).toBeDefined();
       await expect(page.getByTestId(link?.testId ?? "")).toHaveText(app.t(link?.labelKey ?? ""));
@@ -272,11 +261,11 @@ test.describe("Auth shells", () => {
     }
     await app.expectGlobalCriteria(SIGN_IN.titleKey);
 
-    // The wordmark leads to the app.
+    // The wordmark leads to the app, which sends a signed-out visitor back to sign-in.
     await page.getByTestId("auth-home").click();
-    await expect(page).toHaveURL("/");
-    await expect(page.getByTestId("page-overview")).toBeVisible();
-    await expect(page.getByTestId("app-sidebar")).toBeVisible();
+    await expect(page).toHaveURL("/auth/sign-in?redirect=%2F");
+    await expectAuthLayout(app, SIGN_IN);
+    await expect(page.getByTestId("app-sidebar")).toHaveCount(0);
     expect(app.monitor.consoleErrors).toEqual([]);
   });
 
@@ -294,8 +283,9 @@ test.describe("Auth shells", () => {
 
     // Keyboard only: the toggle takes a --ring focus ring and Enter switches the theme.
     const other = app.theme === "dark" ? "light" : "dark";
-    // The invalid submit focused the email field; Shift+Tab walks back to the header controls.
-    await expect(field(page, "email")).toBeFocused();
+    // The invalid submit focused the first field, the organization; Shift+Tab walks back to the
+    // header controls.
+    await expect(field(page, "organization")).toBeFocused();
     await page.keyboard.press("Shift+Tab");
     await expect(page.getByTestId("theme-toggle")).toBeFocused();
     await expect.poll(() => focusRingUsesRingToken(page)).toBe(true);

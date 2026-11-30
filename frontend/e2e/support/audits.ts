@@ -10,16 +10,23 @@ export type ExpectedErrorResponse = { url: string | RegExp; status: number };
 /** A same-origin or API response with an HTTP error status. */
 export type ErrorResponse = { url: string; status: number };
 
+/** A console error the page logged, with the URL of the resource it is about, if any. */
+type ConsoleError = { text: string; url: string };
+
+/** Chromium's console message for a resource that answered with an HTTP error status. */
+const FAILED_RESOURCE = /^Failed to load resource: the server responded with a status of (\d{3})\b/;
+
 /** Resource types the API client produces; documents, scripts, styles, fonts, and images are app assets. */
 const API_RESOURCE_TYPES = new Set(["fetch", "xhr", "eventsource", "websocket"]);
 
 /**
  * Collects console errors, page errors, requests, and error responses for the whole test (AC-G1,
  * AC-G5, AC-G6). Every same-origin or API response with status >= 400 is a failure unless the test
- * declared it with `expectErrorResponse` first.
+ * declared it with `expectErrorResponse` first. The browser logs such a response to the console
+ * too; that one log line is a console error unless the response itself was declared.
  */
 export class PageMonitor {
-  readonly consoleErrors: string[] = [];
+  private readonly consoleLog: ConsoleError[] = [];
   readonly pageErrors: string[] = [];
   readonly requests: string[] = [];
   readonly apiCalls: string[] = [];
@@ -39,7 +46,7 @@ export class PageMonitor {
   ) {
     page.on("console", (message) => {
       if (message.type() === "error") {
-        this.consoleErrors.push(message.text());
+        this.consoleLog.push({ text: message.text(), url: message.location().url });
       }
     });
     page.on("pageerror", (error) => this.pageErrors.push(error.message));
@@ -68,16 +75,38 @@ export class PageMonitor {
     this.expectedErrors.push(expected);
   }
 
+  /**
+   * Declares the `401` of `GET /v1/me` a route guard gets while the browser has no session: the
+   * guard expects it and sends the user to sign-in (spec §11 S2, AC 4).
+   */
+  expectSignedOutSessionCheck(): void {
+    this.expectErrorResponse({ url: this.sessionUrl(), status: 401 });
+  }
+
+  private isExpected({ url, status }: ErrorResponse): boolean {
+    return this.expectedErrors.some(
+      (expected) =>
+        expected.status === status &&
+        (typeof expected.url === "string" ? expected.url === url : expected.url.test(url)),
+    );
+  }
+
+  /**
+   * Console errors (AC-G1), except the browser's own log line for an error response the test
+   * declared. Every other console error counts, also for a declared URL with another status.
+   */
+  get consoleErrors(): string[] {
+    return this.consoleLog
+      .filter(({ text, url }) => {
+        const status = FAILED_RESOURCE.exec(text)?.[1];
+        return status === undefined || !this.isExpected({ url, status: Number(status) });
+      })
+      .map(({ text }) => text);
+  }
+
   /** Error responses no test declared. */
   unexpectedErrorResponses(): ErrorResponse[] {
-    return this.errorResponses.filter(
-      ({ url, status }) =>
-        !this.expectedErrors.some(
-          (expected) =>
-            expected.status === status &&
-            (typeof expected.url === "string" ? expected.url === url : expected.url.test(url)),
-        ),
-    );
+    return this.errorResponses.filter((response) => !this.isExpected(response));
   }
 
   /** Fails the test on any undeclared same-origin or API response with status >= 400. */
@@ -114,6 +143,20 @@ export class PageMonitor {
     return new URL("readyz", this.apiBase).toString();
   }
 
+  /** The URL of the session check, `GET /v1/me` on the API base. */
+  sessionUrl(): string {
+    return new URL("v1/me", this.apiBase).toString();
+  }
+
+  /** The URL of sign-in and sign-out, `/v1/auth/sessions` and `/v1/auth/sessions/current`. */
+  signInUrl(): string {
+    return new URL("v1/auth/sessions", this.apiBase).toString();
+  }
+
+  signOutUrl(): string {
+    return new URL("v1/auth/sessions/current", this.apiBase).toString();
+  }
+
   private settle(): void {
     this.inFlight = Math.max(0, this.inFlight - 1);
     if (this.inFlight === 0) {
@@ -128,7 +171,11 @@ export class PageMonitor {
 
 type PageStrings = { texts: string[]; attributes: string[]; title: string; meta: string[] };
 
-/** Visible text nodes plus user-facing attributes, as rendered right now. */
+/**
+ * Visible text nodes plus user-facing attributes, as rendered right now. Text inside
+ * `[data-user-content]` (a user's name, email, or organization, from the API) is not app copy and
+ * is skipped; the contrast audit still checks it.
+ */
 export async function readPageStrings(page: Page): Promise<PageStrings> {
   return page.evaluate(() => {
     const texts: string[] = [];
@@ -136,7 +183,7 @@ export async function readPageStrings(page: Page): Promise<PageStrings> {
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const text = node.textContent?.trim() ?? "";
       const parent = node.parentElement;
-      if (!text || !parent || parent.closest("script, style, noscript")) {
+      if (!text || !parent || parent.closest("script, style, noscript, [data-user-content]")) {
         continue;
       }
       if (parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
@@ -144,7 +191,7 @@ export async function readPageStrings(page: Page): Promise<PageStrings> {
       }
     }
     const attributes = [...document.body.querySelectorAll("[aria-label], [title], [placeholder], img[alt]")]
-      .filter((element) => element.checkVisibility())
+      .filter((element) => element.checkVisibility() && !element.closest("[data-user-content]"))
       .flatMap((element) =>
         ["aria-label", "title", "placeholder", "alt"].map((name) => element.getAttribute(name)?.trim() ?? ""),
       )

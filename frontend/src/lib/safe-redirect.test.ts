@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+
+import { safeRedirectPath } from "./safe-redirect";
+
+describe("safeRedirectPath", () => {
+  it("keeps a same-origin path with its query and fragment", () => {
+    expect(safeRedirectPath("/")).toBe("/");
+    expect(safeRedirectPath("/jobs")).toBe("/jobs");
+    expect(safeRedirectPath("/settings/team?tab=members#invite")).toBe("/settings/team?tab=members#invite");
+    expect(safeRedirectPath("/candidates/../jobs")).toBe("/jobs");
+  });
+
+  it("ignores other origins and every way of spelling one", () => {
+    for (const value of [
+      "https://evil.example/jobs",
+      "//evil.example/jobs",
+      "/\\evil.example/jobs",
+      "\\\\evil.example",
+      "/\t/evil.example",
+      "/\n/evil.example",
+      "javascript:alert(1)",
+      "data:text/html,hi",
+      "jobs",
+      "",
+      " /jobs",
+    ]) {
+      expect(safeRedirectPath(value), JSON.stringify(value)).toBeUndefined();
+    }
+  });
+
+  it("ignores a value that is not a string", () => {
+    for (const value of [undefined, null, 42, ["/jobs"], { to: "/jobs" }]) {
+      expect(safeRedirectPath(value)).toBeUndefined();
+    }
+  });
+});
