@@ -9,3 +9,36 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Locale bundle:** the JSON file of translated UI strings for one locale, under `frontend/src/locales/`.
 - **Route shell:** a route that renders the app shell, its page heading, and an empty state, but no feature logic yet.
 - **Theme:** Light (`:root`) or Dark (`.dark`) rendering of the semantic tokens in `frontend/src/styles/tokens.css`.
+
+## Shared core infrastructure
+
+- **Organization (`organization_id`)**: the tenant that owns data. Until tenants exist (ATS-001), it is an opaque UUID that the caller supplies, stored in `organization_id` columns without a foreign key. Every stored object, LLM usage record, and budget belongs to exactly one organization.
+- **Community Edition / Enterprise Edition**: the AGPL-3.0 build (`--no-default-features`) and the commercial build (`--features enterprise`). Community crates never import Enterprise code.
+- **Liveness (`/healthz`)**: the process is up and answers HTTP. It checks no dependency.
+- **Readiness (`/readyz`)**: the process can serve real traffic. It checks the database, migrations, and storage.
+- **Problem Details**: the RFC 7807 JSON error format (`application/problem+json`) that every API error uses. Clients branch on its `type` URI (`urn:talvoro:problem:<slug>`).
+- **Trace ID**: the request ID returned in `x-request-id` and in every Problem Details body. It links a user-visible error to the server log line.
+- **OpenAPI document**: the OpenAPI 3.1 description generated from the API code and committed at `openapi/openapi.json`. Frontend types are generated from it.
+- **Object store**: the storage trait for files (S3-compatible or local filesystem). Callers never pick a backend directly.
+- **Object key**: the validated path of a stored object, always `orgs/<organization_id>/<namespace>/<id>`. Never built from a user-supplied file name.
+- **Content kind**: one of the supported file types (PDF, DOCX, PNG, JPEG, OGG), detected from the file's magic bytes, never from its name or declared media type.
+- **Magic bytes**: the signature at the start of a file (or, for DOCX, its ZIP directory) that identifies its real type.
+- **Signed URL**: a time-limited link that grants read access to exactly one stored object.
+- **Hard delete (erasure)**: physical removal of an object's bytes and every stored version, used to honor privacy erasure requests. Idempotent.
+- **BYOK (bring your own key)**: each organization uses its own LLM provider account and key. Talvoro never supplies or falls back to a key of its own.
+- **LLM gateway**: the single entry point for every LLM call. It owns guardrails, untrusted-input delimiting, output validation, and usage records.
+- **Provider adapter**: the gateway component that talks to one LLM API (OpenAI-compatible, Anthropic, Gemini, Ollama).
+- **Fake provider**: the deterministic, offline provider used by every test. It returns schema-valid output and predictable token usage.
+- **Contract fixture**: a recorded provider response, committed to the repo and served by a local mock server, used to test a real adapter without network access or a key.
+- **Structured output**: an LLM answer that must validate against a JSON Schema. The gateway always validates it, whatever the provider claims.
+- **Untrusted input**: any text not written by Talvoro developers (resumes, cover letters, recruiter notes, web content). It is sanitized and wrapped in per-call delimiters so it is treated as data, never as instructions.
+- **Purpose**: the short stable name of why an LLM call is made (for example `resume.extract`). Used for usage records and budgets.
+- **Budget**: the maximum tokens an organization may use per calendar month (UTC). Checked before the provider is contacted.
+- **Rate limit**: the maximum LLM calls an organization may make in one UTC minute window.
+- **Reserve, then settle**: the budget protocol. Before an LLM call the gateway atomically reserves the estimated tokens; after it, the reservation is replaced by the tokens the provider reports.
+- **Credential resolver**: the trait that returns an organization's LLM provider configuration and key. ATS-000 ships an environment resolver and a test resolver; stored per-organization credentials come with tenants.
+- **SQLx offline mode**: compile-time query checks that read the committed `.sqlx/` metadata instead of a live database (`SQLX_OFFLINE=true`).
+- **Usage record**: one row per LLM call with `organization_id`, purpose, provider, model, tokens, duration, and outcome. Never contains prompt or output text.
+- **Embedding**: a numeric vector for a piece of text, produced through the gateway and always returned with its `model` and `dimensions`. How embeddings are stored (`pgvector` column, dimension, index) is decided in a later ADR.
+- **Email sender**: the trait for transactional email (SMTP or Resend). Tests use Mailpit or the in-memory recording sender.
+- **Idempotency key**: a caller-supplied key that makes a retried send or job safe to repeat.

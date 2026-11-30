@@ -1,0 +1,214 @@
+//! Startup: configuration, migrations on start, and refusal to serve a diverged database.
+
+mod common;
+
+use std::process::{Command, Output};
+
+use ats_api::app::{ApiConfig, PreparedApi, StartupError};
+use ats_core::db::{self, DbError};
+use ats_core::testing::TestDatabase;
+use common::get;
+
+fn config_for(test_db: &TestDatabase, migrate_on_start: bool) -> ApiConfig {
+    let mut config = ApiConfig::from_lookup(|name| match name {
+        "DATABASE_URL" => Some(test_db.url()),
+        "TALVORO_MIGRATE_ON_START" => Some(migrate_on_start.to_string()),
+        _ => None,
+    })
+    .expect("config");
+    config.database = test_db.settings();
+    config
+}
+
+fn api_binary(envs: &[(&str, &str)], args: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ats-api"));
+    command.env_clear().args(args);
+    if let Ok(path) = std::env::var("PATH") {
+        command.env("PATH", path);
+    }
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().expect("run ats-api")
+}
+
+async fn tamper_first_checksum(test_db: &TestDatabase) -> i64 {
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    let version = db::embedded_versions().next().expect("a migration");
+    sqlx::query("UPDATE _sqlx_migrations SET checksum = '\\x00'::bytea WHERE version = $1")
+        .bind(version)
+        .execute(&pool)
+        .await
+        .expect("tamper");
+    pool.close().await;
+    version
+}
+
+#[tokio::test]
+async fn starting_on_an_empty_database_applies_every_migration() {
+    let test_db = TestDatabase::create().await;
+
+    let api = PreparedApi::prepare(&config_for(&test_db, true))
+        .await
+        .expect("prepare");
+
+    let response = get(&api.router(), "/readyz").await;
+    assert_eq!(response.status, 200, "{}", response.text);
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    assert_eq!(
+        db::latest_applied_version(&pool).await.expect("latest"),
+        Some(db::latest_embedded_version())
+    );
+    let vector: Option<String> =
+        sqlx::query_scalar("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+            .fetch_optional(&pool)
+            .await
+            .expect("query");
+    assert!(vector.is_some());
+    let queue_schema: bool = sqlx::query_scalar("SELECT to_regclass('underway.task') IS NOT NULL")
+        .fetch_one(&pool)
+        .await
+        .expect("query");
+    assert!(queue_schema, "the job queue migrations ran at startup");
+    pool.close().await;
+}
+
+/// Sends one HTTP/1.1 request over a plain socket and returns the status line.
+async fn status_line(addr: std::net::SocketAddr, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    stream
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .expect("write request");
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .await
+        .expect("read response");
+    response.lines().next().unwrap_or_default().to_owned()
+}
+
+#[tokio::test]
+async fn serving_runs_the_job_workers_and_stops_them_on_shutdown() {
+    let test_db = TestDatabase::create().await;
+    let api = PreparedApi::prepare(&config_for(&test_db, true))
+        .await
+        .expect("prepare");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(api.serve(listener, async move {
+        let _ = stopped.await;
+    }));
+
+    // The server answers only after its workers started.
+    assert_eq!(status_line(addr, "/healthz").await, "HTTP/1.1 200 OK");
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    let queues: Vec<String> = sqlx::query_scalar("SELECT name FROM underway.task_queue")
+        .fetch_all(&pool)
+        .await
+        .expect("list queues");
+    assert_eq!(queues, vec![ats_workers::NOOP_JOB.to_owned()]);
+    pool.close().await;
+
+    stop.send(()).expect("server still running");
+    server
+        .await
+        .expect("server task")
+        .expect("serve and worker shutdown return without error");
+}
+
+#[tokio::test]
+async fn migrate_on_start_false_skips_migrations() {
+    let test_db = TestDatabase::create().await;
+
+    let api = PreparedApi::prepare(&config_for(&test_db, false))
+        .await
+        .expect("prepare");
+
+    assert_eq!(get(&api.router(), "/readyz").await.status, 503);
+}
+
+#[tokio::test]
+async fn a_diverged_database_stops_startup_with_the_version() {
+    let test_db = TestDatabase::create().await;
+    let version = tamper_first_checksum(&test_db).await;
+
+    let err = PreparedApi::prepare(&config_for(&test_db, true))
+        .await
+        .expect_err("must not start");
+
+    assert!(
+        matches!(err, StartupError::Database(DbError::Diverged { version: v }) if v == version),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_binary_exits_non_zero_on_a_diverged_database_before_listening() {
+    let test_db = TestDatabase::create().await;
+    let version = tamper_first_checksum(&test_db).await;
+    // Reserve a port, release it, and make sure the API never binds it.
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = probe.local_addr().expect("addr").to_string();
+    drop(probe);
+
+    let output = api_binary(
+        &[
+            ("DATABASE_URL", &test_db.url()),
+            ("TALVORO_LISTEN_ADDR", &addr),
+        ],
+        &[],
+    );
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("applied migration {version}")),
+        "{stderr}"
+    );
+    assert!(
+        std::net::TcpStream::connect(&addr).is_err(),
+        "the API never listened"
+    );
+}
+
+#[test]
+fn a_missing_database_url_exits_non_zero_and_names_the_variable() {
+    for args in [&[][..], &["migrate"][..]] {
+        let output = api_binary(&[], args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("DATABASE_URL"), "{stderr}");
+    }
+}
+
+#[test]
+fn an_invalid_variable_is_named_but_its_value_is_not_printed() {
+    let output = api_binary(&[("DATABASE_URL", "mysql://user:pw-value@host/db")], &[]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("DATABASE_URL"), "{stderr}");
+    assert!(!stderr.contains("pw-value"), "{stderr}");
+}
+
+#[tokio::test]
+async fn the_migrate_command_applies_migrations_and_exits() {
+    let test_db = TestDatabase::create().await;
+
+    let output = api_binary(&[("DATABASE_URL", &test_db.url())], &["migrate"]);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    assert_eq!(
+        db::latest_applied_version(&pool).await.expect("latest"),
+        Some(db::latest_embedded_version())
+    );
+    pool.close().await;
+}

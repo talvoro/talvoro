@@ -1,0 +1,496 @@
+//! RFC 7807 Problem Details: the only error format the API returns.
+//!
+//! Handlers return `Result<T, ApiError>`. [`ApiError`] is the only type that becomes an HTTP
+//! error response, and each variant maps to exactly one `type`, `title`, and `status`.
+//! The [`problem_details`] middleware completes every error response: it adds `instance` (the
+//! request path) and `trace_id` (the request ID), converts framework errors (unknown route, wrong
+//! method, oversized body, panic) that are not Problem Details yet, and logs the cause of every
+//! `5xx` once, at `error` level, without putting it in the response. The log line carries a
+//! [`SafeCause`], never the driver or client message.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::{FromRequest, Request};
+use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::health::Check;
+use crate::request_id::RequestId;
+use crate::safe_cause::SafeCause;
+
+/// The media type of every error response.
+pub const PROBLEM_JSON: &str = "application/problem+json";
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// One invalid field in a `validation-failed` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FieldError {
+    /// JSON Pointer (RFC 6901) to the field in the request body. `""` is the whole body.
+    pub pointer: String,
+    /// `en-US`, safe to show to an end user. Never echoes the submitted value.
+    pub message: String,
+}
+
+impl FieldError {
+    pub fn new(pointer: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            pointer: pointer.into(),
+            message: message.into(),
+        }
+    }
+}
+
+/// Every error the API can return.
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error("not found")]
+    NotFound,
+    #[error("method not allowed")]
+    MethodNotAllowed,
+    #[error("malformed request")]
+    MalformedRequest,
+    #[error("unsupported media type")]
+    UnsupportedMediaType,
+    #[error("payload too large")]
+    PayloadTooLarge,
+    #[error("validation failed")]
+    Validation(Vec<FieldError>),
+    #[error("rate limited")]
+    RateLimited { retry_after: Duration },
+    #[error("budget exhausted")]
+    BudgetExhausted { retry_after: Duration },
+    /// A readiness check failed. Carries only check names and pass/fail.
+    #[error("not ready")]
+    NotReady { checks: Vec<Check> },
+    /// A dependency (such as the database) is temporarily unavailable.
+    #[error("service unavailable")]
+    ServiceUnavailable(#[source] BoxError),
+    /// An external service failed.
+    #[error("upstream failed")]
+    UpstreamFailed(#[source] BoxError),
+    /// Anything else. The cause is logged, never returned.
+    #[error("internal error")]
+    Internal(#[source] BoxError),
+}
+
+impl ApiError {
+    pub fn internal(cause: impl Into<BoxError>) -> Self {
+        Self::Internal(cause.into())
+    }
+
+    pub fn service_unavailable(cause: impl Into<BoxError>) -> Self {
+        Self::ServiceUnavailable(cause.into())
+    }
+
+    pub fn upstream_failed(cause: impl Into<BoxError>) -> Self {
+        Self::UpstreamFailed(cause.into())
+    }
+
+    /// The stable `type` URI.
+    pub fn problem_type(&self) -> &'static str {
+        self.kind().problem_type
+    }
+
+    pub fn status(&self) -> StatusCode {
+        self.kind().status
+    }
+
+    fn kind(&self) -> &'static ProblemKind {
+        match self {
+            Self::NotFound => &NOT_FOUND,
+            Self::MethodNotAllowed => &METHOD_NOT_ALLOWED,
+            Self::MalformedRequest => &MALFORMED_REQUEST,
+            Self::UnsupportedMediaType => &UNSUPPORTED_MEDIA_TYPE,
+            Self::PayloadTooLarge => &PAYLOAD_TOO_LARGE,
+            Self::Validation(_) => &VALIDATION_FAILED,
+            Self::RateLimited { .. } => &RATE_LIMITED,
+            Self::BudgetExhausted { .. } => &BUDGET_EXHAUSTED,
+            Self::NotReady { .. } => &NOT_READY,
+            Self::ServiceUnavailable(_) => &SERVICE_UNAVAILABLE,
+            Self::UpstreamFailed(_) => &UPSTREAM_FAILED,
+            Self::Internal(_) => &INTERNAL_ERROR,
+        }
+    }
+
+    fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited { retry_after } | Self::BudgetExhausted { retry_after } => {
+                Some(*retry_after)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl From<ats_core::db::DbError> for ApiError {
+    fn from(err: ats_core::db::DbError) -> Self {
+        match err {
+            ats_core::db::DbError::Unavailable(_) => Self::service_unavailable(err),
+            other => Self::internal(other),
+        }
+    }
+}
+
+/// The fixed members of one problem type.
+struct ProblemKind {
+    problem_type: &'static str,
+    title: &'static str,
+    status: StatusCode,
+    detail: &'static str,
+}
+
+const GENERIC_5XX_DETAIL: &str = "The server could not complete the request. Try again later.";
+
+macro_rules! kinds {
+    ($($name:ident: $slug:literal, $status:ident, $title:literal, $detail:expr;)*) => {
+        $(const $name: ProblemKind = ProblemKind {
+            problem_type: concat!("urn:talvoro:problem:", $slug),
+            title: $title,
+            status: StatusCode::$status,
+            detail: $detail,
+        };)*
+    };
+}
+
+kinds! {
+    NOT_FOUND: "not-found", NOT_FOUND, "Not Found", "The requested resource does not exist.";
+    METHOD_NOT_ALLOWED: "method-not-allowed", METHOD_NOT_ALLOWED, "Method Not Allowed",
+        "The resource does not support this HTTP method.";
+    MALFORMED_REQUEST: "malformed-request", BAD_REQUEST, "Malformed Request",
+        "The request body is not well-formed JSON.";
+    UNSUPPORTED_MEDIA_TYPE: "unsupported-media-type", UNSUPPORTED_MEDIA_TYPE, "Unsupported Media Type",
+        "The request content type is not supported.";
+    PAYLOAD_TOO_LARGE: "payload-too-large", PAYLOAD_TOO_LARGE, "Payload Too Large",
+        "The request body is larger than the allowed limit.";
+    VALIDATION_FAILED: "validation-failed", UNPROCESSABLE_ENTITY, "Validation Failed",
+        "One or more fields are invalid. See errors for details.";
+    RATE_LIMITED: "rate-limited", TOO_MANY_REQUESTS, "Rate Limited",
+        "Too many requests. Retry after the time given in the Retry-After header.";
+    BUDGET_EXHAUSTED: "budget-exhausted", TOO_MANY_REQUESTS, "Budget Exhausted",
+        "The usage budget for this period is exhausted. Retry after the time given in the Retry-After header.";
+    NOT_READY: "not-ready", SERVICE_UNAVAILABLE, "Not Ready", GENERIC_5XX_DETAIL;
+    SERVICE_UNAVAILABLE: "service-unavailable", SERVICE_UNAVAILABLE, "Service Unavailable", GENERIC_5XX_DETAIL;
+    UPSTREAM_FAILED: "upstream-failed", BAD_GATEWAY, "Upstream Failed", GENERIC_5XX_DETAIL;
+    INTERNAL_ERROR: "internal-error", INTERNAL_SERVER_ERROR, "Internal Error", GENERIC_5XX_DETAIL;
+}
+
+/// The serialized body.
+#[derive(Serialize)]
+struct ProblemBody<'a> {
+    #[serde(rename = "type")]
+    problem_type: &'a str,
+    title: &'a str,
+    status: u16,
+    detail: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    errors: Option<&'a [FieldError]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checks: Option<&'a [Check]>,
+}
+
+/// Carries the error from [`ApiError::into_response`] to the [`problem_details`] middleware.
+#[derive(Clone)]
+struct PendingProblem(Arc<ApiError>);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        // Without the middleware (for example in a unit test) this is already a valid body;
+        // the middleware re-renders it with `instance` and `trace_id`.
+        let mut response = render(&self, None, None, HeaderMap::new());
+        response
+            .extensions_mut()
+            .insert(PendingProblem(Arc::new(self)));
+        response
+    }
+}
+
+fn render(
+    error: &ApiError,
+    instance: Option<&str>,
+    trace_id: Option<&str>,
+    mut headers: HeaderMap,
+) -> Response {
+    let kind = error.kind();
+    let body = ProblemBody {
+        problem_type: kind.problem_type,
+        title: kind.title,
+        status: kind.status.as_u16(),
+        detail: kind.detail,
+        instance,
+        trace_id,
+        errors: match error {
+            ApiError::Validation(errors) => Some(errors),
+            _ => None,
+        },
+        checks: match error {
+            ApiError::NotReady { checks } => Some(checks),
+            _ => None,
+        },
+    };
+    let bytes = serde_json::to_vec(&body).expect("Problem Details always serialize");
+    headers.remove(CONTENT_LENGTH);
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(PROBLEM_JSON));
+    if let Some(retry_after) = error.retry_after() {
+        // Round up so a client never retries before the limit resets.
+        let secs = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0);
+        headers.insert(RETRY_AFTER, HeaderValue::from(secs));
+    }
+    let mut response = (kind.status, bytes).into_response();
+    *response.headers_mut() = headers;
+    response
+}
+
+/// Middleware that turns every error response into complete Problem Details.
+pub async fn problem_details(request: Request, next: Next) -> Response {
+    let instance = request.uri().path().to_owned();
+    let trace_id = request
+        .extensions()
+        .get::<RequestId>()
+        .map(|id| id.as_str().to_owned());
+    let mut response = next.run(request).await;
+
+    let error = match response.extensions_mut().remove::<PendingProblem>() {
+        Some(PendingProblem(error)) => error,
+        None => {
+            let status = response.status();
+            if !(status.is_client_error() || status.is_server_error())
+                || is_problem_json(response.headers())
+            {
+                return response;
+            }
+            Arc::new(from_bare_status(status))
+        }
+    };
+
+    if error.status().is_server_error() {
+        let cause = SafeCause::of(error.as_ref());
+        tracing::error!(
+            trace_id = trace_id.as_deref().unwrap_or("-"),
+            status = error.status().as_u16(),
+            problem_type = error.problem_type(),
+            cause = %cause.summary,
+            db_error = cause.db_error,
+            db_error_kind = cause.db_error_kind,
+            sqlstate = cause.sqlstate.as_deref(),
+            constraint = cause.constraint.as_deref(),
+            table = cause.table.as_deref(),
+            io_kind = cause.io_kind.as_deref(),
+            "request failed"
+        );
+    }
+    let headers = std::mem::take(response.headers_mut());
+    render(&error, Some(&instance), trace_id.as_deref(), headers)
+}
+
+/// Maps an error status produced outside our handlers (routing, extractors, layers).
+fn from_bare_status(status: StatusCode) -> ApiError {
+    match status {
+        StatusCode::NOT_FOUND => ApiError::NotFound,
+        StatusCode::METHOD_NOT_ALLOWED => ApiError::MethodNotAllowed,
+        StatusCode::PAYLOAD_TOO_LARGE => ApiError::PayloadTooLarge,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => ApiError::UnsupportedMediaType,
+        StatusCode::UNPROCESSABLE_ENTITY => ApiError::Validation(Vec::new()),
+        StatusCode::SERVICE_UNAVAILABLE => ApiError::service_unavailable(BareStatus(status)),
+        StatusCode::BAD_GATEWAY => ApiError::upstream_failed(BareStatus(status)),
+        s if s.is_client_error() => ApiError::MalformedRequest,
+        _ => ApiError::internal(BareStatus(status)),
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct BareStatus(StatusCode);
+
+impl fmt::Display for BareStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a layer returned {} without a body", self.0)
+    }
+}
+
+impl std::error::Error for BareStatus {}
+
+fn is_problem_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with(PROBLEM_JSON))
+}
+
+/// The cause of the `500` for a handler panic. It carries no part of the panic payload.
+#[derive(Debug, thiserror::Error)]
+#[error("a request handler panicked")]
+pub(crate) struct HandlerPanicked;
+
+/// The response for a handler panic. The panic payload is never logged or returned: it may
+/// contain request data.
+pub fn panic_response(_payload: Box<dyn std::any::Any + Send + 'static>) -> Response {
+    ApiError::internal(HandlerPanicked).into_response()
+}
+
+/// Replaces the process-wide panic hook. The default hook prints the panic message, which may
+/// contain request data; this one logs the location only, at `error` level. The panicking
+/// request still gets a `500` Problem Details response from [`panic_response`].
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_default();
+        tracing::error!(location, "panic");
+    }));
+}
+
+/// A JSON body extractor whose every rejection is an [`ApiError`]:
+/// wrong content type → `415`, body over the limit → `413`, syntax error → `400`,
+/// wrong shape or type → `422` with a JSON Pointer per error.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ApiJson<T>(pub T);
+
+impl<T, S> FromRequest<S> for ApiJson<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        if !is_json(request.headers()) {
+            return Err(ApiError::UnsupportedMediaType);
+        }
+        let bytes = Bytes::from_request(request, state)
+            .await
+            .map_err(|rejection| {
+                if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                    ApiError::PayloadTooLarge
+                } else {
+                    ApiError::MalformedRequest
+                }
+            })?;
+        parse_json(&bytes).map(ApiJson)
+    }
+}
+
+fn is_json(headers: &HeaderMap) -> bool {
+    let Some(value) = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let essence = value.split(';').next().unwrap_or_default().trim();
+    essence.eq_ignore_ascii_case("application/json")
+        || (essence.len() > 5 && essence[essence.len() - 5..].eq_ignore_ascii_case("+json"))
+}
+
+/// Parses a JSON body. Syntax errors are `malformed-request`; data errors are
+/// `validation-failed` with the pointer of the offending value.
+pub fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let value = serde_path_to_error::deserialize(&mut deserializer).map_err(|err| {
+        if err.inner().classify() == serde_json::error::Category::Data {
+            ApiError::Validation(vec![FieldError::new(
+                json_pointer(err.path()),
+                "This value is missing or has the wrong type.",
+            )])
+        } else {
+            ApiError::MalformedRequest
+        }
+    })?;
+    deserializer.end().map_err(|_| ApiError::MalformedRequest)?;
+    Ok(value)
+}
+
+fn json_pointer(path: &serde_path_to_error::Path) -> String {
+    use serde_path_to_error::Segment;
+    let mut pointer = String::new();
+    for segment in path.iter() {
+        pointer.push('/');
+        match segment {
+            Segment::Seq { index } => pointer.push_str(&index.to_string()),
+            Segment::Map { key } => pointer.push_str(&key.replace('~', "~0").replace('/', "~1")),
+            Segment::Enum { variant } => {
+                pointer.push_str(&variant.replace('~', "~0").replace('/', "~1"))
+            }
+            Segment::Unknown => pointer.push('-'),
+        }
+    }
+    pointer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Body {
+        name: String,
+        tags: Vec<Tag>,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Tag {
+        #[serde(rename = "a/b~c")]
+        label: u8,
+    }
+
+    #[test]
+    fn data_errors_point_at_the_offending_value() {
+        let err = parse_json::<Body>(br#"{"name":"x","tags":[{"a/b~c":1},{"a/b~c":"no"}]}"#)
+            .expect_err("wrong type");
+        let ApiError::Validation(errors) = err else {
+            panic!("expected validation, got {err:?}");
+        };
+        assert_eq!(errors[0].pointer, "/tags/1/a~1b~0c");
+        assert!(!errors[0].message.contains("no"));
+    }
+
+    #[test]
+    fn syntax_errors_and_trailing_data_are_malformed() {
+        assert!(matches!(
+            parse_json::<Body>(br#"{"name":"#),
+            Err(ApiError::MalformedRequest)
+        ));
+        assert!(matches!(
+            parse_json::<Body>(br#"{"name":"x","tags":[]} {}"#),
+            Err(ApiError::MalformedRequest)
+        ));
+    }
+
+    #[test]
+    fn json_content_types() {
+        let with = |v: &'static str| {
+            let mut h = HeaderMap::new();
+            h.insert(CONTENT_TYPE, HeaderValue::from_static(v));
+            is_json(&h)
+        };
+        assert!(with("application/json"));
+        assert!(with("application/json; charset=utf-8"));
+        assert!(with("application/merge-patch+json"));
+        assert!(!with("text/plain"));
+        assert!(!with("json"));
+        assert!(!is_json(&HeaderMap::new()));
+    }
+
+    #[test]
+    fn retry_after_rounds_up_to_whole_seconds() {
+        let response = render(
+            &ApiError::RateLimited {
+                retry_after: Duration::from_millis(1500),
+            },
+            None,
+            None,
+            HeaderMap::new(),
+        );
+        assert_eq!(response.headers()[RETRY_AFTER], "2");
+    }
+}

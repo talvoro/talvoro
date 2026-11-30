@@ -7,9 +7,35 @@ members = [
   "crates/ats-ee",
   "crates/ats-diff-oracle",
 ]
+# Vendored third-party crates are patched in below; they are not workspace members.
+exclude = ["vendor/underway"]
 
 [workspace.package]
 edition = "2024"
 rust-version = "1.85"
 license = "AGPL-3.0-only"
 repository = "https://github.com/talvoro/talvoro"
+
+# TLS policy: rustls with the operating system's root certificates only. No crate may link
+# OpenSSL or bundle its own root store (`webpki-roots`).
+[workspace.dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "tokio", "tracing"] }
+http-body-util = "0.1"
+proptest = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_path_to_error = "0.1"
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "migrate", "macros"] }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["catch-panic"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+underway = "0.2"
+uuid = { version = "1", features = ["v4"] }
+
+# Underway 0.2.0 with one change: it asks SQLx for `runtime-tokio` instead of
+# `runtime-tokio-rustls`, so TLS comes only from the features above. See vendor/underway/VENDORED.md.
+[patch.crates-io]
+underway = { path = "vendor/underway" }
