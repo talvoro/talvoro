@@ -154,3 +154,18 @@ describe("design rules", () => {
     expect(isAccentColorUtility(baseUtility("hover:bg-sidebar-accent"))).toBe(false);
   });
 });
+
+/**
+ * The E2E string audit skips `[data-user-content]`, text that comes from the user's account. Only
+ * the files listed here may mark text that way, so the marker cannot hide untranslated copy.
+ */
+const USER_CONTENT_FILES = ["src/components/shell/user-menu.tsx"];
+
+describe("user content marker", () => {
+  it("appears only in the files that render account data", () => {
+    const users = listFiles(SRC_ROOT)
+      .filter((path) => /\.tsx?$/.test(path) && readSource(path).includes("data-user-content"))
+      .toSorted();
+    expect(users).toEqual(USER_CONTENT_FILES);
+  });
+});

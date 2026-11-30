@@ -8,8 +8,12 @@
  * - Non-2xx responses become an `ApiError`. RFC 7807 Problem Details (`application/problem+json`)
  *   keep their `type`, `title`, `status`, `detail`, `instance`, and `trace_id`; any other error
  *   response and any network failure gets a generic `type`. The raw response body is never kept.
+ * - An error response's `Retry-After` header, in seconds or as an HTTP date, becomes
+ *   `ApiError.retryAfterSeconds`.
  * - An aborted request rejects with the signal's abort reason, so callers (and React Query) can
  *   tell a cancellation from a failure.
+ * - `onError` hears about every error response before the call rejects; the app uses it to notice
+ *   an expired session on any call (`session.ts`).
  * - The client never logs request or response bodies, tokens, or personal data.
  */
 import createClient, { type FetchResponse, type MaybeOptionalInit } from "openapi-fetch";
@@ -44,8 +48,10 @@ export class ApiError extends Error implements ProblemDetails {
   readonly instance?: string;
   /** The API's request ID (`x-request-id`), for support. Only on Problem Details responses. */
   readonly trace_id?: string;
+  /** How long to wait before trying again, from the response's `Retry-After` header. */
+  readonly retryAfterSeconds?: number;
 
-  constructor(problem: ProblemDetails, options?: { cause?: unknown }) {
+  constructor(problem: ProblemDetails, options?: { cause?: unknown; retryAfterSeconds?: number }) {
     // The message carries the status and title only, never a body or a URL with query data.
     super(problem.status > 0 ? `${problem.status} ${problem.title}` : problem.title, options);
     this.type = problem.type;
@@ -59,6 +65,9 @@ export class ApiError extends Error implements ProblemDetails {
     }
     if (problem.trace_id !== undefined) {
       this.trace_id = problem.trace_id;
+    }
+    if (options?.retryAfterSeconds !== undefined) {
+      this.retryAfterSeconds = options.retryAfterSeconds;
     }
   }
 }
@@ -120,6 +129,8 @@ export type ApiClientConfig = {
   /** The origin relative base URLs resolve against. Defaults to the page's origin. */
   origin?: string;
   fetch?: FetchFunction;
+  /** Called with every error response's `ApiError` before the call rejects. Never with network failures or aborts. */
+  onError?: (error: ApiError) => void;
 };
 
 /**
@@ -147,34 +158,53 @@ function statusTitle(response: Response): string {
   return response.statusText.trim() || `HTTP ${response.status}`;
 }
 
+/**
+ * RFC 9110 section 10.2.3: `Retry-After` is a number of seconds or an HTTP date. A date in the past
+ * means 0; anything else unreadable means no hint.
+ */
+export function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
+  const text = value?.trim() ?? "";
+  if (/^\d+$/.test(text)) {
+    return Number(text);
+  }
+  // An HTTP date always names its weekday and month; a bare number such as "-5" is not a date.
+  const date = /[a-z]/i.test(text) ? Date.parse(text) : Number.NaN;
+  return Number.isNaN(date) ? undefined : Math.max(0, Math.ceil((date - now) / 1000));
+}
+
 /** Reads the documented Problem Details members of an error response. Anything else in the body is ignored. */
 async function toApiError(response: Response): Promise<ApiError> {
   const generic: ProblemDetails = { type: HTTP_ERROR_TYPE, title: statusTitle(response), status: response.status };
+  const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"));
+  const options = retryAfterSeconds === undefined ? undefined : { retryAfterSeconds };
   if (!PROBLEM_TYPE.test(contentType(response))) {
-    return new ApiError(generic);
+    return new ApiError(generic, options);
   }
   let body: unknown;
   try {
     body = await response.json();
   } catch {
-    return new ApiError(generic);
+    return new ApiError(generic, options);
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return new ApiError(generic);
+    return new ApiError(generic, options);
   }
   const problem = body as Record<string, unknown>;
   const detail = optionalString(problem.detail);
   const instance = optionalString(problem.instance);
   const traceId = optionalString(problem.trace_id);
-  return new ApiError({
-    type: optionalString(problem.type) || HTTP_ERROR_TYPE,
-    title: optionalString(problem.title) || generic.title,
-    // RFC 7807 section 3.1: the status member is advisory; the HTTP status is authoritative.
-    status: response.status,
-    ...(detail === undefined ? {} : { detail }),
-    ...(instance === undefined ? {} : { instance }),
-    ...(traceId === undefined ? {} : { trace_id: traceId }),
-  });
+  return new ApiError(
+    {
+      type: optionalString(problem.type) || HTTP_ERROR_TYPE,
+      title: optionalString(problem.title) || generic.title,
+      // RFC 7807 section 3.1: the status member is advisory; the HTTP status is authoritative.
+      status: response.status,
+      ...(detail === undefined ? {} : { detail }),
+      ...(instance === undefined ? {} : { instance }),
+      ...(traceId === undefined ? {} : { trace_id: traceId }),
+    },
+    options,
+  );
 }
 
 /** Checks a 2xx body: empty, or valid JSON with a JSON content type. Never keeps a rejected body. */
@@ -225,7 +255,9 @@ export function createApiClient<Paths extends PathsObject = paths>(config: ApiCl
       throw new ApiError({ type: NETWORK_ERROR_TYPE, title: "Network request failed", status: 0 }, { cause: error });
     }
     if (!response.ok) {
-      throw await toApiError(response);
+      const error = await toApiError(response);
+      config.onError?.(error);
+      throw error;
     }
     return checkedBody(response);
   }
@@ -257,5 +289,24 @@ export function createApiClient<Paths extends PathsObject = paths>(config: ApiCl
   } as unknown as ApiClient<Paths>;
 }
 
+type ApiErrorListener = (error: ApiError) => void;
+
+const apiErrorListeners = new Set<ApiErrorListener>();
+
+/** Subscribes to every error response of the app's client (`apiClient`). Returns the unsubscribe function. */
+export function onApiError(listener: ApiErrorListener): () => void {
+  apiErrorListeners.add(listener);
+  return () => {
+    apiErrorListeners.delete(listener);
+  };
+}
+
 /** The app's client, pointed at `VITE_API_BASE_URL` or, when it is unset, the app's own origin. */
-export const apiClient = createApiClient({ baseUrl: import.meta.env.VITE_API_BASE_URL });
+export const apiClient = createApiClient({
+  baseUrl: import.meta.env.VITE_API_BASE_URL,
+  onError: (error) => {
+    for (const listener of apiErrorListeners) {
+      listener(error);
+    }
+  },
+});

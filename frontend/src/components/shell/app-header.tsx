@@ -14,6 +14,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { CommandPalette } from "./command-palette";
 import { LocaleSwitcher } from "./locale-switcher";
 import type { PageMeta } from "./page-meta";
+import { UserMenu } from "./user-menu";
 
 export function AppHeader({ page }: { page: PageMeta }) {
   const { t } = useTranslation();
@@ -42,6 +43,8 @@ export function AppHeader({ page }: { page: PageMeta }) {
         <CommandPalette />
         <LocaleSwitcher />
         <ThemeToggle />
+        <Separator orientation="vertical" className="mx-1 h-5!" />
+        <UserMenu />
       </div>
     </header>
   );

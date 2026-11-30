@@ -44,9 +44,10 @@ test.describe("Generated API client", () => {
       ]),
     });
 
-    // One probe per page load: switching the locale or the theme does not send it again.
+    // One probe per page load: switching the locale or the theme does not send it again. The only
+    // other API call is the route guard's session check.
     await monitor.idle();
-    expect(monitor.apiRequests()).toEqual([readinessUrl]);
+    expect(monitor.apiRequests().toSorted()).toEqual([readinessUrl, monitor.sessionUrl()].toSorted());
 
     // No new visible UI: the probe's result is never rendered, and the page passes the global audit.
     await expect(page.getByTestId("page-overview")).toBeVisible();
