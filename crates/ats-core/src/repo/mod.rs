@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use jiff::Timestamp;
 
 pub mod business_units;
+pub mod memberships;
 pub mod organizations;
 pub mod sessions;
 pub mod users;
@@ -22,6 +23,7 @@ const TENANT_FILTER: &str = "/*tenant*/";
 /// The query text to run: `query` itself, or, in a test-support build with the filter removed,
 /// `query` with every marked tenant filter replaced by a condition that is always true.
 fn tenant_sql(query: &'static str) -> Cow<'static, str> {
+    record_query(query);
     debug_assert!(
         query.contains(TENANT_FILTER),
         "a tenant query lacks its filter"
@@ -31,6 +33,15 @@ fn tenant_sql(query: &'static str) -> Cow<'static, str> {
         return Cow::Owned(without_tenant_filter(query));
     }
     Cow::Borrowed(query)
+}
+
+/// Notes that a repository query ran, so a test can prove it exercised every query of a module
+/// (`crate::testing::recorded_queries`). Does nothing outside the `test-support` build.
+fn record_query(query: &'static str) {
+    #[cfg(feature = "test-support")]
+    crate::testing::record_query(query);
+    #[cfg(not(feature = "test-support"))]
+    let _ = query;
 }
 
 /// Replaces every `/*tenant*/<column> = $1` with `$1::uuid IS NOT NULL`, which keeps `$1` bound.

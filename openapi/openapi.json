@@ -1,6 +1,117 @@
 {
   "components": {
     "schemas": {
+      "BrandingConfigBody": {
+        "additionalProperties": false,
+        "description": "A business unit's branding. Every member is optional; unknown members are rejected.",
+        "properties": {
+          "accent_color": {
+            "description": "A color as `#RRGGBB`.",
+            "type": "string"
+          },
+          "display_name": {
+            "description": "1 to 120 characters.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BusinessUnitBody": {
+        "description": "A business unit.",
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "archived_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "branding_config": {
+            "$ref": "#/components/schemas/BrandingConfigBody"
+          },
+          "country_code": {
+            "description": "ISO 3166-1 alpha-2. Selects the Country Pack.",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "currency_code": {
+            "description": "ISO 4217.",
+            "type": "string"
+          },
+          "distance_unit": {
+            "$ref": "#/components/schemas/DistanceUnitName"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "is_external_client": {
+            "description": "`true` when the unit is an RPO agency's external client.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tax_id": {
+            "description": "The organization tax ID for the country (EIN, VAT number, CNPJ, …), normalized, or\n`null`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "country_code",
+          "currency_code",
+          "distance_unit",
+          "is_external_client",
+          "branding_config",
+          "archived",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "BusinessUnitList": {
+        "description": "Business units the caller can read.",
+        "properties": {
+          "business_units": {
+            "description": "By name.",
+            "items": {
+              "$ref": "#/components/schemas/BusinessUnitBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "business_units"
+        ],
+        "type": "object"
+      },
+      "BusinessUnitRoleInfo": {
+        "description": "A business unit role.",
+        "properties": {
+          "edition": {
+            "$ref": "#/components/schemas/EditionName",
+            "description": "The edition that can assign it: `enterprise` for `client_reviewer`."
+          },
+          "id": {
+            "$ref": "#/components/schemas/BusinessUnitRoleName"
+          }
+        },
+        "required": [
+          "id",
+          "edition"
+        ],
+        "type": "object"
+      },
       "BusinessUnitRoleName": {
         "description": "A business unit membership role.",
         "enum": [
@@ -90,6 +201,68 @@
         ],
         "type": "object"
       },
+      "CreateBusinessUnit": {
+        "additionalProperties": false,
+        "description": "A new business unit.",
+        "properties": {
+          "branding_config": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BrandingConfigBody",
+                "description": "Default `{}`."
+              }
+            ]
+          },
+          "country_code": {
+            "description": "ISO 3166-1 alpha-2, uppercase.",
+            "type": "string"
+          },
+          "currency_code": {
+            "description": "ISO 4217. Defaults to the country's currency.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "distance_unit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DistanceUnitName",
+                "description": "Defaults to the country's distance unit."
+              }
+            ]
+          },
+          "is_external_client": {
+            "description": "Default `false`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "1 to 120 characters after trimming; unique per organization, case-insensitively, among\nactive units.",
+            "type": "string"
+          },
+          "tax_id": {
+            "description": "The organization tax ID of the country, validated by its Country Pack.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "country_code"
+        ],
+        "type": "object"
+      },
       "DistanceUnitName": {
         "description": "A distance unit.",
         "enum": [
@@ -109,6 +282,10 @@
       "FieldError": {
         "description": "One invalid field in a `validation-failed` response.",
         "properties": {
+          "code": {
+            "description": "A stable code the frontend translates, such as `tax_id.invalid_checksum`. Absent when the\nerror has none.",
+            "type": "string"
+          },
           "message": {
             "description": "`en-US`, safe to show to an end user. Never echoes the submitted value.",
             "type": "string"
@@ -313,6 +490,94 @@
         ],
         "type": "string"
       },
+      "Organization": {
+        "description": "The caller's organization.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "description": "Fixed at creation.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "OrganizationRoleInfo": {
+        "description": "An organization role.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/OrgRoleName"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "PermissionInfo": {
+        "description": "One row of the matrix.",
+        "properties": {
+          "api_key_grants": {
+            "description": "The API key grants that hold it: `admin`, or a business unit role in its unit.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "business_unit_roles": {
+            "description": "The business unit roles whose holders get it: organization-wide for an organization\npermission, in the membership's unit for a business unit permission.",
+            "items": {
+              "$ref": "#/components/schemas/BusinessUnitRoleName"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Such as `jobs.read`.",
+            "type": "string"
+          },
+          "organization_roles": {
+            "description": "For an organization permission, the organization roles that hold it (`member`: a member\nwithout any membership). For a business unit permission, the organization roles that\nhold it in every unit.",
+            "items": {
+              "$ref": "#/components/schemas/OrgRoleName"
+            },
+            "type": "array"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/PermissionScope"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "organization_roles",
+          "business_unit_roles",
+          "api_key_grants"
+        ],
+        "type": "object"
+      },
+      "PermissionScope": {
+        "description": "Where a permission is checked.",
+        "enum": [
+          "organization",
+          "business_unit"
+        ],
+        "type": "string"
+      },
       "ProblemDetails": {
         "description": "An RFC 7807 Problem Details body: the body of every error response\n(`application/problem+json`).",
         "properties": {
@@ -390,6 +655,38 @@
         ],
         "type": "string"
       },
+      "RoleMatrix": {
+        "description": "The built-in roles and what each may do. The same in both editions.",
+        "properties": {
+          "business_unit_roles": {
+            "description": "One per membership, for `member` users only.",
+            "items": {
+              "$ref": "#/components/schemas/BusinessUnitRoleInfo"
+            },
+            "type": "array"
+          },
+          "organization_roles": {
+            "description": "One per user.",
+            "items": {
+              "$ref": "#/components/schemas/OrganizationRoleInfo"
+            },
+            "type": "array"
+          },
+          "permissions": {
+            "description": "Every permission, in a fixed order.",
+            "items": {
+              "$ref": "#/components/schemas/PermissionInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "organization_roles",
+          "business_unit_roles",
+          "permissions"
+        ],
+        "type": "object"
+      },
       "SignInRequest": {
         "description": "Sign-in credentials.",
         "properties": {
@@ -428,6 +725,55 @@
         "required": [
           "id",
           "label"
+        ],
+        "type": "object"
+      },
+      "UpdateBusinessUnit": {
+        "additionalProperties": false,
+        "description": "Changes to a business unit. Every member is optional; a missing member keeps its value.",
+        "properties": {
+          "branding_config": {
+            "$ref": "#/components/schemas/BrandingConfigBody",
+            "description": "Replaces the whole branding object."
+          },
+          "country_code": {
+            "description": "Changing the country re-validates the tax ID under the new country; it does not change\nthe currency or the distance unit.",
+            "type": "string"
+          },
+          "currency_code": {
+            "type": "string"
+          },
+          "distance_unit": {
+            "$ref": "#/components/schemas/DistanceUnitName"
+          },
+          "is_external_client": {
+            "description": "Setting `false` while the unit has `client_reviewer` members is `409 conflict`.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tax_id": {
+            "description": "`null` removes the tax ID.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "UpdateOrganization": {
+        "additionalProperties": false,
+        "description": "The fields of the organization that may change. The slug never changes.",
+        "properties": {
+          "name": {
+            "description": "1 to 120 characters after trimming.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       }
@@ -693,6 +1039,503 @@
         ]
       }
     },
+    "/v1/business-units": {
+      "get": {
+        "description": "The units the caller can read, by name. Owners and admins see every unit; members see the\nunits of their memberships. `include_archived=true` needs `business_units.manage`.",
+        "operationId": "listBusinessUnits",
+        "parameters": [
+          {
+            "description": "Include archived units. Needs `business_units.manage`.",
+            "in": "query",
+            "name": "include_archived",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessUnitList"
+                }
+              }
+            },
+            "description": "The business units the caller can read."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Malformed Request: a query parameter has the wrong type."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: `include_archived=true` without `business_units.manage`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "List business units.",
+        "tags": [
+          "business-units"
+        ]
+      },
+      "post": {
+        "description": "Needs `business_units.manage`. A missing `currency_code` or `distance_unit` takes the\ndefault of the country's Country Pack; `tax_id` is validated and normalized by that pack.",
+        "operationId": "createBusinessUnit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBusinessUnit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessUnitBody"
+                }
+              }
+            },
+            "description": "The new business unit."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `business_units.manage`; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Conflict: another active business unit has this name."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Codes: `name.invalid_length`, `country_code.unknown`, `currency_code.unknown`, `tax_id.unsupported_kind`, `tax_id.invalid_format`, `tax_id.invalid_checksum`, `tax_id.invalid_value`, `branding_config.display_name.invalid_length`, `branding_config.accent_color.invalid_format`; or a field is missing, unknown, or of the wrong type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Create a business unit.",
+        "tags": [
+          "business-units"
+        ]
+      }
+    },
+    "/v1/business-units/{business_unit_id}": {
+      "get": {
+        "description": "Needs `business_unit.read` in the unit. An archived unit is visible only with\n`business_units.manage`.",
+        "operationId": "getBusinessUnit",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessUnitBody"
+                }
+              }
+            },
+            "description": "The business unit."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller may not read this unit."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such unit in the caller's organization, or it is archived and the caller lacks `business_units.manage`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "A business unit.",
+        "tags": [
+          "business-units"
+        ]
+      },
+      "patch": {
+        "description": "Needs `business_units.manage`. Any field may change; missing fields keep their values.",
+        "operationId": "updateBusinessUnit",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBusinessUnit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessUnitBody"
+                }
+              }
+            },
+            "description": "The business unit after the change."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `business_units.manage`; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such unit in the caller's organization."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Conflict: another active business unit has this name, or `is_external_client` becomes `false` while the unit has `client_reviewer` members."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed, with the codes of `createBusinessUnit`. A country change re-validates the stored tax ID."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Update a business unit.",
+        "tags": [
+          "business-units"
+        ]
+      }
+    },
+    "/v1/business-units/{business_unit_id}/archive": {
+      "post": {
+        "description": "Needs `business_units.manage`. Archived units are hidden from the switcher and refuse new\nmemberships; their data is kept. Archiving an archived unit changes nothing.",
+        "operationId": "archiveBusinessUnit",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessUnitBody"
+                }
+              }
+            },
+            "description": "The archived business unit."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `business_units.manage`; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such unit in the caller's organization."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Conflict: it is the organization's last active business unit."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Archive a business unit.",
+        "tags": [
+          "business-units"
+        ]
+      }
+    },
+    "/v1/business-units/{business_unit_id}/unarchive": {
+      "post": {
+        "description": "Needs `business_units.manage`. Unarchiving an active unit changes nothing.",
+        "operationId": "unarchiveBusinessUnit",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessUnitBody"
+                }
+              }
+            },
+            "description": "The active business unit."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `business_units.manage`; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such unit in the caller's organization."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Conflict: another active business unit has its name."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Unarchive a business unit.",
+        "tags": [
+          "business-units"
+        ]
+      }
+    },
     "/v1/countries": {
       "get": {
         "description": "Every officially assigned ISO 3166-1 alpha-2 code with its country pack, default currency\nand distance unit, and the kind of tax ID an organization has there. Needs no credential.",
@@ -857,6 +1700,180 @@
           "auth"
         ]
       }
+    },
+    "/v1/organization": {
+      "get": {
+        "description": "The caller's organization. Every signed-in user holds `organization.read`.",
+        "operationId": "getOrganization",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Organization"
+                }
+              }
+            },
+            "description": "The caller's organization."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `organization.read`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "The organization.",
+        "tags": [
+          "organization"
+        ]
+      },
+      "patch": {
+        "description": "Needs `organization.manage`. The slug cannot change.",
+        "operationId": "updateOrganization",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOrganization"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Organization"
+                }
+              }
+            },
+            "description": "The organization after the change."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `organization.manage`; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed: `name` is not 1 to 120 characters (`name.invalid_length`), or a field is missing, unknown, or of the wrong type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Rename the organization.",
+        "tags": [
+          "organization"
+        ]
+      }
+    },
+    "/v1/roles": {
+      "get": {
+        "description": "The built-in organization roles, business unit roles, and the permissions each holds.\nRead-only: roles cannot be edited. `client_reviewer` is listed in both editions and marked\n`enterprise`. Needs `roles.read`.",
+        "operationId": "getRoleMatrix",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleMatrix"
+                }
+              }
+            },
+            "description": "The role matrix."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `roles.read` (a member whose memberships are all `client_reviewer`)."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "The role matrix.",
+        "tags": [
+          "roles"
+        ]
+      }
     }
   },
   "tags": [
@@ -879,6 +1896,18 @@
     {
       "description": "Country reference data: packs, regional defaults, and tax ID kinds.",
       "name": "countries"
+    },
+    {
+      "description": "The caller's organization.",
+      "name": "organization"
+    },
+    {
+      "description": "Business units: subsidiaries, country offices, and external clients.",
+      "name": "business-units"
+    },
+    {
+      "description": "The built-in roles and the role matrix.",
+      "name": "roles"
     }
   ]
 }

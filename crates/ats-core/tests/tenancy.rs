@@ -263,7 +263,13 @@ async fn a_tenant_transaction_sees_only_its_organization_and_ends_cleanly() {
 
     let mut tx = TenantTx::begin(&pool, &acme_session.scope).await.unwrap();
     assert_eq!(tx.organization_id(), acme.organization_id);
-    let units = repo::business_units::list(&mut tx, true).await.unwrap();
+    let units = repo::business_units::list(
+        &mut tx,
+        &ats_core::auth::permissions::BusinessUnitFilter::All,
+        true,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         units.iter().map(|u| u.id).collect::<Vec<_>>(),
         [acme.business_unit_id]

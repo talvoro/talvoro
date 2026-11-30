@@ -1,15 +1,20 @@
 //! Tenant test fixtures. S1 has no API that creates users or changes their status, so tests use
 //! these system-scope helpers; they exist only in the `test-support` build.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use sqlx::PgPool;
 
 use crate::auth::password::{HashingFailed, PasswordHasher, Verification};
-use crate::auth::{OrgRole, UserStatus};
+use crate::auth::permissions::BusinessUnitRole;
+use crate::auth::sessions::SessionToken;
+use crate::auth::{OrgRole, SessionSettings, UserStatus};
 use crate::ids::{BusinessUnitId, OrganizationId, UserId};
-use crate::tenancy::SystemTx;
+use crate::repo::micros;
+use crate::tenancy::{SystemTx, TenantScope, TenantTx};
 
 static EXPLICIT_TENANT_FILTER_REMOVED: AtomicBool = AtomicBool::new(false);
 
@@ -23,6 +28,23 @@ pub fn remove_explicit_tenant_filter() {
 /// Whether [`remove_explicit_tenant_filter`] was called in this process.
 pub fn explicit_tenant_filter_removed() -> bool {
     EXPLICIT_TENANT_FILTER_REMOVED.load(Ordering::SeqCst)
+}
+
+static RECORDED_QUERIES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+
+pub(crate) fn record_query(query: &'static str) {
+    RECORDED_QUERIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(query);
+}
+
+/// Every repository query text that ran in this process so far.
+pub fn recorded_queries() -> BTreeSet<&'static str> {
+    RECORDED_QUERIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 /// Creates an organization with `slug` and one business unit (`US`). Returns both IDs.
@@ -149,6 +171,178 @@ pub async fn snapshot(pool: &PgPool, table: &str) -> Vec<String> {
     .expect("snapshot");
     tx.commit().await.expect("commit");
     rows
+}
+
+/// Gives a member user a role in a business unit, as the team API will. Fails (panics) when the
+/// database rejects it, for example a user and unit of different organizations.
+pub async fn insert_membership(
+    pool: &PgPool,
+    organization_id: OrganizationId,
+    user_id: UserId,
+    business_unit_id: BusinessUnitId,
+    role: BusinessUnitRole,
+) {
+    try_insert_membership(pool, organization_id, user_id, business_unit_id, role)
+        .await
+        .expect("insert membership");
+}
+
+/// [`insert_membership`], returning the database's answer.
+pub async fn try_insert_membership(
+    pool: &PgPool,
+    organization_id: OrganizationId,
+    user_id: UserId,
+    business_unit_id: BusinessUnitId,
+    role: BusinessUnitRole,
+) -> Result<(), sqlx::Error> {
+    let mut tx = SystemTx::begin(pool).await.expect("begin");
+    sqlx::query(
+        "INSERT INTO business_unit_memberships
+             (organization_id, user_id, business_unit_id, role, created_at)
+         VALUES ($1, $2, $3, $4, now())",
+    )
+    .bind(organization_id.as_uuid())
+    .bind(user_id.as_uuid())
+    .bind(business_unit_id.as_uuid())
+    .bind(role.as_str())
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await.expect("commit");
+    Ok(())
+}
+
+/// Sets a business unit's `archived_at` (now) or clears it, and its `is_external_client`.
+pub async fn set_business_unit_state(
+    pool: &PgPool,
+    business_unit_id: BusinessUnitId,
+    archived: bool,
+    is_external_client: bool,
+) {
+    let mut tx = SystemTx::begin(pool).await.expect("begin");
+    sqlx::query(
+        "UPDATE business_units
+         SET archived_at = CASE WHEN $2 THEN now() END, is_external_client = $3
+         WHERE id = $1",
+    )
+    .bind(business_unit_id.as_uuid())
+    .bind(archived)
+    .bind(is_external_client)
+    .execute(tx.conn())
+    .await
+    .expect("update business unit");
+    tx.commit().await.expect("commit");
+}
+
+/// Stores a new session for a user, created at `now` with the default lifetimes, without a
+/// sign-in (no Argon2id). Returns its token.
+pub async fn insert_session(
+    pool: &PgPool,
+    organization_id: OrganizationId,
+    user_id: UserId,
+    now: jiff::Timestamp,
+) -> SessionToken {
+    let token = SessionToken::generate();
+    let (idle, absolute) = crate::auth::sessions::expiries(now, now, &SessionSettings::default());
+    let mut tx = SystemTx::begin(pool).await.expect("begin");
+    sqlx::query(
+        "INSERT INTO sessions (id, organization_id, user_id, token_hash, created_at, last_seen_at,
+             idle_expires_at, absolute_expires_at)
+         VALUES ($1, $2, $3, $4, to_timestamp($5::float8 / 1000000),
+             to_timestamp($5::float8 / 1000000), to_timestamp($6::float8 / 1000000),
+             to_timestamp($7::float8 / 1000000))",
+    )
+    .bind(uuid::Uuid::new_v4())
+    .bind(organization_id.as_uuid())
+    .bind(user_id.as_uuid())
+    .bind(&token.hash()[..])
+    .bind(micros(now))
+    .bind(micros(idle))
+    .bind(micros(absolute))
+    .execute(tx.conn())
+    .await
+    .expect("insert session");
+    tx.commit().await.expect("commit");
+    token
+}
+
+/// A tenant transaction of `organization_id`, as `AuthContext` opens one.
+pub async fn tenant_tx(pool: &PgPool, organization_id: OrganizationId) -> TenantTx {
+    TenantTx::begin(pool, &TenantScope::new(organization_id))
+        .await
+        .expect("begin")
+}
+
+/// A tenant transaction of `organization_id` in which row-level security lets every row
+/// through, so that only the repositories' explicit filters separate organizations and units.
+/// Proves those filters through the repository API (REL-01).
+pub async fn tenant_tx_without_row_level_security(
+    pool: &PgPool,
+    organization_id: OrganizationId,
+) -> TenantTx {
+    let mut tx = tenant_tx(pool, organization_id).await;
+    sqlx::query("SELECT set_config('talvoro.system_access', 'on', true)")
+        .execute(tx.conn())
+        .await
+        .expect("open row-level security");
+    tx
+}
+
+/// How many rows of `table` the transaction sees.
+pub async fn count_rows(tx: &mut TenantTx, table: &str) -> i64 {
+    assert!(
+        table.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+        "a plain table name"
+    );
+    sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+        .fetch_one(tx.conn())
+        .await
+        .expect("count rows")
+}
+
+/// A digest of every tenant table, per table and organization, read in system scope: an MD5 of
+/// the organization's rows of that table in a fixed order. Comparing two digests shows whether
+/// any tenant row changed.
+pub async fn tenant_digest(
+    pool: &PgPool,
+) -> std::collections::BTreeMap<(String, uuid::Uuid), String> {
+    let tables = tenant_tables(pool).await;
+    let mut tx = SystemTx::begin(pool).await.expect("begin");
+    let mut digest = std::collections::BTreeMap::new();
+    for table in tables {
+        let owner = if table == "organizations" {
+            "id"
+        } else {
+            "organization_id"
+        };
+        let rows: Vec<(uuid::Uuid, String)> = sqlx::query_as(&format!(
+            "SELECT {owner}, md5(string_agg(row_to_json(t)::text, ',' ORDER BY row_to_json(t)::text))
+             FROM {table} t GROUP BY {owner}"
+        ))
+        .fetch_all(tx.conn())
+        .await
+        .expect("digest a tenant table");
+        for (organization, md5) in rows {
+            digest.insert((table.clone(), organization), md5);
+        }
+    }
+    tx.commit().await.expect("commit");
+    digest
+}
+
+/// Every table of the `public` schema that holds tenant rows: each table with an
+/// `organization_id` column, and `organizations`. Sorted.
+pub async fn tenant_tables(pool: &PgPool) -> Vec<String> {
+    let mut tables: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.columns
+         WHERE table_schema = 'public' AND column_name = 'organization_id'",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("list tenant tables");
+    tables.push("organizations".to_owned());
+    tables.sort();
+    tables.dedup();
+    tables
 }
 
 /// Wraps a [`PasswordHasher`] and counts verifications.

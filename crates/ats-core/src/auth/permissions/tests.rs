@@ -1,0 +1,278 @@
+use std::collections::BTreeMap;
+
+use proptest::prelude::*;
+
+use super::*;
+use crate::testing::spec_matrix;
+
+fn unit_ids(n: usize) -> Vec<BusinessUnitId> {
+    (0..n).map(|_| BusinessUnitId::new()).collect()
+}
+
+fn role() -> impl Strategy<Value = OrgRole> {
+    prop::sample::select(OrgRole::ALL.to_vec())
+}
+
+fn unit_role() -> impl Strategy<Value = BusinessUnitRole> {
+    prop::sample::select(BusinessUnitRole::ALL.to_vec())
+}
+
+/// AC 2: the snapshot of the matrix. Any change to [`MATRIX`] changes this file in review.
+#[test]
+fn the_matrix_matches_its_snapshot() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/auth/permissions/role_matrix.snapshot"
+    );
+    let rendered = render_matrix();
+    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+        std::fs::write(path, &rendered).expect("write the snapshot");
+    }
+    let committed = std::fs::read_to_string(path).expect("read the snapshot");
+    assert_eq!(
+        rendered, committed,
+        "the role matrix changed; review it and run with UPDATE_SNAPSHOTS=1"
+    );
+}
+
+#[test]
+fn the_matrix_has_one_row_per_permission_in_the_spec_order() {
+    let expected: Vec<Permission> = OrgPermission::ALL
+        .into_iter()
+        .map(Permission::Organization)
+        .chain(
+            UnitPermission::ALL
+                .into_iter()
+                .map(Permission::BusinessUnit),
+        )
+        .collect();
+    let rows: Vec<Permission> = MATRIX.iter().map(|row| row.permission).collect();
+    assert_eq!(rows, expected);
+}
+
+/// AC 3, one assertion per matrix row and principal kind: owners, admins, a member without a
+/// membership, and a member with each business unit role, against the spec's table.
+#[test]
+fn every_row_grants_exactly_what_the_spec_table_says() {
+    let [unit, other] = unit_ids(2).try_into().unwrap();
+    for permission in OrgPermission::ALL {
+        for org_role in [OrgRole::Owner, OrgRole::Admin] {
+            assert_eq!(
+                Permissions::for_user(org_role, &BTreeMap::new()).has(permission),
+                spec_matrix::user_holds(org_role, &[], permission),
+                "{org_role:?} {permission:?}"
+            );
+        }
+        assert_eq!(
+            Permissions::for_user(OrgRole::Member, &BTreeMap::new()).has(permission),
+            spec_matrix::user_holds(OrgRole::Member, &[], permission),
+            "member without membership, {permission:?}"
+        );
+        for role in BusinessUnitRole::ALL {
+            let memberships = BTreeMap::from([(unit, role)]);
+            assert_eq!(
+                Permissions::for_user(OrgRole::Member, &memberships).has(permission),
+                spec_matrix::user_holds(OrgRole::Member, &[role], permission),
+                "member {role:?}, {permission:?}"
+            );
+        }
+    }
+    for permission in UnitPermission::ALL {
+        for org_role in [OrgRole::Owner, OrgRole::Admin] {
+            let held = Permissions::for_user(org_role, &BTreeMap::new());
+            assert!(held.has_in(unit, permission), "{org_role:?} {permission:?}");
+            assert_eq!(held.require_in(other, permission), Ok(()));
+        }
+        assert!(!Permissions::for_user(OrgRole::Member, &BTreeMap::new()).has_in(unit, permission));
+        for role in BusinessUnitRole::ALL {
+            let held = Permissions::for_user(OrgRole::Member, &BTreeMap::from([(unit, role)]));
+            let expected = spec_matrix::unit_role_holds(role, permission);
+            assert_eq!(
+                held.has_in(unit, permission),
+                expected,
+                "{role:?} {permission:?}"
+            );
+            assert_eq!(
+                held.require_in(unit, permission),
+                if expected {
+                    Ok(())
+                } else {
+                    Err(AuthError::Forbidden)
+                }
+            );
+            // Never in a unit without the membership.
+            assert_eq!(
+                held.require_in(other, permission),
+                Err(AuthError::Forbidden),
+                "{role:?} {permission:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn require_answers_forbidden_exactly_when_the_permission_is_missing() {
+    let member = Permissions::for_user(OrgRole::Member, &BTreeMap::new());
+    assert_eq!(member.require(OrgPermission::OrganizationRead), Ok(()));
+    assert_eq!(
+        member.require(OrgPermission::BusinessUnitsManage),
+        Err(AuthError::Forbidden)
+    );
+    let admin = Permissions::for_user(OrgRole::Admin, &BTreeMap::new());
+    assert_eq!(admin.require(OrgPermission::BusinessUnitsManage), Ok(()));
+    assert_eq!(
+        admin.require(OrgPermission::OwnersManage),
+        Err(AuthError::Forbidden)
+    );
+}
+
+#[test]
+fn client_reviewers_alone_lose_the_directory_and_the_roles_page() {
+    let [a, b] = unit_ids(2).try_into().unwrap();
+    let only = Permissions::for_user(
+        OrgRole::Member,
+        &BTreeMap::from([(a, ClientReviewer), (b, ClientReviewer)]),
+    );
+    assert!(only.has(OrgPermission::OrganizationRead));
+    assert!(!only.has(OrgPermission::UsersRead));
+    assert!(!only.has(OrgPermission::RolesRead));
+    let mixed = Permissions::for_user(
+        OrgRole::Member,
+        &BTreeMap::from([(a, ClientReviewer), (b, Interviewer)]),
+    );
+    assert!(mixed.has(OrgPermission::UsersRead));
+    assert!(mixed.has(OrgPermission::RolesRead));
+}
+
+#[test]
+fn visible_units_are_every_unit_for_owners_and_admins_and_the_memberships_otherwise() {
+    let [a, b] = unit_ids(2).try_into().unwrap();
+    assert_eq!(
+        Permissions::for_user(OrgRole::Owner, &BTreeMap::new()).visible_business_units(),
+        BusinessUnitFilter::All
+    );
+    assert_eq!(
+        Permissions::for_api_key(&ApiKeyGrant::OrganizationAdmin).visible_business_units(),
+        BusinessUnitFilter::All
+    );
+    let member = Permissions::for_user(
+        OrgRole::Member,
+        &BTreeMap::from([(a, Interviewer), (b, ClientReviewer)]),
+    );
+    assert_eq!(
+        member.visible_business_units(),
+        BusinessUnitFilter::Only(BTreeSet::from([a, b]))
+    );
+    assert_eq!(
+        Permissions::for_user(OrgRole::Member, &BTreeMap::new()).visible_business_units(),
+        BusinessUnitFilter::Only(BTreeSet::new())
+    );
+}
+
+#[test]
+fn api_keys_follow_the_spec_rules() {
+    let [unit, other] = unit_ids(2).try_into().unwrap();
+    let admin_key = Permissions::for_api_key(&ApiKeyGrant::OrganizationAdmin);
+    for permission in OrgPermission::ALL {
+        assert_eq!(
+            admin_key.has(permission),
+            spec_matrix::admin_key_holds(permission),
+            "{permission:?}"
+        );
+    }
+    for permission in UnitPermission::ALL {
+        assert!(admin_key.has_in(unit, permission));
+    }
+    for role in [Recruiter, HiringManager, Interviewer] {
+        let key = Permissions::for_api_key(&ApiKeyGrant::BusinessUnit {
+            business_unit_id: unit,
+            role,
+        });
+        for permission in OrgPermission::ALL {
+            assert_eq!(
+                key.has(permission),
+                spec_matrix::unit_key_holds(permission),
+                "{role:?} {permission:?}"
+            );
+        }
+        for permission in UnitPermission::ALL {
+            assert_eq!(
+                key.has_in(unit, permission),
+                spec_matrix::unit_role_holds(role, permission)
+            );
+            assert!(!key.has_in(other, permission));
+        }
+        assert_eq!(
+            key.visible_business_units(),
+            BusinessUnitFilter::Only(BTreeSet::from([unit]))
+        );
+    }
+}
+
+#[test]
+fn api_key_grants_in_the_matrix_agree_with_for_api_key() {
+    let unit = BusinessUnitId::new();
+    for row in &MATRIX {
+        let grants = api_key_grants(row.permission);
+        let admin_key = Permissions::for_api_key(&ApiKeyGrant::OrganizationAdmin);
+        let holds = |held: &Permissions| match row.permission {
+            Permission::Organization(p) => held.has(p),
+            Permission::BusinessUnit(p) => held.has_in(unit, p),
+        };
+        assert_eq!(grants.contains(&"admin"), holds(&admin_key), "{row:?}");
+        for role in [Recruiter, HiringManager, Interviewer] {
+            let key = Permissions::for_api_key(&ApiKeyGrant::BusinessUnit {
+                business_unit_id: unit,
+                role,
+            });
+            assert_eq!(
+                grants.contains(&role.as_str()),
+                holds(&key),
+                "{row:?} {role:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn business_unit_roles_round_trip_and_only_client_reviewer_is_enterprise() {
+    for role in BusinessUnitRole::ALL {
+        assert_eq!(BusinessUnitRole::parse(role.as_str()), Some(role));
+        assert_eq!(
+            role.edition() == Edition::Enterprise,
+            role == ClientReviewer
+        );
+    }
+    assert_eq!(BusinessUnitRole::parse("owner"), None);
+}
+
+proptest! {
+    /// For random members with random memberships, every permission in every unit (their own
+    /// and others) agrees with the spec's table.
+    #[test]
+    fn random_principals_agree_with_the_spec_table(
+        org_role in role(),
+        roles in prop::collection::vec(unit_role(), 0..4),
+        probes in 1usize..3,
+    ) {
+        let units = unit_ids(roles.len() + probes);
+        let memberships: BTreeMap<_, _> = units.iter().copied().zip(roles.iter().copied()).collect();
+        let held = Permissions::for_user(org_role, &memberships);
+        let membership_roles: Vec<_> = if org_role == OrgRole::Member { roles.clone() } else { Vec::new() };
+        for permission in OrgPermission::ALL {
+            prop_assert_eq!(
+                held.has(permission),
+                spec_matrix::user_holds(org_role, &membership_roles, permission)
+            );
+        }
+        for unit in &units {
+            let role = memberships.get(unit).copied().filter(|_| org_role == OrgRole::Member);
+            for permission in UnitPermission::ALL {
+                prop_assert_eq!(
+                    held.has_in(*unit, permission),
+                    spec_matrix::user_holds_in(org_role, role, permission)
+                );
+            }
+        }
+    }
+}

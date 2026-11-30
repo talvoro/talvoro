@@ -43,7 +43,14 @@ async fn variant(Path(name): Path<String>) -> Result<(), ApiError> {
         "malformed-request" => ApiError::MalformedRequest,
         "unsupported-media-type" => ApiError::UnsupportedMediaType,
         "payload-too-large" => ApiError::PayloadTooLarge,
-        "validation-failed" => ApiError::Validation(vec![FieldError::new("/x", "Bad.")]),
+        "validation-failed" => ApiError::Validation(vec![
+            FieldError::new("/x", "Bad."),
+            FieldError::with_code("/tax_id", "tax_id.invalid_checksum", "Wrong check digits."),
+        ]),
+        "forbidden" => ApiError::Forbidden,
+        "conflict" => ApiError::Conflict {
+            detail: "Archiving the last active business unit is not allowed.",
+        },
         "rate-limited" => ApiError::RateLimited {
             retry_after: Duration::from_secs(30),
         },
@@ -87,6 +94,8 @@ async fn every_api_error_variant_has_its_documented_type_title_and_status() {
         ("unsupported-media-type", "Unsupported Media Type", 415),
         ("payload-too-large", "Payload Too Large", 413),
         ("validation-failed", "Validation Failed", 422),
+        ("forbidden", "Forbidden", 403),
+        ("conflict", "Conflict", 409),
         ("rate-limited", "Rate Limited", 429),
         ("budget-exhausted", "Budget Exhausted", 429),
         ("not-ready", "Not Ready", 503),
@@ -110,6 +119,17 @@ async fn every_api_error_variant_has_its_documented_type_title_and_status() {
     assert_eq!(budget.headers["retry-after"], "3600");
     let validation = get_uri(&router, "/variant/validation-failed").await.json();
     assert_eq!(validation["errors"][0]["pointer"], "/x");
+    // `code` is optional and additive (spec §4).
+    assert!(
+        validation["errors"][0].get("code").is_none(),
+        "{validation}"
+    );
+    assert_eq!(validation["errors"][1]["code"], "tax_id.invalid_checksum");
+    let conflict = get_uri(&router, "/variant/conflict").await.json();
+    assert_eq!(
+        conflict["detail"],
+        "Archiving the last active business unit is not allowed."
+    );
 }
 
 #[tokio::test]
