@@ -1,0 +1,205 @@
+//! Spec §6 S6, AC 1 and AC 4: `SmtpSender` against the Mailpit harness on the loopback
+//! interface (`MAILPIT_SMTP_PORT`, `MAILPIT_HTTP_PORT`). Messages are found by their unique
+//! `Message-ID`, never as "the latest message", so parallel runs never read each other's mail.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ats_core::ai::ManualClock;
+use ats_core::email::{
+    EmailError, EmailSender, EmailTag, IDEMPOTENCY_HEADER, IdempotencyKey, Mailbox, OutboundEmail,
+    SmtpSender, SmtpSettings, SmtpTls,
+};
+use ats_core::testing::mailpit::{Mailpit, MailpitAddress};
+use uuid::Uuid;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn from() -> Mailbox {
+    Mailbox::with_name("no-reply@talvoro.test", "Talvoro Notifications").unwrap()
+}
+
+/// AC 1: a text and HTML message arrives with its recipients, subject, both parts, the
+/// configured sender, and the idempotency header.
+#[tokio::test]
+async fn a_message_with_text_and_html_arrives_in_mailpit() {
+    let mailpit = Mailpit::from_env();
+    let sender = SmtpSender::new(&mailpit.smtp_settings(), from()).unwrap();
+    let key = format!("invite-{}", Uuid::new_v4().simple());
+    let subject = "Interview with Ana Souza — Monday 10:00";
+    let email = OutboundEmail::new(
+        vec![
+            Mailbox::with_name("ana.souza@example.com", "Ana Souza").unwrap(),
+            Mailbox::new("joao@example.com.br").unwrap(),
+        ],
+        subject,
+        "Hello Ana,\nyour interview is on Monday at 10:00.",
+        IdempotencyKey::new(&key).unwrap(),
+    )
+    .unwrap()
+    .with_html_body("<p>Hello Ana,</p><p>your interview is on <b>Monday</b> at 10:00.</p>")
+    .with_reply_to(Mailbox::with_name("recruiter@example.com", "Rita, Recruiter").unwrap())
+    .with_tags(vec![EmailTag::new("kind", "interview_invite").unwrap()]);
+
+    let sent = sender.send(email).await.expect("sent through Mailpit");
+    assert!(sent.message_id.ends_with("@talvoro.test"), "{sent:?}");
+
+    let message = mailpit.find_by_message_id(&sent.message_id, WAIT).await;
+    assert_eq!(message.message_id, sent.message_id);
+    assert_eq!(
+        message.from,
+        MailpitAddress::new("Talvoro Notifications", "no-reply@talvoro.test")
+    );
+    assert_eq!(
+        message.to,
+        vec![
+            MailpitAddress::new("Ana Souza", "ana.souza@example.com"),
+            MailpitAddress::new("", "joao@example.com.br"),
+        ]
+    );
+    assert_eq!(
+        message.reply_to,
+        vec![MailpitAddress::new(
+            "Rita, Recruiter",
+            "recruiter@example.com"
+        )]
+    );
+    assert_eq!(message.subject, subject);
+    // SMTP sends CRLF line endings.
+    assert_eq!(
+        message.text.replace("\r\n", "\n").trim_end(),
+        "Hello Ana,\nyour interview is on Monday at 10:00."
+    );
+    assert_eq!(
+        message.html.trim_end(),
+        "<p>Hello Ana,</p><p>your interview is on <b>Monday</b> at 10:00.</p>"
+    );
+    assert_eq!(message.header(IDEMPOTENCY_HEADER), vec![key.as_str()]);
+    assert_eq!(
+        message.header("Message-Id"),
+        vec![format!("<{}>", sent.message_id).as_str()]
+    );
+    assert!(
+        message
+            .header("Content-Type")
+            .first()
+            .is_some_and(|v| v.starts_with("multipart/alternative")),
+        "{:?}",
+        message.header("Content-Type")
+    );
+}
+
+/// A pt-BR message with accents and an emoji in the subject, the display names and both
+/// parts: Mailpit decodes every one of them back to the input, and `Date` comes from the
+/// injected clock.
+#[tokio::test]
+async fn a_pt_br_message_with_accents_and_an_emoji_round_trips() {
+    let mailpit = Mailpit::from_env();
+    let clock = Arc::new(ManualClock::new(
+        jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+    ));
+    let from = Mailbox::with_name("no-reply@talvoro.test", "Talvoro Notificações 📬").unwrap();
+    let sender = SmtpSender::new(&mailpit.smtp_settings(), from)
+        .unwrap()
+        .with_clock(clock);
+    let subject = "Convite: entrevista com João Araújo — segunda-feira às 10h 🎉";
+    let text = "Olá, João!\nSua entrevista é na segunda-feira às 10h.\nAté lá 👋";
+    let html = "<p>Olá, <b>João</b>!</p><p>Sua entrevista é na segunda-feira às 10h. 🎉</p>";
+    let email = OutboundEmail::new(
+        vec![Mailbox::with_name("joao.araujo@example.com.br", "João Araújo 🎓").unwrap()],
+        subject,
+        text,
+        IdempotencyKey::new(&format!("convite-{}", Uuid::new_v4().simple())).unwrap(),
+    )
+    .unwrap()
+    .with_html_body(html);
+
+    let sent = sender.send(email).await.expect("sent through Mailpit");
+    let message = mailpit.find_by_message_id(&sent.message_id, WAIT).await;
+    assert_eq!(message.subject, subject);
+    assert_eq!(
+        message.from,
+        MailpitAddress::new("Talvoro Notificações 📬", "no-reply@talvoro.test")
+    );
+    assert_eq!(
+        message.to,
+        vec![MailpitAddress::new(
+            "João Araújo 🎓",
+            "joao.araujo@example.com.br"
+        )]
+    );
+    assert_eq!(message.text, text);
+    assert_eq!(message.html, html);
+    assert_eq!(
+        message.header("Date"),
+        vec!["Fri, 15 Jan 2027 08:00:00 +0000"]
+    );
+    assert_eq!(message.header("Mime-Version"), vec!["1.0"]);
+}
+
+/// A text-only message is a single `text/plain` part, and two sends get distinct IDs.
+#[tokio::test]
+async fn a_text_only_message_arrives_and_every_message_id_is_unique() {
+    let mailpit = Mailpit::from_env();
+    let sender = SmtpSender::new(&mailpit.smtp_settings(), from()).unwrap();
+    let key = IdempotencyKey::new(&format!("reset-{}", Uuid::new_v4().simple())).unwrap();
+    let email = || {
+        OutboundEmail::new(
+            vec![Mailbox::new("ana@example.com").unwrap()],
+            "Reset your password",
+            "Use this link to reset your password.",
+            key.clone(),
+        )
+        .unwrap()
+    };
+
+    let first = sender.send(email()).await.unwrap();
+    let second = sender.send(email()).await.unwrap();
+    assert_ne!(first.message_id, second.message_id);
+
+    let message = mailpit.find_by_message_id(&first.message_id, WAIT).await;
+    assert_eq!(
+        message.text.trim_end(),
+        "Use this link to reset your password."
+    );
+    assert_eq!(message.html, "");
+    assert!(
+        message
+            .header("Content-Type")
+            .first()
+            .is_some_and(|v| v.starts_with("text/plain")),
+        "{:?}",
+        message.header("Content-Type")
+    );
+    mailpit.find_by_message_id(&second.message_id, WAIT).await;
+}
+
+/// AC 4: with nothing listening on the SMTP port, `send` returns `Unavailable`. The port is
+/// bound but not listening for the whole test, so no other process can take it.
+#[tokio::test]
+async fn an_unreachable_smtp_server_is_unavailable() {
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let port = reserved.local_addr().unwrap().port();
+    let settings = SmtpSettings {
+        host: "127.0.0.1".to_owned(),
+        port,
+        tls: SmtpTls::None,
+        credentials: None,
+        timeout: Duration::from_secs(5),
+    };
+    let sender = SmtpSender::new(&settings, from()).unwrap();
+    let email = OutboundEmail::new(
+        vec![Mailbox::new("ana@example.com").unwrap()],
+        "Hi",
+        "body",
+        IdempotencyKey::new("unreachable-1").unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        sender.send(email).await.unwrap_err(),
+        EmailError::Unavailable
+    );
+    drop(reserved);
+}

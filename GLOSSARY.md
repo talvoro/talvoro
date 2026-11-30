@@ -52,3 +52,10 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Transient failure**: a provider rate limit, outage, or timeout. The gateway retries it at most twice with exponential backoff and jitter on the injectable clock.
 - **Request snapshot**: the committed JSON body a provider adapter must send for a fixed test request, with the delimiter nonce replaced by `NONCE`. A contract test fails when the body changes.
 - **Billed usage**: the tokens a provider reports for one request, including a request that then failed. The gateway caps each report and settles it against the budget, so a failure never hides spent tokens.
+- **Mailbox**: a validated email address with an optional display name. Its `Debug` output is redacted, and it never appears in a log line.
+- **Sender address (`EMAIL_FROM`)**: the configured `From` mailbox of every message. Callers never choose it.
+- **Message-ID**: the unique `<random>@<sender domain>` header that every outgoing message carries. Tests find a message by it, and logs record it.
+- **Talvoro idempotency header**: `X-Talvoro-Idempotency-Key`, the header that carries a message's idempotency key. Resend also receives the key as its `Idempotency-Key` request header.
+- **Header injection**: smuggling extra headers into a message through a CR or LF in a header value. Talvoro rejects such values when they are constructed, before any connection.
+- **Mailpit harness**: the test helper that sends through the SMTP sender to a local Mailpit (`127.0.0.1:$MAILPIT_SMTP_PORT`) and finds the message through Mailpit's search API by its unique Message-ID, waiting with a bounded deadline instead of a sleep.
+- **Recording email sender**: the in-memory fake email sender. It keeps sent messages in order for assertions and is the default in unit tests.

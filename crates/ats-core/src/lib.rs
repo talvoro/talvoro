@@ -3,6 +3,7 @@
 pub mod ai;
 pub mod config;
 pub mod db;
+pub mod email;
 pub mod secret;
 #[cfg(feature = "test-support")]
 pub mod testing;

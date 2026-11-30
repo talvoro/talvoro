@@ -1,4 +1,7 @@
-//! Test helpers: throwaway PostgreSQL databases. Enabled with the `test-support` feature.
+//! Test helpers: throwaway PostgreSQL databases and the Mailpit harness. Enabled with the
+//! `test-support` feature.
+
+pub mod mailpit;
 
 use std::str::FromStr;
 
