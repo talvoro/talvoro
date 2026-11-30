@@ -240,8 +240,9 @@ test.describe("Auth shells", () => {
       }
       await expect(page).toHaveURL(route.path);
 
-      // AC-A3 / D2: the submit sends nothing at all, to the API or anywhere else.
-      await page.waitForLoadState("networkidle");
+      // AC-A3 / D2: the submit sends nothing at all, to the API or anywhere else. A request the
+      // submit started is recorded before the notice renders; waiting for idle lets it complete.
+      await app.monitor.idle();
       expect(app.monitor.requests.slice(requestsBefore), "requests on a valid submit").toEqual([]);
       await app.expectGlobalCriteria(route.titleKey);
       await screenshot(page, `auth-${route.key}-submitted-${testInfo.project.name}.png`, (name) =>
