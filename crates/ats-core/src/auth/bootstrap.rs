@@ -13,7 +13,7 @@ use sqlx::PgPool;
 use crate::auth::password::PasswordHasher;
 use crate::auth::validate::{self, Invalid};
 use crate::auth::{OrgRole, UserStatus};
-use crate::country_packs::CountryCode;
+use crate::country_packs::{CountryCode, CountryPackRegistry};
 use crate::db::DbError;
 use crate::ids::{BusinessUnitId, OrganizationId, UserId};
 use crate::repo::micros;
@@ -127,7 +127,7 @@ pub async fn bootstrap(
     let organization_id = OrganizationId::new();
     let business_unit_id = BusinessUnitId::new();
     let owner_id = UserId::new();
-    let defaults = valid.country.defaults();
+    let defaults = CountryPackRegistry::for_country(valid.country).defaults(valid.country);
     let mut tx = SystemTx::begin(pool).await?;
     let inserted: Option<uuid::Uuid> = sqlx::query_scalar(INSERT_ORGANIZATION)
         .bind(organization_id.as_uuid())

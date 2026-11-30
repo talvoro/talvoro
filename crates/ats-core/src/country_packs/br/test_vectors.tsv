@@ -1,0 +1,43 @@
+# Published test vectors for the CPF and CNPJ check digits. Columns: kind, expected result
+# (`valid` or `invalid_checksum`), value as published. One tab between columns.
+# Sources, retrieved 2026-11-30:
+# - [stdnum-cpf] python-stdnum 2.1, stdnum/br/cpf.py, module doctest,
+#   https://github.com/arthurdejong/python-stdnum/blob/2.1/stdnum/br/cpf.py
+# - [stdnum-cnpj] python-stdnum 2.1, tests/test_br_cnpj.doctest, "numbers that have been found
+#   online", https://github.com/arthurdejong/python-stdnum/blob/2.1/tests/test_br_cnpj.doctest
+# - [rfb-alnum] Receita Federal do Brasil, "Cálculo do DV do CNPJ Alfanumérico", the worked
+#   example of the alphanumeric CNPJ, https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/documentos-tecnicos/cnpj
+# [stdnum-cpf]
+cpf	valid	390.533.447-05
+cpf	invalid_checksum	231.002.999-00
+# [rfb-alnum]
+cnpj	valid	12.ABC.345/01DE-35
+# [stdnum-cnpj]
+cnpj	valid	07.195.358/0001-66
+cnpj	valid	08.807.432/0001-10
+cnpj	valid	11.015.248/0001-42
+cnpj	valid	11.017.153/0001-68
+cnpj	valid	11.017.153/0002-49
+cnpj	valid	11.017.153/0003-20
+cnpj	valid	11.017.153/0005-91
+cnpj	valid	11.980.459/0001-15
+cnpj	valid	14.847.283/0001-16
+cnpj	valid	14.847.283/0002-05
+cnpj	valid	14.847.283/0003-88
+cnpj	valid	14.847.283/0004-69
+cnpj	valid	14.847.283/0005-40
+cnpj	valid	16.727.230.0001-97
+cnpj	valid	18.090.575/0001-08
+cnpj	valid	18.090.575/0002-99
+cnpj	valid	18.090.575/0003-70
+cnpj	valid	18.090.575/0004-50
+cnpj	valid	18.090.575/0005-31
+cnpj	valid	22.610.961/0001-50
+cnpj	valid	44.407.989/0001-28
+cnpj	valid	47.080.619/0001-17
+cnpj	valid	53.612.734/0001-98
+cnpj	valid	61882613000194
+cnpj	valid	69.435.154/0001-02
+# [stdnum-cnpj-doc] python-stdnum 2.1, stdnum/br/cnpj.py, module doctest,
+#   https://github.com/arthurdejong/python-stdnum/blob/2.1/stdnum/br/cnpj.py
+cnpj	invalid_checksum	16.727.230.0001-98
