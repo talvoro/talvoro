@@ -5,6 +5,9 @@ import { type AppLocale, translate } from "./locale-bundles";
 
 export type AppTheme = "light" | "dark";
 
+/** The app shell (sidebar and header) or the minimal auth layout of `/auth/*`. */
+export type AppLayout = "app" | "auth";
+
 export type AppOptions = {
   appLocale: AppLocale;
   appTheme: AppTheme;
@@ -31,9 +34,9 @@ export class AppDriver {
    * Opens a path on a first visit. The theme comes from `prefers-color-scheme` (the project's
    * color scheme); `pt-BR` is chosen through the locale switcher, as a user would.
    */
-  async open(path: string): Promise<void> {
+  async open(path: string, { layout = "app" }: { layout?: AppLayout } = {}): Promise<void> {
     await this.page.goto(path);
-    await expect(this.page.getByTestId("app-sidebar")).toBeVisible();
+    await expect(this.page.getByTestId(layout === "app" ? "app-sidebar" : "auth-layout")).toBeVisible();
     await this.expectTheme(this.theme);
     if (this.locale !== "en-US") {
       await this.switchLocale(this.locale);

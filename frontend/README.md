@@ -18,20 +18,27 @@ Run them from the repository root with `pnpm --dir frontend <script>`, or from `
 | `preview` | Serves the production build through Vite. |
 | `typecheck` | `tsc --noEmit` in strict mode. |
 | `lint` | `biome check` (format, lint, import order) with the repository-root `biome.json`. |
-| `test` | Vitest unit tests: locale bundles, design rules, legacy template strings, preferences. |
+| `test` | Vitest unit tests: locale bundles, design rules, legacy template strings, preferences, the API client, and the auth form schemas. |
 | `e2e` | Playwright E2E against the built app served as static files. Run `build` first. |
 
 E2E runs every scenario in four projects: `en-US-light`, `en-US-dark`, `pt-BR-light`, `pt-BR-dark`. It reads `WEB_PORT` (default `4173`) and `PLAYWRIGHT_BASE_URL`, and records a video of every test in `test-results/`.
+
+## Configuration
+
+Copy `.env.example` to `.env.local` to override it. `VITE_API_BASE_URL` is the base URL of the Talvoro API, absolute or a path on the app's origin. When it is unset, the API client sends requests to the app's own origin. Vite inlines it at build time.
+
+The API client turns RFC 7807 Problem Details responses into a typed `ApiError` (`type`, `title`, `status`, `detail`, `instance`). Other error responses and network failures become an `ApiError` with a generic `type`. React Query wraps the app with a 30 second stale time and retries a failed query at most twice, and only for network errors, 408, 429, and 5xx responses.
 
 ## Layout
 
 | Path | Contents |
 | :--- | :--- |
-| `src/routes/` | File-based routes. `_app.tsx` is the app shell layout; `_app/$.tsx` catches unknown paths. |
+| `src/routes/` | File-based routes. `_app.tsx` is the app shell layout; `_app/$.tsx` catches unknown paths; `auth.tsx` is the auth layout of `/auth/*`. |
 | `src/components/shell/` | App shell: sidebar, header, breadcrumb, locale switcher, empty state, not-found page. |
+| `src/components/auth/` | Auth layout and the sign-in, sign-up, and forgot-password form shells (`react-hook-form` + `zod`). They send nothing. |
 | `src/components/theme/` | Theme provider and toggle. |
 | `src/components/ui/` | `shadcn/ui` primitives (`new-york`), added with `pnpm dlx shadcn@latest add`. |
-| `src/lib/` | i18n setup, persisted preferences and the pre-paint boot script, utilities. |
+| `src/lib/` | i18n setup, persisted preferences and the pre-paint boot script, the typed API client (`api-client.ts`), the React Query client defaults (`query-client.ts`), utilities. |
 | `src/locales/` | Locale bundles (`en-US.json`, `pt-BR.json`): the only files with non-English text. |
 | `src/styles/` | `tokens.css` (Nordic Precision design tokens, source of truth) and `app.css` (self-hosted fonts). |
 | `e2e/` | Playwright specs, audits, the static server, and the legacy template strings fixture. |

@@ -91,6 +91,44 @@
       }
     }
   },
+  "auth": {
+    "notAvailable": "Accounts are not available yet, so nothing was sent.",
+    "fields": {
+      "name": "Full name",
+      "email": "Email",
+      "password": "Password"
+    },
+    "signIn": {
+      "title": "Sign in",
+      "description": "Sign in to your Talvoro workspace.",
+      "submit": "Sign in",
+      "forgotPasswordLink": "Forgot password?",
+      "noAccount": "New to Talvoro?",
+      "signUpLink": "Create an account"
+    },
+    "signUp": {
+      "title": "Create your account",
+      "description": "Set up your Talvoro account to start hiring.",
+      "submit": "Create account",
+      "passwordHint": "Use at least {{min}} characters.",
+      "haveAccount": "Already have an account?",
+      "signInLink": "Sign in"
+    },
+    "forgotPassword": {
+      "title": "Reset your password",
+      "description": "Enter your account email to get a reset link.",
+      "submit": "Send reset link",
+      "backToSignIn": "Back to sign in"
+    },
+    "validation": {
+      "invalid": "Check this field.",
+      "nameRequired": "Enter your name.",
+      "emailRequired": "Enter your email.",
+      "emailInvalid": "Enter a valid email address.",
+      "passwordRequired": "Enter your password.",
+      "passwordTooShort": "This password is too short."
+    }
+  },
   "errors": {
     "notFound": {
       "title": "Page not found",

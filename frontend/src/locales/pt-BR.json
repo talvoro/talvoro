@@ -91,6 +91,44 @@
       }
     }
   },
+  "auth": {
+    "notAvailable": "As contas ainda não estão disponíveis, então nada foi enviado.",
+    "fields": {
+      "name": "Nome completo",
+      "email": "E-mail",
+      "password": "Senha"
+    },
+    "signIn": {
+      "title": "Entrar",
+      "description": "Entre no seu espaço de trabalho do Talvoro.",
+      "submit": "Entrar",
+      "forgotPasswordLink": "Esqueceu a senha?",
+      "noAccount": "Novo no Talvoro?",
+      "signUpLink": "Criar uma conta"
+    },
+    "signUp": {
+      "title": "Crie sua conta",
+      "description": "Configure sua conta do Talvoro para começar a contratar.",
+      "submit": "Criar conta",
+      "passwordHint": "Use pelo menos {{min}} caracteres.",
+      "haveAccount": "Já tem uma conta?",
+      "signInLink": "Entrar"
+    },
+    "forgotPassword": {
+      "title": "Redefina sua senha",
+      "description": "Informe o e-mail da sua conta para receber um link de redefinição.",
+      "submit": "Enviar link de redefinição",
+      "backToSignIn": "Voltar para o login"
+    },
+    "validation": {
+      "invalid": "Verifique este campo.",
+      "nameRequired": "Informe seu nome.",
+      "emailRequired": "Informe seu e-mail.",
+      "emailInvalid": "Informe um endereço de e-mail válido.",
+      "passwordRequired": "Informe sua senha.",
+      "passwordTooShort": "Esta senha é muito curta."
+    }
+  },
   "errors": {
     "notFound": {
       "title": "Página não encontrada",
