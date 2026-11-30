@@ -1,12 +1,23 @@
 /**
- * A plain static file server for the built app (AC-B2, AC-B5). It serves `dist/client` and falls
- * back to the SPA shell (`index.html`) for every path that is not a file, as a CDN would.
+ * A plain static file server for the built app (AC-B2, AC-B5). It serves `dist/client` the way a
+ * CDN with an SPA fallback would, but strictly enough that a missing asset shows up as an error:
+ *
+ * - An existing file under `dist/client` is served with 200.
+ * - A navigation request gets the SPA shell (`index.html`) with 200. A request is a navigation
+ *   when the last segment of its path has no file extension, for example `/`, `/settings/team`, or
+ *   an unknown route such as `/no-such-page`, which the client renders as the not-found page. The
+ *   rule looks at the path only, never at the `Accept` header, so the result does not depend on
+ *   which client sends the request.
+ * - Any other missing path looks like a file (`/assets/missing.js`, `/favicon-missing.png`) and gets
+ *   404 with no shell body, so the E2E page monitor sees it.
+ * - A path that resolves outside `dist/client` (for example an encoded `..%2F`) gets 404.
+ * - A path with malformed percent-encoding (for example `/%E0%A4%A`) gets 400.
  *
  * Usage: node e2e/static-server.ts [--port <port>] [--host <host>]
  */
 import { createReadStream, existsSync, statSync } from "node:fs";
-import { createServer } from "node:http";
-import { extname, join, normalize, sep } from "node:path";
+import { createServer, type ServerResponse } from "node:http";
+import { extname, join, normalize, posix, sep } from "node:path";
 import { parseArgs } from "node:util";
 
 const { values } = parseArgs({
@@ -37,17 +48,41 @@ const CONTENT_TYPES: Record<string, string> = {
   ".woff2": "font/woff2",
 };
 
-function resolveFile(urlPath: string): string {
-  const candidate = normalize(join(root, decodeURIComponent(urlPath)));
-  if (!candidate.startsWith(root + sep)) {
-    return shell;
+/** What the server answers for one request path. */
+type Resolution = { kind: "file"; file: string } | { kind: "error"; status: 400 | 404 };
+
+function resolvePath(urlPath: string): Resolution {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(urlPath);
+  } catch {
+    return { kind: "error", status: 400 };
   }
-  return existsSync(candidate) && statSync(candidate).isFile() ? candidate : shell;
+  const candidate = normalize(join(root, decoded));
+  if (candidate !== root && !candidate.startsWith(root + sep)) {
+    return { kind: "error", status: 404 };
+  }
+  if (existsSync(candidate) && statSync(candidate).isFile()) {
+    return { kind: "file", file: candidate };
+  }
+  // The navigation rule reads the decoded URL path, so it does not depend on the host's separator.
+  const isNavigation = posix.extname(decoded) === "";
+  return isNavigation ? { kind: "file", file: shell } : { kind: "error", status: 404 };
+}
+
+function sendError(response: ServerResponse, status: 400 | 404): void {
+  response.writeHead(status, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+  response.end(status === 400 ? "Bad Request\n" : "Not Found\n");
 }
 
 const server = createServer((request, response) => {
   const { pathname } = new URL(request.url ?? "/", "http://localhost");
-  const file = resolveFile(pathname);
+  const resolution = resolvePath(pathname);
+  if (resolution.kind === "error") {
+    sendError(response, resolution.status);
+    return;
+  }
+  const { file } = resolution;
   response.writeHead(200, {
     "Content-Type": CONTENT_TYPES[extname(file)] ?? "application/octet-stream",
     "Cache-Control": file === shell ? "no-cache" : "public, max-age=31536000, immutable",
