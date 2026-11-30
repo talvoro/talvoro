@@ -25,6 +25,21 @@ async function screenshot(page: Page, name: string, outputPath: (name: string) =
   await page.screenshot({ path: outputPath(name), fullPage: true });
 }
 
+/**
+ * Enters a password the way the browser's own input does, through the value setter and an `input`
+ * event, without `fill()`: Playwright writes `fill()`, `type()`, and `insertText()` values into the
+ * titles of its steps, which reports keep, and a remote run's password must reach no report.
+ */
+async function enterPassword(input: Locator, password: string): Promise<void> {
+  await input.focus();
+  await input.evaluate((element, value) => {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setValue?.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  }, password);
+  await expect(input, "the password field holds the password").not.toHaveValue("");
+}
+
 /** Fills the sign-in form and submits it with Enter, as a keyboard user would. */
 async function submitSignIn(
   app: AppDriver,
@@ -33,7 +48,7 @@ async function submitSignIn(
   const { page, account, monitor } = app;
   await field(page, "organization").fill(organization ?? account.organizationSlug);
   await field(page, "email").fill(email ?? account.email);
-  await field(page, "password").fill(password);
+  await enterPassword(field(page, "password"), password);
   const answer = page.waitForResponse(
     (response) => response.url() === monitor.signInUrl() && response.request().method() === "POST",
   );
