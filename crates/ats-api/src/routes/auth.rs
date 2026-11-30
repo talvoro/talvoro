@@ -80,13 +80,27 @@ pub enum DistanceUnitName {
 }
 
 /// The signed-in user.
-#[derive(Debug, Serialize, ToSchema)]
+// `Debug` never shows the email or the name (REL-08). These notes are plain comments so the
+// OpenAPI description stays as it is.
+#[derive(Serialize, ToSchema)]
 pub struct MeUser {
     #[schema(value_type = String, format = "uuid")]
     pub id: Uuid,
+    // Personal data: never log it.
     pub email: String,
     pub display_name: String,
     pub org_role: OrgRoleName,
+}
+
+impl std::fmt::Debug for MeUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MeUser")
+            .field("id", &self.id)
+            .field("email", &"[REDACTED]")
+            .field("display_name", &"[REDACTED]")
+            .field("org_role", &self.org_role)
+            .finish()
+    }
 }
 
 /// The signed-in user's organization.
@@ -126,6 +140,7 @@ pub struct MePermissions {
 
 /// The signed-in user, their organization, the business units they can read, and their
 /// permissions.
+// `Debug` shows the user through `MeUser`'s, so never the email (REL-08).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Me {
     pub edition: EditionName,
@@ -378,4 +393,79 @@ async fn load_me(ctx: &AuthContext, edition: Edition) -> Result<Me, ApiError> {
             business_units: unit_grants,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EMAIL: &str = "ana.souza@example.com";
+    const NAME: &str = "Ana Souza";
+
+    fn me() -> Me {
+        let unit_id = Uuid::new_v4();
+        Me {
+            edition: EditionName::Community,
+            user: MeUser {
+                id: Uuid::new_v4(),
+                email: EMAIL.to_owned(),
+                display_name: NAME.to_owned(),
+                org_role: OrgRoleName::Owner,
+            },
+            organization: MeOrganization {
+                id: Uuid::new_v4(),
+                slug: "acme".to_owned(),
+                name: "Acme".to_owned(),
+            },
+            business_units: vec![MeBusinessUnit {
+                id: unit_id,
+                name: "Acme Brazil".to_owned(),
+                country_code: "BR".to_owned(),
+                currency_code: "BRL".to_owned(),
+                distance_unit: DistanceUnitName::Km,
+                is_external_client: false,
+                archived: false,
+                role: None,
+            }],
+            permissions: MePermissions {
+                organization: vec!["organization.read".to_owned()],
+                business_units: BTreeMap::from([(
+                    unit_id.to_string(),
+                    vec!["jobs.read".to_owned()],
+                )]),
+            },
+        }
+    }
+
+    /// REL-08: `Debug` of the signed-in user shows IDs and the role, never the email or name.
+    #[test]
+    fn debug_of_me_user_never_shows_the_email_or_name() {
+        let me = me();
+        let user = format!("{:?}", me.user);
+        assert!(!user.contains(EMAIL), "{user}");
+        assert!(!user.contains("example.com"), "{user}");
+        assert!(!user.contains(NAME), "{user}");
+        assert!(user.contains(&me.user.id.to_string()), "{user}");
+        assert!(user.contains("Owner"), "{user}");
+    }
+
+    /// REL-08: `Debug` of the whole response never shows the email or name either.
+    #[test]
+    fn debug_of_me_never_shows_the_email_or_name() {
+        let me = me();
+        for rendered in [format!("{me:?}"), format!("{me:#?}")] {
+            assert!(!rendered.contains(EMAIL), "{rendered}");
+            assert!(!rendered.contains("example.com"), "{rendered}");
+            assert!(!rendered.contains(NAME), "{rendered}");
+            assert!(rendered.contains("organization.read"), "{rendered}");
+        }
+    }
+
+    /// The JSON body still carries the email: redaction is for logs only.
+    #[test]
+    fn the_response_body_still_carries_the_email() {
+        let body = serde_json::to_value(me()).unwrap();
+        assert_eq!(body["user"]["email"], EMAIL);
+        assert_eq!(body["user"]["display_name"], NAME);
+    }
 }
