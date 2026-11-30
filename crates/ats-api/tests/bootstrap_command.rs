@@ -5,8 +5,8 @@
 
 mod common;
 
-use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::io::{ErrorKind, Write};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 
 use ats_core::db;
 use ats_core::testing::{self, TestDatabase};
@@ -15,6 +15,12 @@ use sqlx::PgPool;
 const PASSWORD: &str = "Tr0ub4dor & 3 horses";
 
 fn run(test_db: &TestDatabase, args: &[&str], stdin: &str) -> Output {
+    let mut child = spawn(test_db, args);
+    write_stdin(child.stdin.take().unwrap(), stdin);
+    child.wait_with_output().unwrap()
+}
+
+fn spawn(test_db: &TestDatabase, args: &[&str]) -> Child {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ats-api"));
     command
         .env_clear()
@@ -31,14 +37,21 @@ fn run(test_db: &TestDatabase, args: &[&str], stdin: &str) -> Output {
     if let Ok(path) = std::env::var("PATH") {
         command.env("PATH", path);
     }
-    let mut child = command.spawn().expect("run ats-api bootstrap");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stdin.as_bytes())
-        .unwrap();
-    child.wait_with_output().unwrap()
+    command.spawn().expect("run ats-api bootstrap")
+}
+
+/// Writes `input` to the child's standard input, then closes it.
+///
+/// A child that rejects its arguments can exit before it reads standard input; the write then
+/// meets a closed pipe. That is expected: each test judges the child by its exit status and
+/// output. Every other write error still fails the test.
+fn write_stdin(mut stdin: ChildStdin, input: &str) {
+    match stdin.write_all(input.as_bytes()) {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => {
+            panic!("write the standard input of ats-api bootstrap: {error}")
+        }
+        _ => {}
+    }
 }
 
 fn args<'a>(slug: &'a str, country: &'a str, email: &'a str) -> Vec<&'a str> {
@@ -264,4 +277,20 @@ async fn an_unmigrated_database_is_refused() {
     let (_, stderr) = text(&output);
     assert!(stderr.contains("not migrated"), "{stderr}");
     assert_no_secret(&output, PASSWORD);
+}
+
+#[tokio::test]
+async fn a_child_that_exits_before_reading_stdin_is_judged_by_its_exit_code() {
+    let test_db = TestDatabase::create().await;
+    let mut arguments = args("acme", "BR", "ana@example.com");
+    arguments.push("--password=argument-password-value");
+    let mut child = spawn(&test_db, &arguments);
+    let stdin = child.stdin.take().unwrap();
+    // The parser rejects the arguments, so the child exits without reading standard input;
+    // waiting first makes the write below always meet a closed pipe.
+    let status = child.wait().unwrap();
+
+    write_stdin(stdin, PASSWORD);
+
+    assert_eq!(status.code(), Some(2), "{status:?}");
 }
