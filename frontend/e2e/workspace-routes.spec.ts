@@ -1,0 +1,230 @@
+import type { Page } from "@playwright/test";
+
+import { type AppDriver, expect, test } from "./support/app-test";
+import { focusRingUsesRingToken } from "./support/audits";
+
+type RouteCase = {
+  key: string;
+  path: string;
+  testId: string;
+  headingKey: string;
+  emptyPrefix: string;
+  breadcrumbGroupKey: string;
+  /** The sidebar link that is active on this route. */
+  sidebarNav: string;
+};
+
+const WORKSPACE_ROUTES: readonly RouteCase[] = (
+  ["jobs", "candidates", "pipeline", "interviews", "inbox", "documents"] as const
+).map((key) => ({
+  key,
+  path: `/${key}`,
+  testId: `page-${key}`,
+  headingKey: `nav.${key}`,
+  emptyPrefix: key,
+  breadcrumbGroupKey: "nav.groups.workspace",
+  sidebarNav: `nav-${key}`,
+}));
+
+const SETTINGS_ROUTES: readonly RouteCase[] = [
+  { key: "team", headingKey: "nav.settingsTeam" },
+  { key: "roles", headingKey: "nav.settingsRoles" },
+].map(({ key, headingKey }) => ({
+  key: `settings-${key}`,
+  path: `/settings/${key}`,
+  testId: `page-settings-${key}`,
+  headingKey,
+  emptyPrefix: `settings.${key}`,
+  breadcrumbGroupKey: "nav.settings",
+  sidebarNav: "nav-settings",
+}));
+
+const ALL_ROUTES = [...WORKSPACE_ROUTES, ...SETTINGS_ROUTES];
+
+/** AC-R1: the root test ID, the heading, and exactly one empty state with icon, title, and description. */
+async function expectRouteShell(app: AppDriver, route: RouteCase): Promise<void> {
+  const { page } = app;
+  const root = page.getByTestId(route.testId);
+  await expect(root).toBeVisible();
+  await expect(root.getByRole("heading", { level: 1 })).toHaveText(app.t(route.headingKey));
+  const emptyState = page.getByTestId("empty-state");
+  await expect(emptyState).toHaveCount(1);
+  await expect(root.getByTestId("empty-state")).toBeVisible();
+  await expect(emptyState.locator("svg")).toBeVisible();
+  await expect(emptyState.getByRole("heading")).toHaveText(app.t(`${route.emptyPrefix}.empty.title`));
+  await expect(emptyState.getByText(app.t(`${route.emptyPrefix}.empty.description`))).toBeVisible();
+
+  await expect(page.getByTestId("breadcrumb")).toHaveText(
+    new RegExp(`${app.t(route.breadcrumbGroupKey)}\\s*${app.t(route.headingKey)}`),
+  );
+  await expect(page.getByTestId(route.sidebarNav)).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("app-sidebar").locator('[aria-current="page"]')).toHaveCount(1);
+}
+
+/** AC-R2: no demo data, charts, tables, or placeholder numbers in the page content. */
+async function expectNoDemoContent(page: Page): Promise<void> {
+  const main = page.getByRole("main");
+  await expect(main.locator("table, canvas, [role='grid']")).toHaveCount(0);
+  expect((await main.textContent()) ?? "").not.toMatch(/\d/);
+}
+
+async function blurAndScreenshot(page: Page, name: string, project: string, outputPath: (name: string) => string) {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.screenshot({ path: outputPath(`${name}-${project}.png`), fullPage: true });
+}
+
+test.describe("Workspace and settings routes", () => {
+  for (const route of ALL_ROUTES) {
+    test(`${route.path} renders its route shell by direct URL`, async ({ app, page }, testInfo) => {
+      await app.open(route.path);
+      await expect(page).toHaveURL(route.path);
+
+      await expectRouteShell(app, route);
+      await expectNoDemoContent(page);
+      await app.expectGlobalCriteria(route.headingKey);
+      await blurAndScreenshot(page, route.key, testInfo.project.name, (name) => testInfo.outputPath(name));
+    });
+  }
+
+  test("the sidebar links open every route", async ({ app, page }) => {
+    await app.open("/");
+    await expect(page.getByTestId("page-overview")).toBeVisible();
+
+    for (const route of WORKSPACE_ROUTES) {
+      await page.getByTestId(route.sidebarNav).click();
+      await expect(page).toHaveURL(route.path);
+      await expectRouteShell(app, route);
+      await expect(page).toHaveTitle(app.t("common.titleTemplate", { page: app.t(route.headingKey) }));
+    }
+
+    // The Settings link lands on the first settings page.
+    await page.getByTestId("nav-settings").click();
+    await expect(page).toHaveURL("/settings/team");
+    await expectRouteShell(app, SETTINGS_ROUTES[0] as RouteCase);
+    expect(app.monitor.consoleErrors).toEqual([]);
+    expect(app.monitor.pageErrors).toEqual([]);
+  });
+
+  test("/settings redirects to Team, and the sub-nav switches between Team and Roles", async ({ app, page }) => {
+    await app.open("/settings");
+    await expect(page).toHaveURL("/settings/team");
+    const [team, roles] = SETTINGS_ROUTES as [RouteCase, RouteCase];
+    await expectRouteShell(app, team);
+
+    const subnav = page.getByTestId("settings-subnav");
+    await expect(subnav).toHaveAccessibleName(app.t("settings.navLabel"));
+    await expect(subnav.getByRole("link")).toHaveText([app.t("nav.settingsTeam"), app.t("nav.settingsRoles")]);
+    await expect(page.getByTestId("nav-settings-team")).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("nav-settings-roles")).not.toHaveAttribute("aria-current", "page");
+
+    await page.getByTestId("nav-settings-roles").click();
+    await expect(page).toHaveURL("/settings/roles");
+    await expectRouteShell(app, roles);
+    await expect(page.getByTestId("nav-settings-roles")).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("nav-settings-team")).not.toHaveAttribute("aria-current", "page");
+
+    // Keyboard only: the sub-nav links take a --ring focus ring, and Enter navigates.
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.getByTestId("nav-settings-team")).toBeFocused();
+    await expect.poll(() => focusRingUsesRingToken(page)).toBe(true);
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL("/settings/team");
+    await app.expectGlobalCriteria(team.headingKey);
+  });
+
+  test("/pipeline and /interviews say the feature is coming, with no date", async ({ app, page }) => {
+    for (const key of ["pipeline", "interviews"]) {
+      await app.open(`/${key}`);
+      const emptyState = page.getByTestId("empty-state");
+      await expect(emptyState.getByRole("heading")).toHaveText(app.t(`${key}.empty.title`));
+      await expect(emptyState).toContainText(app.t(`${key}.empty.description`));
+      expect((await emptyState.textContent()) ?? "").not.toMatch(/\d/);
+    }
+  });
+});
+
+test.describe("Command palette", () => {
+  test("opens with the shortcut, filters in the active locale, and Enter navigates", async ({
+    app,
+    page,
+  }, testInfo) => {
+    await app.open("/jobs");
+    await expect(page.getByTestId("page-jobs")).toBeVisible();
+
+    await page.keyboard.press("ControlOrMeta+k");
+    const palette = page.getByTestId("command-palette");
+    await expect(palette).toBeVisible();
+    await expect(palette).toHaveAccessibleName(app.t("shell.commandPalette.title"));
+    const input = page.getByTestId("command-palette-input");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveAttribute("placeholder", app.t("shell.commandPalette.placeholder"));
+
+    // Every route is listed before filtering.
+    const items = palette.locator('[data-testid^="command-item-"]');
+    await expect(items).toHaveCount(ALL_ROUTES.length + 1);
+    await app.expectGlobalCriteria("nav.jobs");
+    await page.screenshot({ path: testInfo.outputPath(`command-palette-${testInfo.project.name}.png`) });
+
+    // Part of the route name in the active locale narrows the list to that route.
+    const label = app.t("nav.candidates");
+    await input.fill(label.slice(0, 6).toLocaleLowerCase(app.locale));
+    await expect(page.getByTestId("command-item-nav-candidates")).toBeVisible();
+    await expect(page.getByTestId("command-item-nav-candidates")).toHaveAttribute("data-selected", "true");
+    await expect(page.getByTestId("command-item-nav-jobs")).toHaveCount(0);
+
+    await page.keyboard.press("Enter");
+    await expect(palette).toBeHidden();
+    await expect(page).toHaveURL("/candidates");
+    await expect(page.getByTestId("page-candidates")).toBeVisible();
+
+    // The settings group name finds the settings sub-pages too.
+    await page.keyboard.press("ControlOrMeta+k");
+    await expect(palette).toBeVisible();
+    await input.fill(app.t("nav.settings"));
+    await expect(page.getByTestId("command-item-nav-settings-team")).toBeVisible();
+    await expect(page.getByTestId("command-item-nav-settings-roles")).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("command-item-nav-settings-roles")).toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("Enter");
+    await expect(palette).toBeHidden();
+    await expect(page).toHaveURL("/settings/roles");
+    await expect(page.getByTestId("page-settings-roles")).toBeVisible();
+
+    // A query that matches nothing shows the translated empty message.
+    await page.getByTestId("command-palette-trigger").click();
+    await expect(palette).toBeVisible();
+    await input.fill("zzqxj");
+    await expect(page.getByTestId("command-palette-empty")).toHaveText(app.t("shell.commandPalette.empty"));
+    await expect(items).toHaveCount(0);
+    await app.expectGlobalCriteria("nav.settingsRoles");
+  });
+
+  test("Esc closes the palette and returns focus to the element that had it", async ({ app, page }) => {
+    await app.open("/inbox");
+    const link = page.getByTestId("nav-documents");
+    await link.focus();
+    await expect(link).toBeFocused();
+
+    await page.keyboard.press("ControlOrMeta+k");
+    const palette = page.getByTestId("command-palette");
+    await expect(palette).toBeVisible();
+    await expect(page.getByTestId("command-palette-input")).toBeFocused();
+
+    await page.keyboard.press("Escape");
+    await expect(palette).toBeHidden();
+    await expect(link).toBeFocused();
+    await expect(page).toHaveURL("/inbox");
+
+    // The header trigger opens it from the keyboard as well, and focus returns to the trigger.
+    const trigger = page.getByTestId("command-palette-trigger");
+    await trigger.focus();
+    await expect.poll(() => focusRingUsesRingToken(page)).toBe(true);
+    await page.keyboard.press("Enter");
+    await expect(palette).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(palette).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(app.monitor.consoleErrors).toEqual([]);
+    expect(app.monitor.pageErrors).toEqual([]);
+  });
+});

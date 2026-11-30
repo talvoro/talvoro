@@ -14,6 +14,7 @@ Runtime (shipped in the browser bundle):
 - **React, React DOM** — MIT
 - **TanStack Router, TanStack Start** — MIT
 - **Radix UI (`radix-ui`)** — MIT
+- **cmdk** (command palette) — MIT
 - **i18next, react-i18next** — MIT
 - **lucide-react** — ISC
 - **class-variance-authority** — Apache-2.0
