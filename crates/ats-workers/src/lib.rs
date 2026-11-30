@@ -6,13 +6,13 @@
 //! queue once a minute in case it missed a notification, and a scheduler loop per queue enqueues
 //! cron-scheduled tasks; Talvoro adds no polling loop of its own.
 
+use std::sync::Arc;
+
+use ats_core::ai::{Clock, PgUsageStore, SystemClock};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use underway::job::JobHandle;
-use underway::{Job, To};
-
-// Linked for the shared migrations and settings; workers run on the schema `ats-core` migrates.
-use ats_core as _;
+use underway::{Job, To, ZonedSchedule};
 
 /// Queue name of the job that does nothing. It proves the queue works end to end.
 pub const NOOP_JOB: &str = "system.noop";
@@ -24,12 +24,60 @@ pub struct Noop {}
 /// The [`NOOP_JOB`] job: one step that completes at once.
 pub type NoopJob = Job<Noop, ()>;
 
+/// Queue name of the job that deletes expired LLM rate windows.
+pub const PURGE_RATE_WINDOWS_JOB: &str = "llm.purge_rate_windows";
+
+/// When [`PURGE_RATE_WINDOWS_JOB`] runs: every ten minutes, in UTC. Expired windows are never
+/// read again, so the interval only bounds how many rows wait to be deleted.
+pub const PURGE_RATE_WINDOWS_SCHEDULE: &str = "0 */10 * * * *[UTC]";
+
+/// Input of [`PURGE_RATE_WINDOWS_JOB`]. It carries no data.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PurgeRateWindows {}
+
+/// The [`PURGE_RATE_WINDOWS_JOB`] job: deletes every rate window before the current UTC minute.
+pub type PurgeRateWindowsJob = Job<PurgeRateWindows, ()>;
+
+/// The step error of [`PURGE_RATE_WINDOWS_JOB`]. Underway logs a step error with its `Display`,
+/// so the text is fixed: it never carries SQL or driver text. The task is retried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("purging expired LLM rate windows failed")]
+pub struct PurgeRateWindowsFailed;
+
+/// Builds [`PURGE_RATE_WINDOWS_JOB`] on `pool`. `clock` decides which windows have expired.
+pub async fn purge_rate_windows_job(
+    pool: PgPool,
+    clock: Arc<dyn Clock>,
+) -> Result<PurgeRateWindowsJob, WorkerError> {
+    let store = PgUsageStore::new(pool.clone());
+    Ok(Job::builder()
+        .step(move |_cx, PurgeRateWindows {}| {
+            let (store, clock) = (store.clone(), clock.clone());
+            async move {
+                store
+                    .purge_expired_rate_windows(clock.now())
+                    .await
+                    .map_err(|_| {
+                        underway::task::Error::Retryable(PurgeRateWindowsFailed.to_string())
+                    })?;
+                To::done()
+            }
+        })
+        .name(PURGE_RATE_WINDOWS_JOB)
+        .pool(pool)
+        .build()
+        .await?)
+}
+
 /// Job queue failures. `Display` never includes driver text; the cause stays reachable through
 /// `source()` for the server log.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkerError {
     #[error("the job queue failed")]
     Queue(#[from] underway::job::Error),
+    /// A job schedule in this crate does not parse.
+    #[error("a job schedule is invalid")]
+    Schedule,
 }
 
 /// Builds [`NOOP_JOB`] on `pool`. Registers the queue in the database if it is not there yet.
@@ -45,29 +93,55 @@ pub async fn noop_job(pool: PgPool) -> Result<NoopJob, WorkerError> {
 /// The running workers, one per job.
 pub struct Workers {
     noop: NoopJob,
+    purge_rate_windows: PurgeRateWindowsJob,
     handles: Vec<JobHandle>,
 }
 
 impl std::fmt::Debug for Workers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Workers")
-            .field("jobs", &[NOOP_JOB])
+            .field("jobs", &[NOOP_JOB, PURGE_RATE_WINDOWS_JOB])
             .field("running", &self.handles.len())
             .finish()
     }
 }
 
 impl Workers {
-    /// Builds every job and starts its worker on `pool`. The database must be migrated.
+    /// Builds every job, records each job's schedule, and starts its worker (and, for a
+    /// scheduled job, its scheduler) on `pool`. The database must be migrated.
     pub async fn start(pool: PgPool) -> Result<Self, WorkerError> {
-        let noop = noop_job(pool).await?;
-        let handles = vec![noop.start()];
-        Ok(Self { noop, handles })
+        Self::start_with_clock(pool, Arc::new(SystemClock)).await
+    }
+
+    /// [`Self::start`] with an injectable clock, for tests.
+    pub async fn start_with_clock(
+        pool: PgPool,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, WorkerError> {
+        let noop = noop_job(pool.clone()).await?;
+        let purge_rate_windows = purge_rate_windows_job(pool, clock).await?;
+        let schedule: ZonedSchedule = PURGE_RATE_WINDOWS_SCHEDULE
+            .parse()
+            .map_err(|_| WorkerError::Schedule)?;
+        purge_rate_windows
+            .schedule(&schedule, &PurgeRateWindows {})
+            .await?;
+        let handles = vec![noop.start(), purge_rate_windows.start()];
+        Ok(Self {
+            noop,
+            purge_rate_windows,
+            handles,
+        })
     }
 
     /// The [`NOOP_JOB`] job, for enqueueing.
     pub fn noop(&self) -> &NoopJob {
         &self.noop
+    }
+
+    /// The [`PURGE_RATE_WINDOWS_JOB`] job, for enqueueing a run outside its schedule.
+    pub fn purge_rate_windows(&self) -> &PurgeRateWindowsJob {
+        &self.purge_rate_windows
     }
 
     /// Stops every worker. Each one finishes the tasks it is running (up to the task timeout),

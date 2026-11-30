@@ -12,6 +12,7 @@
 use std::error::Error;
 use std::fmt::Write as _;
 
+use ats_core::ai::LlmError;
 use ats_core::db::DbError;
 
 use crate::error::{ApiError, BareStatus, HandlerPanicked};
@@ -90,6 +91,7 @@ impl SafeCause {
 fn is_own(err: &(dyn Error + 'static)) -> bool {
     err.is::<ApiError>()
         || err.is::<DbError>()
+        || err.is::<LlmError>()
         || err.is::<BareStatus>()
         || err.is::<HandlerPanicked>()
 }
@@ -142,6 +144,23 @@ mod tests {
             "internal error: a database operation failed: protocol error"
         );
         assert_eq!(cause.db_error, Some("protocol"));
+    }
+
+    #[test]
+    fn llm_gateway_messages_are_kept() {
+        let err = ApiError::from(LlmError::Storage(DbError::from(sqlx::Error::Protocol(
+            PLANTED.into(),
+        ))));
+        let cause = SafeCause::of(&err);
+        assert_eq!(
+            cause.summary,
+            "internal error: the LLM usage store failed: a database operation failed: protocol error"
+        );
+        let cause = SafeCause::of(&ApiError::from(LlmError::Timeout));
+        assert_eq!(
+            cause.summary,
+            "upstream failed: the LLM provider did not answer in time"
+        );
     }
 
     #[test]

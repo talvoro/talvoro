@@ -9,15 +9,25 @@ license.workspace = true
 [features]
 default = []
 # Helpers for integration tests in this workspace (throwaway databases). Never enabled in a release build.
-test-support = ["dep:uuid", "dep:tokio"]
+test-support = []
 
 [dependencies]
-sqlx = { workspace = true }
+# Already in the tree through Underway; the LLM gateway uses it for UTC windows and timestamps.
+jiff = "0.1"
+# Default features off: no HTTP or file resolution of remote `$ref`s, so no HTTP client.
+jsonschema = { version = "0.20", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true, features = ["uuid"] }
 thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
 underway = { workspace = true }
-tokio = { workspace = true, optional = true }
-uuid = { workspace = true, optional = true }
+unicode-normalization = "0.1"
+uuid = { workspace = true }
 
 [dev-dependencies]
 ats-core = { path = ".", version = "0.1.0", features = ["test-support"] }
+proptest = { workspace = true }
 tokio = { workspace = true }
+tracing-subscriber = { workspace = true }

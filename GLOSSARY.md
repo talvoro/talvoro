@@ -43,3 +43,10 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Embedding**: a numeric vector for a piece of text, produced through the gateway and always returned with its `model` and `dimensions`. How embeddings are stored (`pgvector` column, dimension, index) is decided in a later ADR.
 - **Email sender**: the trait for transactional email (SMTP or Resend). Tests use Mailpit or the in-memory recording sender.
 - **Idempotency key**: a caller-supplied key that makes a retried send or job safe to repeat.
+- **Reservation**: the tokens the gateway holds for one LLM call before contacting the provider: the estimated input tokens plus `max_output_tokens`. It is taken atomically, only when it fits the remaining budget, and settled after the call (released when the provider never answered).
+- **Budget window**: one UTC calendar month. Each organization has one budget counter row per budget window; a new month starts a fresh budget.
+- **Rate window**: one UTC minute, starting at its first second. Each organization has one rate counter row per rate window; a periodic job deletes past windows.
+- **Budget override**: a per-organization monthly token budget stored next to the counters. It replaces the configured default for that organization.
+- **Delimiter nonce**: the random value generated for each LLM call and placed in its `<untrusted-<nonce>>` tags, so untrusted input cannot guess, open, or close a delimiter.
+- **Repair attempt**: the single retry the gateway makes when an answer fails schema validation. The validation problems (schema locations only, never answer text) are added to the instructions; both attempts count against the budget.
+- **Transient failure**: a provider rate limit, outage, or timeout. The gateway retries it at most twice with exponential backoff and jitter on the injectable clock.

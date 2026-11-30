@@ -110,11 +110,18 @@ async fn serving_runs_the_job_workers_and_stops_them_on_shutdown() {
     // The server answers only after its workers started.
     assert_eq!(status_line(addr, "/healthz").await, "HTTP/1.1 200 OK");
     let pool = db::connect(&test_db.settings()).await.expect("connect");
-    let queues: Vec<String> = sqlx::query_scalar("SELECT name FROM underway.task_queue")
-        .fetch_all(&pool)
-        .await
-        .expect("list queues");
-    assert_eq!(queues, vec![ats_workers::NOOP_JOB.to_owned()]);
+    let queues: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM underway.task_queue ORDER BY name")
+            .fetch_all(&pool)
+            .await
+            .expect("list queues");
+    assert_eq!(
+        queues,
+        vec![
+            ats_workers::PURGE_RATE_WINDOWS_JOB.to_owned(),
+            ats_workers::NOOP_JOB.to_owned()
+        ]
+    );
     pool.close().await;
 
     stop.send(()).expect("server still running");

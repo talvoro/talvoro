@@ -22,6 +22,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use utoipa::ToSchema;
 
+use ats_core::ai::LlmError;
+use ats_core::db::DbError;
+
 use crate::health::Check;
 use crate::request_id::RequestId;
 use crate::safe_cause::SafeCause;
@@ -131,11 +134,40 @@ impl ApiError {
     }
 }
 
-impl From<ats_core::db::DbError> for ApiError {
-    fn from(err: ats_core::db::DbError) -> Self {
+impl From<DbError> for ApiError {
+    fn from(err: DbError) -> Self {
         match err {
-            ats_core::db::DbError::Unavailable(_) => Self::service_unavailable(err),
+            DbError::Unavailable(_) => Self::service_unavailable(err),
             other => Self::internal(other),
+        }
+    }
+}
+
+/// How long a client waits after a provider rate limit that named no `Retry-After`: one rate
+/// window.
+pub const DEFAULT_PROVIDER_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// LLM gateway errors (spec §5.3): the rate limit and the budget are `429` with `Retry-After`,
+/// an oversized prompt is `413`, provider failures are `502 upstream-failed`, a usage store
+/// outage is `503`, and a missing configuration or capability is `500`.
+impl From<LlmError> for ApiError {
+    fn from(err: LlmError) -> Self {
+        match err {
+            LlmError::RateLimited { retry_after } => Self::RateLimited { retry_after },
+            LlmError::ProviderRateLimited { retry_after } => Self::RateLimited {
+                retry_after: retry_after.unwrap_or(DEFAULT_PROVIDER_RETRY_AFTER),
+            },
+            LlmError::BudgetExhausted { retry_after, .. } => Self::BudgetExhausted { retry_after },
+            LlmError::InputTooLarge { .. } => Self::PayloadTooLarge,
+            LlmError::AuthenticationFailed
+            | LlmError::ProviderUnavailable
+            | LlmError::Timeout
+            | LlmError::ProviderRejected { .. }
+            | LlmError::SchemaViolation => Self::upstream_failed(err),
+            LlmError::Storage(DbError::Unavailable(_)) => Self::service_unavailable(err),
+            LlmError::NotConfigured | LlmError::Unsupported { .. } | LlmError::Storage(_) => {
+                Self::internal(err)
+            }
         }
     }
 }
@@ -494,6 +526,108 @@ mod tests {
         assert!(!with("text/plain"));
         assert!(!with("json"));
         assert!(!is_json(&HeaderMap::new()));
+    }
+
+    /// AC 15: every `LlmError` maps to the §5.3 type and status, with `Retry-After` where the
+    /// client must wait, and a body that never carries the cause.
+    #[test]
+    fn llm_errors_map_to_their_problem_types() {
+        use axum::body::to_bytes;
+
+        let unavailable = || DbError::Unavailable(sqlx::Error::PoolTimedOut);
+        let other_db = || DbError::from(sqlx::Error::Protocol("PLANTED host db.internal".into()));
+        let cases: Vec<(LlmError, &str, u16, Option<&str>)> = vec![
+            (
+                LlmError::RateLimited {
+                    retry_after: Duration::from_millis(29_500),
+                },
+                "rate-limited",
+                429,
+                Some("30"),
+            ),
+            (
+                LlmError::ProviderRateLimited {
+                    retry_after: Some(Duration::from_secs(7)),
+                },
+                "rate-limited",
+                429,
+                Some("7"),
+            ),
+            (
+                LlmError::ProviderRateLimited { retry_after: None },
+                "rate-limited",
+                429,
+                Some("60"),
+            ),
+            (
+                LlmError::BudgetExhausted {
+                    resets_at: "2026-12-01T00:00:00Z".parse().unwrap(),
+                    retry_after: Duration::from_secs(49_470),
+                },
+                "budget-exhausted",
+                429,
+                Some("49470"),
+            ),
+            (
+                LlmError::InputTooLarge { limit: 10 },
+                "payload-too-large",
+                413,
+                None,
+            ),
+            (LlmError::AuthenticationFailed, "upstream-failed", 502, None),
+            (LlmError::ProviderUnavailable, "upstream-failed", 502, None),
+            (LlmError::Timeout, "upstream-failed", 502, None),
+            (
+                LlmError::ProviderRejected { status: 400 },
+                "upstream-failed",
+                502,
+                None,
+            ),
+            (LlmError::SchemaViolation, "upstream-failed", 502, None),
+            (
+                LlmError::Storage(unavailable()),
+                "service-unavailable",
+                503,
+                None,
+            ),
+            (LlmError::Storage(other_db()), "internal-error", 500, None),
+            (LlmError::NotConfigured, "internal-error", 500, None),
+            (
+                LlmError::Unsupported {
+                    capability: "embeddings",
+                },
+                "internal-error",
+                500,
+                None,
+            ),
+        ];
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for (llm, slug, status, retry_after) in cases {
+            let shown = format!("{llm:?}");
+            let api = ApiError::from(llm);
+            assert_eq!(
+                api.problem_type(),
+                format!("urn:talvoro:problem:{slug}"),
+                "{shown}"
+            );
+            let response = render(&api, None, None, HeaderMap::new());
+            assert_eq!(response.status().as_u16(), status, "{shown}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .map(|v| v.to_str().unwrap()),
+                retry_after,
+                "{shown}"
+            );
+            let body = runtime
+                .block_on(to_bytes(response.into_body(), usize::MAX))
+                .unwrap();
+            let body = String::from_utf8(body.to_vec()).unwrap();
+            assert!(!body.contains("PLANTED") && !body.contains("LLM"), "{body}");
+        }
     }
 
     #[test]
