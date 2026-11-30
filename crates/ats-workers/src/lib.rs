@@ -24,42 +24,73 @@ pub struct Noop {}
 /// The [`NOOP_JOB`] job: one step that completes at once.
 pub type NoopJob = Job<Noop, ()>;
 
-/// Queue name of the job that deletes expired LLM rate windows.
+/// Queue name of the job that deletes expired rows: LLM rate windows, sessions, and login
+/// throttling windows (ADR 0003 §3). The name predates the session cleanup and is kept so the
+/// recorded schedule stays valid.
 pub const PURGE_RATE_WINDOWS_JOB: &str = "llm.purge_rate_windows";
 
-/// When [`PURGE_RATE_WINDOWS_JOB`] runs: every ten minutes, in UTC. Expired windows are never
-/// read again, so the interval only bounds how many rows wait to be deleted.
+/// When [`PURGE_RATE_WINDOWS_JOB`] runs: every ten minutes, in UTC. Expired rows are never read
+/// again, so the interval only bounds how many rows wait to be deleted.
 pub const PURGE_RATE_WINDOWS_SCHEDULE: &str = "0 */10 * * * *[UTC]";
 
 /// Input of [`PURGE_RATE_WINDOWS_JOB`]. It carries no data.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PurgeRateWindows {}
 
-/// The [`PURGE_RATE_WINDOWS_JOB`] job: deletes every rate window before the current UTC minute.
+/// The [`PURGE_RATE_WINDOWS_JOB`] job: runs [`purge_expired`].
 pub type PurgeRateWindowsJob = Job<PurgeRateWindows, ()>;
 
-/// The step error of [`PURGE_RATE_WINDOWS_JOB`]. Underway logs a step error with its `Display`,
-/// so the text is fixed: it never carries SQL or driver text. The task is retried.
+/// The step error of [`PURGE_RATE_WINDOWS_JOB`]: which purge failed. Underway logs a step error
+/// with its `Display`, so the text is fixed (never SQL or driver text) and names every purge
+/// that failed. The task is retried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("purging expired LLM rate windows failed")]
-pub struct PurgeRateWindowsFailed;
+pub enum PurgeExpiredFailed {
+    #[error("purging expired LLM rate windows failed")]
+    RateWindows,
+    #[error("purging expired sessions and login throttling windows failed")]
+    AuthExpiry,
+    #[error(
+        "purging expired LLM rate windows failed; \
+         purging expired sessions and login throttling windows failed"
+    )]
+    Both,
+}
 
-/// Builds [`PURGE_RATE_WINDOWS_JOB`] on `pool`. `clock` decides which windows have expired.
+/// System scope: deletes the LLM rate windows before the current UTC minute
+/// ([`PgUsageStore::purge_expired_rate_windows`]), then the expired sessions and ended login
+/// throttling windows ([`ats_core::auth::cleanup::purge_expired`]). `clock` decides what has
+/// expired. Both purges always run: a failure in the first does not skip the second, and the
+/// error names each one that failed.
+pub async fn purge_expired(pool: &PgPool, clock: &dyn Clock) -> Result<(), PurgeExpiredFailed> {
+    let now = clock.now();
+    let rate_windows = PgUsageStore::new(pool.clone())
+        .purge_expired_rate_windows(now)
+        .await
+        .is_ok();
+    let auth = ats_core::auth::cleanup::purge_expired(pool, now)
+        .await
+        .is_ok();
+    match (rate_windows, auth) {
+        (true, true) => Ok(()),
+        (false, true) => Err(PurgeExpiredFailed::RateWindows),
+        (true, false) => Err(PurgeExpiredFailed::AuthExpiry),
+        (false, false) => Err(PurgeExpiredFailed::Both),
+    }
+}
+
+/// Builds [`PURGE_RATE_WINDOWS_JOB`] on `pool`. `clock` decides which rows have expired.
 pub async fn purge_rate_windows_job(
     pool: PgPool,
     clock: Arc<dyn Clock>,
 ) -> Result<PurgeRateWindowsJob, WorkerError> {
-    let store = PgUsageStore::new(pool.clone());
+    let purge_pool = pool.clone();
     Ok(Job::builder()
         .step(move |_cx, PurgeRateWindows {}| {
-            let (store, clock) = (store.clone(), clock.clone());
+            let (pool, clock) = (purge_pool.clone(), clock.clone());
             async move {
-                store
-                    .purge_expired_rate_windows(clock.now())
+                purge_expired(&pool, clock.as_ref())
                     .await
-                    .map_err(|_| {
-                        underway::task::Error::Retryable(PurgeRateWindowsFailed.to_string())
-                    })?;
+                    .map_err(|err| underway::task::Error::Retryable(err.to_string()))?;
                 To::done()
             }
         })
