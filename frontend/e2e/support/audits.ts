@@ -1,33 +1,123 @@
 import { expect, type Page } from "@playwright/test";
 
 import { LEGACY_STRINGS } from "../fixtures/legacy-strings";
+import { apiBaseUrl } from "./api-base";
 import { type AppLocale, bundleMatchers } from "./locale-bundles";
 
-/** Collects console errors, page errors, and requests for the whole test (AC-G1, AC-G5, AC-G6). */
+/** A response a test expects to fail, such as a 404 it provokes on purpose. */
+export type ExpectedErrorResponse = { url: string | RegExp; status: number };
+
+/** A same-origin or API response with an HTTP error status. */
+export type ErrorResponse = { url: string; status: number };
+
+/** Resource types the API client produces; documents, scripts, styles, fonts, and images are app assets. */
+const API_RESOURCE_TYPES = new Set(["fetch", "xhr", "eventsource", "websocket"]);
+
+/**
+ * Collects console errors, page errors, requests, and error responses for the whole test (AC-G1,
+ * AC-G5, AC-G6). Every same-origin or API response with status >= 400 is a failure unless the test
+ * declared it with `expectErrorResponse` first.
+ */
 export class PageMonitor {
   readonly consoleErrors: string[] = [];
   readonly pageErrors: string[] = [];
   readonly requests: string[] = [];
+  readonly apiCalls: string[] = [];
+  readonly errorResponses: ErrorResponse[] = [];
+  private readonly expectedErrors: ExpectedErrorResponse[] = [];
+  private inFlight = 0;
+  private idleWaiters: (() => void)[] = [];
 
-  constructor(page: Page) {
+  /**
+   * @param appOrigin the origin the app is served from.
+   * @param apiBase where the API client sends requests; by default resolved from `VITE_API_BASE_URL`.
+   */
+  constructor(
+    page: Page,
+    readonly appOrigin: string,
+    readonly apiBase: string = apiBaseUrl(appOrigin),
+  ) {
     page.on("console", (message) => {
       if (message.type() === "error") {
         this.consoleErrors.push(message.text());
       }
     });
     page.on("pageerror", (error) => this.pageErrors.push(error.message));
-    page.on("request", (request) => this.requests.push(request.url()));
-  }
-
-  foreignRequests(appOrigin: string): string[] {
-    return this.requests.filter((url) => {
-      const { origin, protocol } = new URL(url);
-      return protocol !== "data:" && protocol !== "blob:" && origin !== appOrigin;
+    page.on("request", (request) => {
+      this.requests.push(request.url());
+      if (API_RESOURCE_TYPES.has(request.resourceType())) {
+        this.apiCalls.push(request.url());
+      }
+      this.inFlight += 1;
+    });
+    page.on("requestfinished", () => this.settle());
+    page.on("requestfailed", () => this.settle());
+    page.on("response", (response) => {
+      if (response.status() < 400) {
+        return;
+      }
+      const url = response.url();
+      if (new URL(url).origin === this.appOrigin || url.startsWith(this.apiBase)) {
+        this.errorResponses.push({ url, status: response.status() });
+      }
     });
   }
 
-  apiRequests(apiBaseUrl: string): string[] {
-    return this.requests.filter((url) => url.startsWith(apiBaseUrl));
+  /** Declares a same-origin or API error response this test provokes on purpose. */
+  expectErrorResponse(expected: ExpectedErrorResponse): void {
+    this.expectedErrors.push(expected);
+  }
+
+  /** Error responses no test declared. */
+  unexpectedErrorResponses(): ErrorResponse[] {
+    return this.errorResponses.filter(
+      ({ url, status }) =>
+        !this.expectedErrors.some(
+          (expected) =>
+            expected.status === status &&
+            (typeof expected.url === "string" ? expected.url === url : expected.url.test(url)),
+        ),
+    );
+  }
+
+  /** Fails the test on any undeclared same-origin or API response with status >= 400. */
+  expectNoErrorResponses(): void {
+    expect(this.unexpectedErrorResponses(), "same-origin or API responses with status >= 400").toEqual([]);
+  }
+
+  /** Resolves when no request is in flight: an event-based wait, driven by `requestfinished` and `requestfailed`. */
+  idle(): Promise<void> {
+    if (this.inFlight === 0) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  /** Requests to any origin other than the app's own (AC-G5). */
+  foreignRequests(): string[] {
+    return this.requests.filter((url) => {
+      const { origin, protocol } = new URL(url);
+      return protocol !== "data:" && protocol !== "blob:" && origin !== this.appOrigin;
+    });
+  }
+
+  /**
+   * Requests the page sent through `fetch`, XHR, or a socket to the API base (AC-G6). The resource
+   * type tells them apart from asset loads, which share the origin root when the base is unset.
+   */
+  apiRequests(): string[] {
+    return this.apiCalls.filter((url) => url.startsWith(this.apiBase));
+  }
+
+  private settle(): void {
+    this.inFlight = Math.max(0, this.inFlight - 1);
+    if (this.inFlight === 0) {
+      const waiters = this.idleWaiters;
+      this.idleWaiters = [];
+      for (const resolve of waiters) {
+        resolve();
+      }
+    }
   }
 }
 
