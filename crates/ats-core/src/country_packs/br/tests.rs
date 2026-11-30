@@ -293,7 +293,8 @@ fn cpf_collision_from_a_swap_with_folded_remainders() {
 }
 
 /// The CNPJ check digits fold remainders 0 and 1 the same way as the CPF, so a change of one
-/// digit for another can leave both check digits unchanged.
+/// character for another (a digit or, in an alphanumeric CNPJ, a letter) can leave both check
+/// digits unchanged.
 #[test]
 fn cnpj_collision_from_folded_remainders() {
     both_valid(TaxIdKind::CNPJ, ["56067578107500", "36067578107500"]);

@@ -2,9 +2,10 @@
 //!
 //! The organization tax ID is the VAT number: the member state's prefix (`EL` for Greece) and
 //! its national format, for all 27 (`member_states.tsv`, [`national_formats`]). The input may
-//! carry the prefix or not; the normalized and formatted values always carry it. Check digits
-//! are verified for `DE`, `FR`, `IT`, `ES`, and `NL` ([`checksums`]); the other states are
-//! format-only until a later ticket adds them.
+//! carry the prefix or not (a value that already fits a national format, such as the French
+//! `FR020204095` with key `FR`, is kept whole); the normalized and formatted values always carry
+//! it. Check digits are verified for `DE`, `FR`, `IT`, `ES`, and `NL` ([`checksums`]); the other
+//! states are format-only until a later ticket adds them.
 //!
 //! The euro-area list in `member_states.tsv` is not a second source of defaults: currencies come
 //! from `countries.tsv`, and a test keeps the two in agreement.
@@ -93,15 +94,23 @@ impl CountryPack for EuPack {
             return Err(TaxIdError::UnsupportedKind);
         };
         let normalized = super::normalize_tax_id(input);
-        let national = normalized
-            .strip_prefix(state.vat_prefix)
-            .unwrap_or(&normalized);
-        if !national_formats(country)
-            .iter()
-            .any(|pattern| matches_pattern(pattern, national))
-        {
-            return Err(TaxIdError::InvalidFormat);
-        }
+        let formats = national_formats(country);
+        let fits = |value: &str| {
+            formats
+                .iter()
+                .any(|pattern| matches_pattern(pattern, value))
+        };
+        // A value that already fits a national format is kept whole, even when it starts with
+        // the prefix letters: a French key can be `FR` itself (`FR020204095`). No prefixed value
+        // fits a national format, so this never misreads a prefixed number.
+        let national = if fits(&normalized) {
+            normalized.as_str()
+        } else {
+            normalized
+                .strip_prefix(state.vat_prefix)
+                .filter(|rest| fits(rest))
+                .ok_or(TaxIdError::InvalidFormat)?
+        };
         checksums::verify(country.as_str(), national)?;
         let value = format!("{}{national}", state.vat_prefix);
         Ok(TaxId::new(kind, country, value.clone(), value))

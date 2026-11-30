@@ -490,9 +490,10 @@ fn fr_collision_from_swapping_the_alphanumeric_key() {
     both_valid("FR", ["FR1Y038667010", "FRY1038667010"]);
 }
 
-/// Limit of the Spanish personal numbers: a DNI with a leading `0`, an NIE starting with `X`, and
-/// a `K`, `L` or `M` number all take their control letter from the same 7 digits, so changing
-/// that first character keeps the letter right. A CIF whose control letter is the same letter
+/// Limit of the Spanish personal numbers: an NIE's first letter stands for a digit (`X` 0, `Y` 1,
+/// `Z` 2), so a DNI with a leading `0`, `1` or `2` and the NIE with the matching letter take their
+/// control letter from the same digits, and a `K`, `L` or `M` number does the same as a DNI with
+/// a leading `0`. Changing that first character keeps the letter right. A CIF whose control letter is the same letter
 /// collides with them too.
 #[test]
 fn es_collision_between_the_forms_of_a_personal_number() {
@@ -606,6 +607,62 @@ fn every_member_state_has_its_national_format() {
             "{value}"
         );
     }
+}
+
+/// A French key can be the letters `FR` themselves: `FR020204095` is a whole national number
+/// (key `FR`, SIREN `020204095`), not the prefix and a short rest. Both spellings are accepted
+/// and normalize to the prefixed form.
+#[test]
+fn fr_key_equal_to_the_prefix_is_kept_without_the_prefix() {
+    assert!(reference::fr_ok("FR020204095"));
+    for input in ["FR020204095", "FRFR020204095", "fr 020 204 095"] {
+        let vat = validate("FR", input).unwrap_or_else(|e| panic!("{input}: {e:?}"));
+        assert_eq!(vat.normalized(), "FRFR020204095", "{input}");
+    }
+    // The rest after a stripped prefix is still checked: a wrong key stays a checksum error.
+    assert_eq!(
+        validate("FR", "FRFS020204095").unwrap_err(),
+        TaxIdError::InvalidChecksum
+    );
+}
+
+/// No member state's national format can be mistaken for its own prefix and a national number:
+/// a prefixed value never fits a national pattern, so keeping an unprefixed value whole is never
+/// ambiguous.
+#[test]
+fn no_prefixed_value_fits_a_national_format() {
+    for state in STATES.iter() {
+        let formats = national_formats(state.country);
+        for national in formats {
+            let prefixed = format!("{}{national}", state.vat_prefix);
+            for pattern in formats {
+                assert!(
+                    !patterns_overlap(pattern, &prefixed),
+                    "{}: {prefixed} fits {pattern}",
+                    state.vat_prefix
+                );
+            }
+        }
+    }
+}
+
+/// Whether some value fits both `pattern` and `shape`, where `shape` is a prefix followed by a
+/// pattern (its prefix letters stand for themselves).
+fn patterns_overlap(pattern: &str, shape: &str) -> bool {
+    fn class(c: u8) -> Vec<u8> {
+        match c {
+            b'#' => (b'0'..=b'9').collect(),
+            b'@' => (b'A'..=b'Z').collect(),
+            b'*' => (b'0'..=b'9').chain(b'A'..=b'Z').collect(),
+            b'?' => (b'A'..=b'Z').chain(*b"+*").collect(),
+            literal => vec![literal],
+        }
+    }
+    pattern.len() == shape.len()
+        && pattern
+            .bytes()
+            .zip(shape.bytes())
+            .all(|(p, s)| class(p).iter().any(|c| class(s).contains(c)))
 }
 
 #[test]
