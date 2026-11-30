@@ -17,6 +17,7 @@ use crate::safe_cause::SafeCause;
 pub struct ReadinessConfig {
     pub database_timeout: Duration,
     pub migrations_timeout: Duration,
+    pub storage_timeout: Duration,
 }
 
 impl Default for ReadinessConfig {
@@ -24,6 +25,7 @@ impl Default for ReadinessConfig {
         Self {
             database_timeout: Duration::from_secs(2),
             migrations_timeout: Duration::from_secs(2),
+            storage_timeout: Duration::from_secs(2),
         }
     }
 }
@@ -38,7 +40,7 @@ pub enum CheckStatus {
 /// One readiness check result. It never carries the failure's cause.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Check {
-    /// The dependency checked: `database` or `migrations`.
+    /// The dependency checked: `database`, `migrations`, or `storage` (when configured).
     pub name: &'static str,
     pub status: CheckStatus,
 }
@@ -86,23 +88,34 @@ pub async fn healthz() -> Json<Liveness> {
     })
 }
 
-/// Readiness: the database answers and every embedded migration is applied.
+/// Readiness: the database, the migrations, and the object store are ready.
 ///
-/// The checks run concurrently, each with its own timeout.
+/// The checks run concurrently, each with its own timeout. `storage` runs when configured.
 #[utoipa::path(
     get,
     path = "/readyz",
     tag = "health",
     operation_id = "getReadiness",
     responses(
-        (status = 200, description = "The database answers and every embedded migration is applied.", body = Readiness),
+        (status = 200, description = "The database answers, every embedded migration is applied, and the object store (when configured) is reachable.", body = Readiness),
         (status = 503, description = "Not Ready: a check failed. `checks` lists each check's result, never its cause.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
 )]
 pub async fn readyz(State(state): State<AppState>) -> Result<Json<Readiness>, ApiError> {
     let config = state.readiness;
     let pool = &state.pool;
-    let (database, migrations) = tokio::join!(
+    let storage = async {
+        match &state.storage {
+            Some(storage) => Some(
+                run_check("storage", config.storage_timeout, async {
+                    storage.store().check_ready().await.map(|()| true)
+                })
+                .await,
+            ),
+            None => None,
+        }
+    };
+    let (database, migrations, storage) = tokio::join!(
         run_check("database", config.database_timeout, async {
             sqlx::query("SELECT 1").execute(pool).await.map(|_| true)
         }),
@@ -111,8 +124,10 @@ pub async fn readyz(State(state): State<AppState>) -> Result<Json<Readiness>, Ap
                 .await
                 .map(|applied| applied == Some(ats_core::db::latest_embedded_version()))
         }),
+        storage,
     );
-    let checks = vec![database, migrations];
+    let mut checks = vec![database, migrations];
+    checks.extend(storage);
     if checks.iter().all(|c| c.status == CheckStatus::Pass) {
         Ok(Json(Readiness {
             status: ReadyStatus::Ready,
@@ -210,6 +225,12 @@ mod tests {
     #[test]
     fn default_timeouts_keep_readyz_under_three_seconds() {
         let config = ReadinessConfig::default();
-        assert!(config.database_timeout.max(config.migrations_timeout) < Duration::from_secs(3));
+        assert!(
+            config
+                .database_timeout
+                .max(config.migrations_timeout)
+                .max(config.storage_timeout)
+                < Duration::from_secs(3)
+        );
     }
 }

@@ -24,6 +24,7 @@ use utoipa_axum::routes;
 use crate::app::AppState;
 use crate::error::{PROBLEM_JSON, ProblemDetails};
 use crate::health;
+use crate::routes::files;
 
 /// The fixed parts of the document. The version is the API contract's version, written here by
 /// hand, so that a build never changes the document by itself.
@@ -40,6 +41,7 @@ use crate::health;
     tags(
         (name = "health", description = "Liveness and readiness probes."),
         (name = "meta", description = "The API's own description."),
+        (name = "files", description = "File downloads through signed URLs."),
     ),
 )]
 struct ApiDoc;
@@ -50,6 +52,7 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(health::healthz))
         .routes(routes!(health::readyz))
         .routes(routes!(openapi_json))
+        .routes(routes!(files::download_file))
 }
 
 /// The API's routes, before state and the cross-cutting layers.

@@ -61,3 +61,6 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Header injection**: smuggling extra headers into a message through a CR or LF in a header value. Talvoro rejects such values when they are constructed, before any connection.
 - **Mailpit harness**: the test helper that sends through the SMTP sender to a local Mailpit (`127.0.0.1:$MAILPIT_SMTP_PORT`) and finds the message through Mailpit's search API by its unique Message-ID, waiting with a bounded deadline instead of a sleep.
 - **Recording email sender**: the in-memory fake email sender. It keeps sent messages in order for assertions and is the default in unit tests.
+- **Download token**: the signed part of a local-backend signed URL (`/v1/files/{token}`): the object key and the expiry, signed with HMAC-SHA256 under `STORAGE_SIGNING_KEY`. A malformed, tampered, expired, or unknown token gets the same `404`.
+- **Conditional write**: an S3 `PUT` with `If-None-Match: *`. The server creates the object only if the key is free, so two racing uploads to one key can never both succeed.
+- **Delete marker**: what a plain `DELETE` leaves on a versioned S3 bucket: it hides the object but keeps every version. A hard delete removes every version and every delete marker of the key.

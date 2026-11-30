@@ -331,6 +331,102 @@ fn invalid_email_settings_fail_at_startup() {
     }
 }
 
+#[test]
+fn storage_settings_are_part_of_the_typed_configuration() {
+    let base = |name: &str| match name {
+        "DATABASE_URL" => Some("postgres://user:pw@127.0.0.1:9/db".to_owned()),
+        _ => None,
+    };
+    let config = ApiConfig::from_lookup(base).expect("no storage backend is fine");
+    assert_eq!(config.storage, None);
+    let config = ApiConfig::from_lookup(|name| match name {
+        "STORAGE_BACKEND" => Some("local".to_owned()),
+        "STORAGE_LOCAL_ROOT" => Some("/var/lib/talvoro/files".to_owned()),
+        "STORAGE_SIGNING_KEY" => Some("planted-signing-key-0123456789abcdef".to_owned()),
+        other => base(other),
+    })
+    .expect("config");
+    let storage = config.storage.expect("storage settings");
+    assert_eq!(storage.max_object_bytes, 25 * 1024 * 1024);
+    assert!(!format!("{storage:?}").contains("planted"));
+    assert_eq!(
+        ApiConfig::from_lookup(|name| match name {
+            "STORAGE_BACKEND" => Some("s3".to_owned()),
+            other => base(other),
+        })
+        .unwrap_err(),
+        ats_core::config::ConfigError::Missing {
+            name: "S3_ENDPOINT"
+        }
+    );
+}
+
+/// S3: an unknown `STORAGE_BACKEND`, a missing required value, or an invalid one stops the API
+/// at startup with a fixed-text error that names the variable, never its value.
+#[test]
+fn invalid_storage_settings_fail_at_startup() {
+    let db = ("DATABASE_URL", "postgres://user:pw@127.0.0.1:9/db");
+    let s3 = [
+        db,
+        ("STORAGE_BACKEND", "s3"),
+        ("S3_ENDPOINT", "http://127.0.0.1:9"),
+        ("S3_REGION", "us-east-1"),
+        ("S3_BUCKET", "talvoro-files"),
+        ("AWS_ACCESS_KEY_ID", "planted-access-key"),
+    ];
+    for (envs, message) in [
+        (
+            vec![db, ("STORAGE_BACKEND", "planted-backend")],
+            "STORAGE_BACKEND has an invalid value",
+        ),
+        (
+            vec![db, ("STORAGE_BACKEND", "local")],
+            "STORAGE_LOCAL_ROOT is not set",
+        ),
+        (
+            vec![
+                db,
+                ("STORAGE_BACKEND", "local"),
+                ("STORAGE_LOCAL_ROOT", "/srv/files"),
+                ("STORAGE_SIGNING_KEY", "planted-short"),
+            ],
+            "STORAGE_SIGNING_KEY has an invalid value",
+        ),
+        (s3.to_vec(), "AWS_SECRET_ACCESS_KEY is not set"),
+        (
+            [
+                &s3[..],
+                &[
+                    ("AWS_SECRET_ACCESS_KEY", "planted-secret"),
+                    ("S3_BUCKET", "planted_Bucket"),
+                ],
+            ]
+            .concat(),
+            "S3_BUCKET has an invalid value",
+        ),
+        (
+            [
+                &s3[..],
+                &[
+                    ("AWS_SECRET_ACCESS_KEY", "planted-secret"),
+                    ("STORAGE_MAX_OBJECT_BYTES", "planted"),
+                ],
+            ]
+            .concat(),
+            "STORAGE_MAX_OBJECT_BYTES has an invalid value",
+        ),
+    ] {
+        let output = api_binary(&envs, &[]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("ats-api: configuration error: {message}")),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("planted"), "{stderr}");
+    }
+}
+
 #[tokio::test]
 async fn the_migrate_command_applies_migrations_and_exits() {
     let test_db = TestDatabase::create().await;

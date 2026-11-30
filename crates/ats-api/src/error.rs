@@ -24,6 +24,7 @@ use utoipa::ToSchema;
 
 use ats_core::ai::LlmError;
 use ats_core::db::DbError;
+use ats_core::storage::{BackendFailure, StorageError};
 
 use crate::health::Check;
 use crate::request_id::RequestId;
@@ -168,6 +169,30 @@ impl From<LlmError> for ApiError {
             LlmError::NotConfigured | LlmError::Unsupported { .. } | LlmError::Storage(_) => {
                 Self::internal(err)
             }
+        }
+    }
+}
+
+/// Object storage errors (spec §5.3): a missing object is `404`, unsupported or mismatched (or
+/// empty) content is `415`, a file over the limit is `413`, a failing S3 backend is `502`, and a
+/// local filesystem failure or a caller bug (an existing key, an out-of-range lifetime) is
+/// `500`.
+impl From<StorageError> for ApiError {
+    fn from(err: StorageError) -> Self {
+        match err {
+            StorageError::NotFound => Self::NotFound,
+            StorageError::UnsupportedContent
+            | StorageError::ContentMismatch { .. }
+            | StorageError::Empty => Self::UnsupportedMediaType,
+            StorageError::TooLarge { .. } => Self::PayloadTooLarge,
+            StorageError::Backend(
+                BackendFailure::Unreachable
+                | BackendFailure::Status(_)
+                | BackendFailure::InvalidResponse,
+            ) => Self::upstream_failed(err),
+            StorageError::Backend(BackendFailure::Io(_) | BackendFailure::Configuration)
+            | StorageError::AlreadyExists
+            | StorageError::InvalidTtl => Self::internal(err),
         }
     }
 }
@@ -526,6 +551,49 @@ mod tests {
         assert!(!with("text/plain"));
         assert!(!with("json"));
         assert!(!is_json(&HeaderMap::new()));
+    }
+
+    /// Spec §5.3: every `StorageError` maps to one problem type.
+    #[test]
+    fn storage_errors_map_to_their_problem_types() {
+        use ats_core::storage::ContentKind;
+        for (err, slug) in [
+            (StorageError::NotFound, "not-found"),
+            (StorageError::UnsupportedContent, "unsupported-media-type"),
+            (
+                StorageError::ContentMismatch {
+                    declared: ContentKind::Pdf,
+                    detected: ContentKind::Png,
+                },
+                "unsupported-media-type",
+            ),
+            (StorageError::Empty, "unsupported-media-type"),
+            (StorageError::TooLarge { limit: 1 }, "payload-too-large"),
+            (
+                StorageError::Backend(BackendFailure::Unreachable),
+                "upstream-failed",
+            ),
+            (
+                StorageError::Backend(BackendFailure::Status(500)),
+                "upstream-failed",
+            ),
+            (
+                StorageError::Backend(BackendFailure::InvalidResponse),
+                "upstream-failed",
+            ),
+            (
+                StorageError::Backend(BackendFailure::Io(std::io::ErrorKind::Other)),
+                "internal-error",
+            ),
+            (StorageError::AlreadyExists, "internal-error"),
+            (StorageError::InvalidTtl, "internal-error"),
+        ] {
+            assert_eq!(
+                ApiError::from(err).problem_type(),
+                format!("urn:talvoro:problem:{slug}"),
+                "{err:?}"
+            );
+        }
     }
 
     /// AC 15: every `LlmError` maps to the §5.3 type and status, with `Retry-After` where the

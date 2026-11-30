@@ -49,10 +49,30 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Readiness: the database answers and every embedded migration is applied.
-         * @description The checks run concurrently, each with its own timeout.
+         * Readiness: the database, the migrations, and the object store are ready.
+         * @description The checks run concurrently, each with its own timeout. `storage` runs when configured.
          */
         get: operations["getReadiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/files/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download a file through a signed URL.
+         * @description Always an attachment with the canonical media type. Served by the local storage backend only.
+         */
+        get: operations["downloadFile"];
         put?: never;
         post?: never;
         delete?: never;
@@ -67,7 +87,7 @@ export interface components {
     schemas: {
         /** @description One readiness check result. It never carries the failure's cause. */
         Check: {
-            /** @description The dependency checked: `database` or `migrations`. */
+            /** @description The dependency checked: `database`, `migrations`, or `storage` (when configured). */
             name: string;
             status: components["schemas"]["CheckStatus"];
         };
@@ -80,6 +100,11 @@ export interface components {
             /** @description JSON Pointer (RFC 6901) to the field in the request body. `""` is the whole body. */
             pointer: string;
         };
+        /**
+         * Format: binary
+         * @description The file's bytes.
+         */
+        FileContent: string;
         /** @enum {string} */
         LiveStatus: "ok";
         /** @description The `/healthz` body. */
@@ -194,7 +219,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The database answers and every embedded migration is applied. */
+            /** @description The database answers, every embedded migration is applied, and the object store (when configured) is reachable. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -213,6 +238,62 @@ export interface operations {
                 };
             };
             /** @description Not Ready: a check failed. `checks` lists each check's result, never its cause. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    downloadFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The download token of a signed URL. */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file, as an attachment with the canonical media type of its kind. */
+            200: {
+                headers: {
+                    /** @description Always `attachment`. */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": components["schemas"]["FileContent"];
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": components["schemas"]["FileContent"];
+                    "audio/ogg": components["schemas"]["FileContent"];
+                    "image/jpeg": components["schemas"]["FileContent"];
+                    "image/png": components["schemas"]["FileContent"];
+                };
+            };
+            /** @description Not Found: the token is malformed, tampered with, expired, or unknown, or the file was erased. These cases are indistinguishable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable: object storage is not configured. */
             503: {
                 headers: {
                     [name: string]: unknown;
