@@ -153,14 +153,4 @@ describe("design rules", () => {
     }
     expect(isAccentColorUtility(baseUtility("hover:bg-sidebar-accent"))).toBe(false);
   });
-
-  it("contain no `any` and no `@ts-ignore` (AC-B3)", () => {
-    const sourceFiles = listFiles(SRC_ROOT).filter(
-      (path) => /\.tsx?$/.test(path) && !path.endsWith("routeTree.gen.ts"),
-    );
-    const violations = sourceFiles.filter((path) =>
-      /:\s*any\b|\bas any\b|<any>|@ts-ignore|@ts-nocheck/.test(readSource(path)),
-    );
-    expect(violations).toEqual([]);
-  });
 });

@@ -65,17 +65,22 @@ export class AppDriver {
   /** AC-G1 to AC-G8 for the page as it is rendered now. */
   async expectGlobalCriteria(pageHeadingKey: string): Promise<void> {
     const { page, monitor } = this;
-    const appOrigin = new URL(page.url()).origin;
-    // Fonts and images finish loading before the request and contrast audits.
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    await page.waitForLoadState("networkidle");
+    // Fonts and images finish loading, and every request has its response, before the request,
+    // status, and contrast audits.
+    await page.evaluate(() =>
+      Promise.all([
+        document.fonts.ready,
+        ...[...document.images].map((image) => image.decode().catch(() => undefined)),
+      ]).then(() => undefined),
+    );
+    await monitor.idle();
 
     expect(monitor.consoleErrors, "console errors (AC-G1)").toEqual([]);
     expect(monitor.pageErrors, "uncaught page errors (AC-G1)").toEqual([]);
+    monitor.expectNoErrorResponses();
     await expectLocalizedStrings(page, this.locale);
-    expect(monitor.foreignRequests(appOrigin), "third-party requests (AC-G5)").toEqual([]);
-    const apiBaseUrl = process.env.VITE_API_BASE_URL ?? `${appOrigin}/api/`;
-    expect(monitor.apiRequests(apiBaseUrl), "API requests (AC-G6)").toEqual([]);
+    expect(monitor.foreignRequests(), "third-party requests (AC-G5)").toEqual([]);
+    expect(monitor.apiRequests(), "API requests (AC-G6)").toEqual([]);
     // Contrast multiplies in ancestor opacity, so an element that is still fading in must settle first.
     await animationsFinished(page);
     expect(await findContrastFailures(page), `contrast in ${this.theme} mode (AC-G7)`).toEqual([]);
@@ -87,8 +92,17 @@ export class AppDriver {
 export const test = base.extend<AppOptions & AppFixtures>({
   appLocale: ["en-US", { option: true }],
   appTheme: ["light", { option: true }],
-  monitor: async ({ page }, use) => {
-    await use(new PageMonitor(page));
+  monitor: async ({ page, baseURL }, use, testInfo) => {
+    if (!baseURL) {
+      throw new Error("The Playwright config must set `use.baseURL`.");
+    }
+    const monitor = new PageMonitor(page, new URL(baseURL).origin);
+    await use(monitor);
+    // Every test, not only those that run the global audit, fails on an undeclared error response.
+    if (testInfo.status === testInfo.expectedStatus) {
+      await monitor.idle();
+      monitor.expectNoErrorResponses();
+    }
   },
   app: async ({ page, appLocale, appTheme, monitor }, use) => {
     await use(new AppDriver(page, appLocale, appTheme, monitor));
