@@ -1,0 +1,89 @@
+//! ATS-001 S1 AC 12: every operation outside the §7.1 allowlist returns `401` without
+//! credentials.
+
+mod common;
+
+use ats_api::app::{AuthConfig, LayerConfig};
+use ats_api::openapi;
+use axum::body::Body;
+use axum::http::{Method, Request};
+use serde_json::Value;
+
+/// Spec §7.1: the operations that need no credential. `DELETE /v1/auth/sessions/current` is
+/// listed too: AC 7 requires `204` without a session. Routes of later slices join their
+/// entries here (for example `GET /v1/countries`).
+const PUBLIC: [(&str, &str); 6] = [
+    ("get", "/healthz"),
+    ("get", "/readyz"),
+    ("get", "/openapi.json"),
+    ("get", "/v1/files/{token}"),
+    ("post", "/v1/auth/sessions"),
+    ("delete", "/v1/auth/sessions/current"),
+];
+
+const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
+
+#[tokio::test]
+async fn every_operation_outside_the_allowlist_requires_credentials() {
+    let app = common::AuthApp::new().await;
+    let doc: Value = serde_json::from_str(&openapi::to_json()).unwrap();
+    let mut checked = Vec::new();
+    for (path, item) in doc["paths"].as_object().unwrap() {
+        for method in METHODS {
+            if item.get(method).is_none() || PUBLIC.contains(&(method, path.as_str())) {
+                continue;
+            }
+            let uri = path
+                .split('/')
+                .map(|s| {
+                    if s.starts_with('{') {
+                        "00000000-0000-4000-8000-000000000000"
+                    } else {
+                        s
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            // A valid `Origin` and body, so only the missing credential can fail the request.
+            let request = Request::builder()
+                .method(Method::from_bytes(method.to_uppercase().as_bytes()).unwrap())
+                .uri(&uri)
+                .header("origin", common::ORIGIN)
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap();
+            let response = common::send(&app.router, request).await;
+            assert_eq!(response.status, 401, "{method} {path}: {}", response.text);
+            assert_eq!(
+                response.json()["type"],
+                "urn:talvoro:problem:unauthenticated",
+                "{method} {path}"
+            );
+            checked.push(format!("{method} {path}"));
+        }
+    }
+    assert!(checked.contains(&"get /v1/me".to_owned()), "{checked:?}");
+}
+
+/// The allowlist names only documented operations, so it cannot hide a route.
+#[test]
+fn the_allowlist_matches_the_document() {
+    let doc: Value = serde_json::from_str(&openapi::to_json()).unwrap();
+    for (method, path) in PUBLIC {
+        assert!(doc["paths"][path][method].is_object(), "{method} {path}");
+    }
+}
+
+/// Unsafe requests without `PUBLIC_ORIGIN` configured are all rejected: the check fails closed.
+#[tokio::test]
+async fn without_a_public_origin_every_unsafe_request_is_rejected() {
+    let state = common::state(common::unreachable_pool()).with_auth(AuthConfig::default());
+    let router = ats_api::app::router(state, LayerConfig::default());
+    let request = Request::post("/v1/auth/sessions")
+        .header("origin", common::ORIGIN)
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let response = common::send(&router, request).await;
+    assert_eq!(response.status, 403, "{}", response.text);
+}

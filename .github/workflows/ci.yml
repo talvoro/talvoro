@@ -17,9 +17,12 @@ permissions:
 # PostgreSQL 17 + pgvector, Mailpit (SMTP sink + API), and an S3-compatible store (SeaweedFS).
 # The S3 credentials below are throwaway values for this job's private container, not secrets.
 # Images and third-party actions added for this are pinned by digest / commit SHA (tag in a comment).
+# The tests connect as `talvoro_app`, a role without SUPERUSER and BYPASSRLS, so every test runs
+# under row-level security (ADR 0003 §1, Board decision 1a); DATABASE_ALLOW_RLS_BYPASS is never
+# set. The service's superuser `talvoro` is used only by the setup step that creates that role.
 env:
-  DATABASE_URL: postgres://talvoro:talvoro@localhost:5432/talvoro_test
-  TEST_DATABASE_URL: postgres://talvoro:talvoro@localhost:5432/talvoro_test
+  DATABASE_URL: postgres://talvoro_app:talvoro-app-ci-throwaway@localhost:5432/talvoro_test
+  TEST_DATABASE_URL: postgres://talvoro_app:talvoro-app-ci-throwaway@localhost:5432/talvoro_test
   MAILPIT_SMTP_PORT: "1025"
   MAILPIT_HTTP_PORT: "8025"
   S3_ENDPOINT: http://127.0.0.1:8333
@@ -65,6 +68,19 @@ jobs:
             || { docker logs s3; exit 1; }
           curl -sf -o /dev/null --max-time 5 --retry 30 --retry-connrefused --retry-delay 1 --retry-all-errors \
             "http://127.0.0.1:$MAILPIT_HTTP_PORT/livez" || { echo "Mailpit did not become ready"; exit 1; }
+      - name: Create the non-superuser test role (as the service superuser)
+        env:
+          PGHOST: localhost
+          PGUSER: talvoro
+          PGPASSWORD: talvoro
+        run: &create-test-role |
+          # Databases the tests create copy template1, so they inherit `vector`, which the
+          # non-superuser role cannot create. talvoro_test already exists, so it gets it too.
+          psql -v ON_ERROR_STOP=1 -d template1 -c 'CREATE EXTENSION IF NOT EXISTS vector'
+          psql -v ON_ERROR_STOP=1 -d talvoro_test \
+            -c 'CREATE EXTENSION IF NOT EXISTS vector' \
+            -c "CREATE ROLE talvoro_app LOGIN PASSWORD 'talvoro-app-ci-throwaway' NOSUPERUSER NOBYPASSRLS CREATEDB" \
+            -c 'ALTER DATABASE talvoro_test OWNER TO talvoro_app'
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -82,6 +98,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Start test S3 (SeaweedFS) and wait for every service
         run: *start-s3
+      - name: Create the non-superuser test role (as the service superuser)
+        env:
+          PGHOST: localhost
+          PGUSER: talvoro
+          PGPASSWORD: talvoro
+        run: *create-test-role
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

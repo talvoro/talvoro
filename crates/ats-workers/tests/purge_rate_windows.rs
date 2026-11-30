@@ -13,7 +13,6 @@ use ats_workers::{
 };
 use jiff::Timestamp;
 use sqlx::postgres::PgListener;
-use uuid::Uuid;
 
 const DONE_CHANNEL: &str = "talvoro_test_task_done";
 
@@ -48,7 +47,7 @@ async fn the_purge_job_deletes_windows_before_the_current_minute() {
 
     let now: Timestamp = "2026-11-30T10:15:30Z".parse().unwrap();
     let store = PgUsageStore::new(pool.clone());
-    let org = Uuid::new_v4();
+    let org = ats_core::testing::any_organization(&pool).await.as_uuid();
     let (current, _) = rate_window(now);
     for minute in ["2026-11-30T09:00:00Z", "2026-11-30T10:14:00Z"] {
         assert!(

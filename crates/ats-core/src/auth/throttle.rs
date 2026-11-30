@@ -1,0 +1,244 @@
+//! Login throttling (spec §7.3, decision P9; ADR 0003 §2).
+//!
+//! Failed sign-ins are counted in PostgreSQL, shared by every API process, in fixed 15-minute
+//! UTC windows: at most [`ACCOUNT_LIMIT`] per (organization slug, email) and [`IP_LIMIT`] per
+//! client IP. A counter row is keyed by a SHA-256 of its subject with a domain prefix, never the
+//! slug, email, or address in clear.
+//!
+//! An attempt first *reserves* one failure on both counters, each with one atomic
+//! `INSERT … ON CONFLICT … DO UPDATE … WHERE failures < limit RETURNING`, so concurrent attempts
+//! can never pass a full counter, and the password is not verified when either is full.
+//! A failed attempt keeps both reservations. A successful one deletes the (slug, email) counter
+//! and gives the IP reservation back, so successful sign-ins never count toward the per-IP limit.
+
+use std::net::IpAddr;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+
+use crate::ai::clock;
+use crate::db::DbError;
+
+/// The length of a throttling window.
+pub const WINDOW: Duration = Duration::from_secs(15 * 60);
+/// Failed sign-ins per (organization slug, email) per window.
+pub const ACCOUNT_LIMIT: i32 = 5;
+/// Failed sign-ins per client IP per window.
+pub const IP_LIMIT: i32 = 50;
+
+/// Which limit an attempt hit. Safe to log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThrottleLimit {
+    /// The (organization slug, email) pair.
+    Account,
+    /// The client IP.
+    Ip,
+}
+
+impl ThrottleLimit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Account => "account",
+            Self::Ip => "ip",
+        }
+    }
+}
+
+/// An attempt over a limit. The client may retry after `retry_after`, when the window ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Throttled {
+    pub limit: ThrottleLimit,
+    pub retry_after: Duration,
+}
+
+/// The two counter keys of one attempt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AttemptKeys {
+    account: [u8; 32],
+    ip: [u8; 32],
+}
+
+impl std::fmt::Debug for AttemptKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AttemptKeys")
+    }
+}
+
+impl AttemptKeys {
+    /// Keys for a normalized slug and email ([`super::validate::normalize_slug`],
+    /// [`super::validate::normalize_email`]) and the client IP.
+    pub fn new(normalized_slug: &str, normalized_email: &str, client_ip: IpAddr) -> Self {
+        Self {
+            account: account_key(normalized_slug, normalized_email),
+            ip: ip_key(client_ip),
+        }
+    }
+}
+
+/// The counter key of a (slug, email) pair: SHA-256 over a domain prefix and both values, each
+/// length-prefixed so that no two pairs share an input.
+pub fn account_key(normalized_slug: &str, normalized_email: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"talvoro.login-throttle.account.v1\0");
+    for part in [normalized_slug, normalized_email] {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    hasher.finalize().into()
+}
+
+/// The counter key of a client IP. IPv4-mapped IPv6 addresses count as their IPv4 address.
+pub fn ip_key(ip: IpAddr) -> [u8; 32] {
+    let canonical = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(b"talvoro.login-throttle.ip.v1\0");
+    hasher.update(canonical.to_string().as_bytes());
+    hasher.finalize().into()
+}
+
+/// The start of the window that contains `now`.
+pub fn window_start(now: Timestamp) -> Timestamp {
+    let secs = now.as_second();
+    let window = WINDOW.as_secs() as i64;
+    Timestamp::from_second(secs - secs.rem_euclid(window)).expect("in range")
+}
+
+/// One reserved attempt, to settle with [`LoginThrottle::succeeded`] or leave as a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub struct Reservation {
+    keys: AttemptKeys,
+    window_start: Timestamp,
+}
+
+const RESERVE: &str = "\
+INSERT INTO login_throttle_windows AS w (key_hash, window_start, failures)
+VALUES ($1, to_timestamp($2), 1)
+ON CONFLICT (key_hash, window_start) DO UPDATE
+    SET failures = w.failures + 1
+    WHERE w.failures < $3
+RETURNING w.failures";
+
+const RELEASE: &str = "\
+UPDATE login_throttle_windows SET failures = GREATEST(failures - 1, 0)
+WHERE key_hash = $1 AND window_start = to_timestamp($2)";
+
+const CLEAR: &str = "DELETE FROM login_throttle_windows WHERE key_hash = $1";
+
+const PURGE: &str = "DELETE FROM login_throttle_windows WHERE window_start < to_timestamp($1)";
+
+/// The counters in PostgreSQL. The table holds no tenant data, so it needs no tenant scope.
+#[derive(Debug, Clone)]
+pub struct LoginThrottle {
+    pool: PgPool,
+}
+
+impl LoginThrottle {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Reserves one failure on both counters of the window that contains `now`, or reports the
+    /// limit that is full. Nothing stays reserved when it returns [`Throttled`].
+    pub async fn reserve(
+        &self,
+        keys: AttemptKeys,
+        now: Timestamp,
+    ) -> Result<Result<Reservation, Throttled>, DbError> {
+        let start = window_start(now);
+        let throttled = |limit| Throttled {
+            limit,
+            retry_after: clock::until(now, clock::add(start, WINDOW)),
+        };
+        if !self.take(&keys.account, start, ACCOUNT_LIMIT).await? {
+            return Ok(Err(throttled(ThrottleLimit::Account)));
+        }
+        if !self.take(&keys.ip, start, IP_LIMIT).await? {
+            self.release(&keys.account, start).await?;
+            return Ok(Err(throttled(ThrottleLimit::Ip)));
+        }
+        Ok(Ok(Reservation {
+            keys,
+            window_start: start,
+        }))
+    }
+
+    /// Settles a successful sign-in: the pair's failures are cleared in every window, and the
+    /// IP reservation is given back.
+    pub async fn succeeded(&self, reservation: Reservation) -> Result<(), DbError> {
+        sqlx::query(CLEAR)
+            .bind(&reservation.keys.account[..])
+            .execute(&self.pool)
+            .await?;
+        self.release(&reservation.keys.ip, reservation.window_start)
+            .await
+    }
+
+    /// Deletes every window that ended before `now` (system cleanup).
+    pub async fn purge_expired(&self, now: Timestamp) -> Result<u64, DbError> {
+        let current = window_start(now);
+        let result = sqlx::query(PURGE)
+            .bind(current.as_second())
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected())
+    }
+
+    async fn take(&self, key: &[u8; 32], start: Timestamp, limit: i32) -> Result<bool, DbError> {
+        let taken: Option<i32> = sqlx::query_scalar(RESERVE)
+            .bind(&key[..])
+            .bind(start.as_second())
+            .bind(limit)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(taken.is_some())
+    }
+
+    async fn release(&self, key: &[u8; 32], start: Timestamp) -> Result<(), DbError> {
+        sqlx::query(RELEASE)
+            .bind(&key[..])
+            .bind(start.as_second())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_are_fixed_quarter_hours_in_utc() {
+        let at = |s: &str| s.parse::<Timestamp>().unwrap();
+        assert_eq!(
+            window_start(at("2026-11-30T10:29:59Z")),
+            at("2026-11-30T10:15:00Z")
+        );
+        assert_eq!(
+            window_start(at("2026-11-30T10:30:00Z")),
+            at("2026-11-30T10:30:00Z")
+        );
+    }
+
+    #[test]
+    fn keys_separate_their_inputs_and_never_contain_them() {
+        let a = account_key("acme", "ana@example.com");
+        assert_ne!(a, account_key("acmeana", "@example.com"));
+        assert_ne!(a, account_key("acme", "ana@example.org"));
+        assert_ne!(
+            ip_key("192.0.2.1".parse().unwrap()),
+            ip_key("192.0.2.2".parse().unwrap())
+        );
+        assert_eq!(
+            ip_key("::ffff:192.0.2.1".parse().unwrap()),
+            ip_key("192.0.2.1".parse().unwrap())
+        );
+        assert!(!a.windows(4).any(|w| w == b"acme"));
+    }
+}

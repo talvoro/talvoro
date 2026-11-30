@@ -15,7 +15,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 
 ## Shared core infrastructure
 
-- **Organization (`organization_id`)**: the tenant that owns data. Until tenants exist (ATS-001), it is an opaque UUID that the caller supplies, stored in `organization_id` columns without a foreign key. Every stored object, LLM usage record, and budget belongs to exactly one organization.
+- **Organization (`organization_id`)**: the tenant. Every customer record belongs to exactly one organization, and no request can read or change another organization's data. Replaces the ATS-000 opaque ID.
 - **Community Edition / Enterprise Edition**: the AGPL-3.0 build (`--no-default-features`) and the commercial build (`--features enterprise`). Community crates never import Enterprise code.
 - **Liveness (`/healthz`)**: the process is up and answers HTTP. It checks no dependency.
 - **Readiness (`/readyz`)**: the process can serve real traffic. It checks the database, migrations, and storage.
@@ -73,3 +73,30 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Row-level security (RLS)**: the PostgreSQL policies that hide every row of another organization, a backstop for a missing `organization_id` filter.
 - **Extensions**: the set of edition-specific implementations (`SsoProvider`, `PiiMasker`) and the edition name that a binary passes to `ats-api` at startup: the Community defaults in `ats-api`, or the Enterprise implementations in `talvoro-ee`.
 - **Enterprise binary (`talvoro-ee`)**: the Enterprise Edition server, a binary target of `crates/ats-ee` that runs `ats-api` with the Enterprise `Extensions`. No Community crate depends on it.
+- **Business unit**: a part of an organization with its own country, currency, distance unit, and optional tax ID: a subsidiary, a country office, or an RPO agency's external client.
+- **External client business unit**: a business unit with `is_external_client = true`, run by an RPO agency for another company.
+- **Active business unit**: the unit chosen in the business unit switcher. A UI choice; the API always takes the unit from the path.
+- **Organization role**: `owner`, `admin`, or `member`, one per user.
+- **Business unit role**: `recruiter`, `hiring_manager`, `interviewer`, or `client_reviewer` (Enterprise), one per membership.
+- **Membership**: a member user's role in one business unit.
+- **Permission**: a named right (for example `candidates.read`), organization-wide or checked in one business unit.
+- **Role matrix**: the fixed mapping from roles to permissions, exposed by `GET /v1/roles`.
+- **Principal**: who makes a request: a user (session) or an API key.
+- **AuthContext**: the extractor that authenticates a request and answers permission checks for one organization.
+- **Business unit scope**: the extractor for `/v1/business-units/{business_unit_id}/…` routes that checks the unit belongs to the caller's organization and is readable.
+- **Session**: a server-side sign-in record referenced by the `__Host-talvoro_session` cookie; it ends on sign-out, deactivation, password change or reset, idle timeout, or absolute timeout.
+- **API key**: an organization credential (`tlv_<key_id>_<secret>`) with one grant, used as a Bearer token. Shown once.
+- **Grant**: what an API key may do: organization-wide `admin`, or one business unit role in one unit.
+- **Login throttling**: the per-(slug, email) and per-IP limits on failed sign-in attempts.
+- **Edition**: Community (the `ats-api` binary) or Enterprise (the `talvoro-ee` binary of `crates/ats-ee`), reported as `edition` in `Me`.
+- **Invitation**: a single-use, 7-day link that lets a person create their account with a preset role and memberships.
+- **Password reset link**: a single-use, 1-hour link that sets a new password and ends every session.
+- **Bootstrap command**: `ats-api bootstrap`, the operator command that creates an organization, its first business unit, and its owner; with `--if-absent` it is safe to re-run.
+- **Country Pack**: the module in `country_packs/<id>/` that holds one region's rules: tax ID kinds and validation, currency default, distance unit.
+- **Generic pack**: the fallback pack for countries without a dedicated pack: free-text tax ID, ISO 4217 currency, km unless the country uses miles.
+- **Tax ID**: a validated, normalized national identifier for an organization (EIN, VAT number, CNPJ) or a person (SSN, CPF). Person tax IDs are PII and are redacted in `Debug`.
+- **Client reviewer**: the Enterprise business unit role for an external client's staff, who see candidates with PII masked.
+- **PII masking**: replacing a person's contact and identity fields for a masked viewer before the response leaves the server.
+- **BYOK credentials**: an organization's stored LLM provider configuration and encrypted key, read by the `DbCredentialResolver`.
+- **Member directory**: `GET /v1/business-units/{id}/members`, the people who can act in one business unit; the first response that applies PII masking.
+- **Edition parity transcript**: the committed request and response record that the Community and Enterprise builds must both reproduce.

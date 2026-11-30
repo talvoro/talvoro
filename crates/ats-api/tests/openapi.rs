@@ -180,7 +180,6 @@ async fn get_openapi_json_serves_the_same_document() {
     assert_eq!(response.text, openapi::to_json());
 }
 
-#[cfg(not(feature = "enterprise"))]
 #[test]
 fn the_committed_document_is_up_to_date() {
     let committed = std::fs::read_to_string(concat!(

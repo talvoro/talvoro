@@ -1,6 +1,8 @@
 //! Talvoro HTTP API.
 
 pub mod app;
+pub mod auth;
+pub mod cli;
 pub mod error;
 pub mod health;
 pub mod openapi;

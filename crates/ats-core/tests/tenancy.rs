@@ -1,0 +1,433 @@
+//! Row-level security foundation and the tenancy migration (ATS-001 S1 AC 1, AC 2a-2c), on a
+//! real PostgreSQL 17 database, as a role that cannot bypass row-level security.
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use ats_core::auth::SessionSettings;
+use ats_core::auth::bootstrap::{BootstrapInput, bootstrap};
+use ats_core::auth::password::Argon2Passwords;
+use ats_core::auth::sessions;
+use ats_core::auth::sign_in::{SignInAttempt, SignInService};
+use ats_core::db::{self, MIGRATOR};
+use ats_core::repo;
+use ats_core::secret::Secret;
+use ats_core::tenancy::TenantTx;
+use ats_core::testing::{self, TestDatabase};
+use jiff::Timestamp;
+use sqlx::migrate::Migrator;
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgPool, Row};
+
+/// Tables with an `organization_id` column that are exempt from row-level security
+/// (ADR 0003 §1): only the LLM metering tables. Every other one must have it, enabled and
+/// forced, with the `tenant_isolation` policy.
+const EXEMPT: [&str; 4] = [
+    "llm_rate_windows",
+    "llm_token_budget_overrides",
+    "llm_token_budgets",
+    "llm_usage_records",
+];
+
+const PASSWORD: &str = "correct horse battery staple";
+
+fn now() -> Timestamp {
+    "2026-11-30T10:00:00Z".parse().unwrap()
+}
+
+async fn migrated(test_db: &TestDatabase) -> PgPool {
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    assert_rls_applies(&pool).await;
+    pool
+}
+
+async fn assert_rls_applies(pool: &PgPool) {
+    let (superuser, bypass): (bool, bool) =
+        sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(
+        !superuser && !bypass,
+        "row-level security tests must run as a role without SUPERUSER and BYPASSRLS"
+    );
+}
+
+/// Every `public` table that has an `organization_id` column (or is `organizations`) and lacks
+/// enabled and forced row-level security with a `tenant_isolation` policy for every command,
+/// except the exemptions.
+async fn tables_without_isolation(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT c.relname::text
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+           AND (c.relname = 'organizations' OR EXISTS (
+               SELECT 1 FROM pg_attribute a
+               WHERE a.attrelid = c.oid AND a.attname = 'organization_id' AND NOT a.attisdropped))
+           AND c.relname <> ALL($1)
+           AND NOT (c.relrowsecurity AND c.relforcerowsecurity AND EXISTS (
+               SELECT 1 FROM pg_policy p
+               WHERE p.polrelid = c.oid AND p.polname = 'tenant_isolation'
+                 AND p.polcmd = '*' AND p.polpermissive
+                 AND p.polqual IS NOT NULL AND p.polwithcheck IS NOT NULL))
+         ORDER BY 1",
+    )
+    .bind(EXEMPT.as_slice())
+    .fetch_all(pool)
+    .await
+    .expect("read the catalog")
+}
+
+/// AC 2c: the schema test. It fails for any table with `organization_id` that lacks the
+/// isolation, except the listed exemptions.
+#[tokio::test]
+async fn every_tenant_table_has_forced_row_level_security_and_the_policy() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+
+    assert_eq!(tables_without_isolation(&pool).await, Vec::<String>::new());
+
+    // The tables S1 creates are covered, `organizations` on `id`.
+    let protected: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname::text FROM pg_class c JOIN pg_policy p ON p.polrelid = c.oid
+         WHERE p.polname = 'tenant_isolation' ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        protected,
+        ["business_units", "organizations", "sessions", "users"]
+    );
+    let organizations_policy: String = sqlx::query_scalar(
+        "SELECT pg_get_expr(polqual, polrelid) FROM pg_policy
+         WHERE polrelid = 'organizations'::regclass AND polname = 'tenant_isolation'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        organizations_policy.starts_with("((id = ("),
+        "{organizations_policy}"
+    );
+
+    // The exemptions are exactly the LLM metering tables, and they still exist.
+    for table in EXEMPT {
+        let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(exists, "{table}");
+    }
+
+    // A new table with `organization_id` fails the test until it is protected.
+    sqlx::raw_sql("CREATE TABLE planted (id uuid PRIMARY KEY, organization_id uuid NOT NULL)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(tables_without_isolation(&pool).await, ["planted"]);
+    sqlx::raw_sql("ALTER TABLE planted ENABLE ROW LEVEL SECURITY")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tables_without_isolation(&pool).await,
+        ["planted"],
+        "not forced"
+    );
+    sqlx::raw_sql(
+        "ALTER TABLE planted FORCE ROW LEVEL SECURITY;
+         CREATE POLICY other_name ON planted USING (true) WITH CHECK (true);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        tables_without_isolation(&pool).await,
+        ["planted"],
+        "no tenant_isolation"
+    );
+    sqlx::raw_sql(
+        "CREATE POLICY tenant_isolation ON planted
+             USING (organization_id = (SELECT talvoro_current_organization()))
+             WITH CHECK (organization_id = (SELECT talvoro_current_organization()));",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(tables_without_isolation(&pool).await, Vec::<String>::new());
+    pool.close().await;
+}
+
+/// Creates two organizations, each with an owner and a session, through the public
+/// system-scope functions.
+async fn two_tenants(
+    pool: &PgPool,
+) -> [(
+    ats_core::auth::bootstrap::Bootstrapped,
+    sessions::SessionPrincipal,
+); 2] {
+    let passwords = Arc::new(Argon2Passwords::new());
+    let mut out = Vec::new();
+    for slug in ["acme", "globex"] {
+        let created = bootstrap(
+            pool,
+            passwords.clone(),
+            BootstrapInput {
+                org_slug: slug.to_owned(),
+                org_name: slug.to_owned(),
+                country: "US".to_owned(),
+                owner_email: "owner@example.com".to_owned(),
+                owner_name: "Owner".to_owned(),
+                password: Secret::new(PASSWORD.to_owned()),
+            },
+            now(),
+        )
+        .await
+        .unwrap();
+        let signed_in =
+            SignInService::new(pool.clone(), passwords.clone(), SessionSettings::default())
+                .sign_in(
+                    SignInAttempt {
+                        organization_slug: slug.to_owned(),
+                        email: "owner@example.com".to_owned(),
+                        password: Secret::new(PASSWORD.to_owned()),
+                        client_ip: "192.0.2.1".parse().unwrap(),
+                    },
+                    now(),
+                )
+                .await
+                .unwrap();
+        out.push((created, signed_in.principal));
+    }
+    out.try_into().unwrap()
+}
+
+/// AC 2b: a query outside a `TenantTx` returns no row from a tenant table and cannot insert
+/// one, although the rows exist.
+#[tokio::test]
+async fn outside_a_tenant_transaction_tenant_tables_are_empty_and_closed() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let [(acme, _), _] = two_tenants(&pool).await;
+    assert_eq!(
+        testing::snapshot(&pool, "users").await.len(),
+        2,
+        "the rows exist"
+    );
+
+    for table in ["organizations", "business_units", "users", "sessions"] {
+        let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "{table} is visible outside a tenant transaction");
+    }
+    let insert = sqlx::query(
+        "INSERT INTO users (id, organization_id, email, display_name, org_role, status, created_at)
+         VALUES (gen_random_uuid(), $1, 'x@example.com', 'X', 'owner', 'active', now())",
+    )
+    .bind(acme.organization_id.as_uuid())
+    .execute(&pool)
+    .await
+    .expect_err("an insert outside a tenant transaction is refused");
+    let code = insert
+        .as_database_error()
+        .and_then(|e| e.code())
+        .map(Cow::into_owned);
+    assert_eq!(code.as_deref(), Some("42501"), "{insert}");
+    let updated = sqlx::query("UPDATE users SET display_name = 'Mallory'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(updated.rows_affected(), 0);
+    pool.close().await;
+}
+
+/// ADR 0003 §1: a `TenantTx` sees its own organization only, cannot write another's rows, and
+/// its setting ends with the transaction, so a pooled connection never carries it on.
+#[tokio::test]
+async fn a_tenant_transaction_sees_only_its_organization_and_ends_cleanly() {
+    let test_db = TestDatabase::create().await;
+    let db_pool = migrated(&test_db).await;
+    let [(acme, acme_session), (globex, _)] = two_tenants(&db_pool).await;
+    // One connection, so the next query surely reuses the tenant transaction's connection.
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(test_db.connect_options())
+        .await
+        .unwrap();
+
+    let mut tx = TenantTx::begin(&pool, &acme_session.scope).await.unwrap();
+    assert_eq!(tx.organization_id(), acme.organization_id);
+    let units = repo::business_units::list(&mut tx, true).await.unwrap();
+    assert_eq!(
+        units.iter().map(|u| u.id).collect::<Vec<_>>(),
+        [acme.business_unit_id]
+    );
+    assert!(
+        repo::users::get(&mut tx, globex.owner_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "another organization's user is not found"
+    );
+    assert!(
+        !repo::users::record_sign_in(&mut tx, globex.owner_id, now(), Some("x"))
+            .await
+            .unwrap(),
+        "another organization's user cannot be changed"
+    );
+    let organization = repo::organizations::current(&mut tx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(organization.slug, "acme");
+    tx.commit().await.unwrap();
+
+    let leftover: Option<String> =
+        sqlx::query_scalar("SELECT NULLIF(current_setting('talvoro.organization_id', true), '')")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(leftover, None, "the tenant setting is transaction-local");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    pool.close().await;
+    db_pool.close().await;
+}
+
+/// AC 1: inserting an LLM usage record for an unknown organization fails; one for an existing
+/// organization succeeds.
+#[tokio::test]
+async fn llm_usage_records_reference_existing_organizations() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let insert = |organization_id: uuid::Uuid| {
+        sqlx::query(
+            "INSERT INTO llm_usage_records (id, organization_id, purpose, operation,
+                 input_tokens, output_tokens, attempts, truncated_inputs, duration_ms, outcome,
+                 request_id, occurred_at)
+             VALUES (gen_random_uuid(), $1, 'test', 'complete', 1, 1, 1, 0, 1, 'ok', 'r', now())",
+        )
+        .bind(organization_id)
+        .execute(&pool)
+    };
+
+    let err = insert(uuid::Uuid::new_v4())
+        .await
+        .expect_err("unknown organization");
+    let db_err = err.as_database_error().expect("a database error");
+    assert_eq!(db_err.code().as_deref(), Some("23503"), "{err}");
+    assert_eq!(
+        db_err.constraint(),
+        Some("llm_usage_records_organization_id_fkey")
+    );
+
+    let organization = testing::any_organization(&pool).await;
+    insert(organization.as_uuid())
+        .await
+        .expect("an existing organization");
+    pool.close().await;
+}
+
+/// §5.7: the migration fails and names the table when a metering row references an
+/// organization that does not exist, and deletes nothing.
+#[tokio::test]
+async fn the_migration_stops_on_orphaned_metering_rows() {
+    let test_db = TestDatabase::create().await;
+    let pool = db::connect(&test_db.settings()).await.unwrap();
+    let tenancy_version = 20261201000000;
+    let before = Migrator {
+        migrations: Cow::Owned(
+            MIGRATOR
+                .iter()
+                .filter(|m| m.version < tenancy_version)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    before.run(&pool).await.expect("the ATS-000 migrations");
+    sqlx::query(
+        "INSERT INTO llm_rate_windows (organization_id, window_start, calls)
+         VALUES (gen_random_uuid(), now(), 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let err = db::migrate(&pool).await.expect_err("orphaned rows stop it");
+    let db::DbError::Migration { version, source } = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(*version, tenancy_version);
+    let cause = source.as_ref().map(ToString::to_string).unwrap_or_default();
+    assert!(
+        cause.contains("llm_rate_windows has rows for an organization that does not exist"),
+        "{cause}"
+    );
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM llm_rate_windows")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1, "nothing is deleted");
+    let organizations: Option<String> =
+        sqlx::query_scalar("SELECT to_regclass('organizations')::text")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(organizations, None, "the failed migration rolled back");
+    pool.close().await;
+}
+
+/// ADR 0003 §3: system cleanup deletes expired sessions and ended throttling windows only.
+#[tokio::test]
+async fn cleanup_deletes_only_what_expired() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    two_tenants(&pool).await;
+    // A failed attempt leaves two throttling rows in the 10:00 window.
+    let _ = SignInService::new(
+        pool.clone(),
+        Arc::new(Argon2Passwords::new()),
+        SessionSettings::default(),
+    )
+    .sign_in(
+        SignInAttempt {
+            organization_slug: "acme".to_owned(),
+            email: "owner@example.com".to_owned(),
+            password: Secret::new("wrong password!".to_owned()),
+            client_ip: "192.0.2.1".parse().unwrap(),
+        },
+        now(),
+    )
+    .await
+    .unwrap_err();
+
+    let report = ats_core::auth::cleanup::purge_expired(&pool, now())
+        .await
+        .unwrap();
+    assert_eq!((report.sessions, report.throttle_windows), (0, 0));
+    let later: Timestamp = "2026-11-30T22:00:00Z".parse().unwrap();
+    let report = ats_core::auth::cleanup::purge_expired(&pool, later)
+        .await
+        .unwrap();
+    assert_eq!((report.sessions, report.throttle_windows), (2, 2));
+    assert!(testing::snapshot(&pool, "sessions").await.is_empty());
+    let rows: Vec<i32> = sqlx::query("SELECT failures FROM login_throttle_windows")
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(rows.is_empty());
+    pool.close().await;
+}

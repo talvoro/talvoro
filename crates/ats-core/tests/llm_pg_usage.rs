@@ -33,6 +33,11 @@ async fn migrated(test_db: &TestDatabase) -> PgPool {
     pool
 }
 
+/// A real organization: the metering tables reference `organizations` (ATS-001 §5.7).
+async fn new_org(pool: &PgPool) -> Uuid {
+    ats_core::testing::any_organization(pool).await.as_uuid()
+}
+
 fn gateway(
     pool: &PgPool,
     clock: Arc<ManualClock>,
@@ -83,7 +88,7 @@ async fn reservation_for_request(pool: &PgPool) -> u64 {
     let clock = Arc::new(ManualClock::new(start()));
     let (gateway, fake) = gateway(pool, clock, GatewaySettings::default());
     gateway
-        .complete::<Value>(&ctx(Uuid::new_v4()), request())
+        .complete::<Value>(&ctx(new_org(pool).await), request())
         .await
         .unwrap();
     let sent = &fake.requests()[0];
@@ -104,7 +109,7 @@ async fn concurrent_reservations_and_rate_slots_never_exceed_the_limit() {
     let test_db = TestDatabase::create().await;
     let pool = migrated(&test_db).await;
     let store = Arc::new(PgUsageStore::new(pool.clone()));
-    let org = Uuid::new_v4();
+    let org = new_org(&pool).await;
     let (month, _) = budget_window(start());
     let (minute, _) = rate_window(start());
     let barrier = Arc::new(Barrier::new(20));
@@ -159,7 +164,7 @@ async fn two_simultaneous_calls_for_the_last_budget_or_rate_slot_get_one_success
             },
         };
         let (gateway, fake) = gateway(&pool, clock.clone(), settings);
-        let org = Uuid::new_v4();
+        let org = new_org(&pool).await;
         let barrier = Arc::new(Barrier::new(2));
         let calls: Vec<_> = (0..2)
             .map(|_| {
@@ -195,7 +200,7 @@ async fn the_counter_holds_the_reservation_until_settlement_replaces_it_with_act
     let test_db = TestDatabase::create().await;
     let pool = migrated(&test_db).await;
     let store = PgUsageStore::new(pool.clone());
-    let org = Uuid::new_v4();
+    let org = new_org(&pool).await;
     let (month, _) = budget_window(start());
 
     let after_reserve = store.reserve(org, month, 120, 1_000).await.unwrap();
@@ -257,7 +262,7 @@ async fn the_counter_holds_the_reservation_until_settlement_replaces_it_with_act
     // A failed gateway call releases its reservation.
     let clock = Arc::new(ManualClock::new(start()));
     let (gateway, fake) = gateway(&pool, clock, GatewaySettings::default());
-    let other = Uuid::new_v4();
+    let other = new_org(&pool).await;
     fake.script(ats_core::ai::FakeStep::Fail(LlmError::ProviderRejected {
         status: 400,
     }));
@@ -289,7 +294,7 @@ async fn counters_survive_restarts_and_are_shared_by_every_gateway() {
     let test_db = TestDatabase::create().await;
     let pool = migrated(&test_db).await;
     let reservation = reservation_for_request(&pool).await;
-    let (org, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let (org, other) = (new_org(&pool).await, new_org(&pool).await);
     let settings = GatewaySettings {
         monthly_token_budget: reservation * 3 / 2,
         ..GatewaySettings::default()
@@ -319,7 +324,8 @@ async fn counters_survive_restarts_and_are_shared_by_every_gateway() {
         .await
         .expect("another organization has its own budget");
 
-    // One row per organization per budget window, and the column has no foreign key.
+    // One row per organization per budget window. Since ATS-001 the column references
+    // `organizations` with no ON DELETE action (spec §5.7).
     let rows: i64 =
         sqlx::query_scalar("SELECT count(*) FROM llm_token_budgets WHERE organization_id = $1")
             .bind(org)
@@ -327,15 +333,27 @@ async fn counters_survive_restarts_and_are_shared_by_every_gateway() {
             .await
             .unwrap();
     assert_eq!(rows, 1);
-    let foreign_keys: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pg_constraint WHERE contype = 'f' AND conrelid IN (
+    let foreign_keys: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT conrelid::regclass::text, confrelid::regclass::text, confdeltype::text
+         FROM pg_constraint WHERE contype = 'f' AND conrelid IN (
             'llm_token_budgets'::regclass, 'llm_token_budget_overrides'::regclass,
-            'llm_rate_windows'::regclass, 'llm_usage_records'::regclass)",
+            'llm_rate_windows'::regclass, 'llm_usage_records'::regclass)
+         ORDER BY 1",
     )
-    .fetch_one(&pool)
+    .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(foreign_keys, 0);
+    // `a` is NO ACTION: deleting an organization with metering rows fails instead of cascading.
+    assert_eq!(
+        foreign_keys,
+        [
+            "llm_rate_windows",
+            "llm_token_budget_overrides",
+            "llm_token_budgets",
+            "llm_usage_records",
+        ]
+        .map(|table| (table.to_owned(), "organizations".to_owned(), "a".to_owned()))
+    );
     for table in [
         "llm_token_budgets",
         "llm_token_budget_overrides",
@@ -394,7 +412,7 @@ async fn usage_records_are_stored_with_ids_names_and_counts_only() {
     let pool = migrated(&test_db).await;
     let clock = Arc::new(ManualClock::new(start()));
     let (gateway, _) = gateway(&pool, clock.clone(), GatewaySettings::default());
-    let org = Uuid::new_v4();
+    let org = new_org(&pool).await;
     let answer = gateway
         .complete::<Value>(&ctx(org), request())
         .await
@@ -487,7 +505,7 @@ async fn purging_removes_only_expired_rate_windows() {
     let test_db = TestDatabase::create().await;
     let pool = migrated(&test_db).await;
     let store = PgUsageStore::new(pool.clone());
-    let org = Uuid::new_v4();
+    let org = new_org(&pool).await;
     let now = start();
     let (current, _) = rate_window(now);
     let earlier = rate_window("2026-11-30T10:14:59Z".parse().unwrap()).0;
@@ -526,6 +544,18 @@ async fn no_migration_adds_a_vector_column_or_stores_provider_keys() {
     .fetch_all(&pool)
     .await
     .unwrap();
+    // ATS-001 stores one-way hashes of Talvoro's own credentials (ADR 0003 §2-§3), never a
+    // provider key: the Argon2id password hash, the SHA-256 of a session token, and the SHA-256
+    // key of a login throttling counter. Nothing else may match.
+    let hashes = [
+        "login_throttle_windows.key_hash",
+        "sessions.token_hash",
+        "users.password_hash",
+    ];
+    let key_columns: Vec<&String> = key_columns
+        .iter()
+        .filter(|column| !hashes.contains(&column.as_str()))
+        .collect();
     assert!(key_columns.is_empty(), "{key_columns:?}");
     pool.close().await;
 }
