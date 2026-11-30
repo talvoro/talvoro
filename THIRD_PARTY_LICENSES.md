@@ -2,7 +2,29 @@
 
 Talvoro incorporates or adapts open-source components licensed under permissive terms:
 
-- **arhamkhnz/tanstack-shadcn-admin-dashboard** — MIT License (https://github.com/arhamkhnz/tanstack-shadcn-admin-dashboard)
+- **arhamkhnz/tanstack-shadcn-admin-dashboard** — MIT License (https://github.com/arhamkhnz/tanstack-shadcn-admin-dashboard). The frontend project setup is adapted from commit `868b59e5bab6beec29c7a5841261099250cd5604`. Copyright (c) 2026 Mohammed Arham Khan.
 - **shadcn/ui** — MIT License (https://github.com/shadcn-ui/ui)
 - **TanStack (Router, Query, Table)** — MIT License (https://github.com/TanStack)
 - **Axum / Tokio / SQLx / Underway** — MIT / Apache-2.0 Licenses
+
+## Frontend dependencies (`frontend/package.json`)
+
+Runtime (shipped in the browser bundle):
+
+- **React, React DOM** — MIT
+- **TanStack Router, TanStack Start** — MIT
+- **Radix UI (`radix-ui`)** — MIT
+- **cmdk** (command palette) — MIT
+- **i18next, react-i18next** — MIT
+- **lucide-react** — ISC
+- **class-variance-authority** — Apache-2.0
+- **clsx, tailwind-merge** — MIT
+- **Inter, Space Grotesk, JetBrains Mono** (`@fontsource/*`, self-hosted) — SIL Open Font License 1.1
+
+Build and test tooling (not shipped):
+
+- **Vite, @vitejs/plugin-react, Tailwind CSS, @tailwindcss/vite, tw-animate-css, Vitest** — MIT
+- **TypeScript, Playwright** — Apache-2.0
+- **Biome** — MIT OR Apache-2.0
+- **lightningcss** (transitive, CSS compiler used by Tailwind CSS v4 at build time) — MPL-2.0; not shipped and not modified.
+- **caniuse-lite** (transitive, browser support data) — CC-BY-4.0

@@ -1,0 +1,110 @@
+{
+  "common": {
+    "appName": "Talvoro",
+    "description": "Recrutamento com IA, de código aberto e com consentimento em primeiro lugar, feito para times globais de engenharia e de pessoas.",
+    "titleTemplate": "{{page}} · Talvoro"
+  },
+  "nav": {
+    "groups": {
+      "workspace": "Área de trabalho"
+    },
+    "overview": "Visão geral",
+    "jobs": "Vagas",
+    "candidates": "Candidatos",
+    "pipeline": "Funil",
+    "interviews": "Entrevistas",
+    "inbox": "Caixa de entrada",
+    "documents": "Documentos",
+    "settings": "Configurações",
+    "settingsTeam": "Equipe",
+    "settingsRoles": "Papéis"
+  },
+  "shell": {
+    "home": "Início do Talvoro",
+    "navigationLabel": "Navegação principal",
+    "mobileNavigationDescription": "Links para todas as páginas da área de trabalho do Talvoro.",
+    "toggleSidebar": "Recolher ou expandir a barra lateral",
+    "breadcrumbLabel": "Trilha de navegação",
+    "commandPalette": {
+      "trigger": "Buscar",
+      "title": "Ir para uma página",
+      "description": "Digite o nome de uma página e pressione Enter para abri-la.",
+      "placeholder": "Buscar páginas…",
+      "empty": "Nenhuma página corresponde à sua busca.",
+      "resultsLabel": "Páginas"
+    }
+  },
+  "overview": {
+    "empty": {
+      "title": "Boas-vindas ao Talvoro",
+      "description": "Sua área de recrutamento está pronta. Vagas, candidatos e entrevistas vão aparecer aqui."
+    }
+  },
+  "jobs": {
+    "empty": {
+      "title": "Nenhuma vaga ainda",
+      "description": "As vagas que você abrir para contratação vão aparecer aqui."
+    }
+  },
+  "candidates": {
+    "empty": {
+      "title": "Nenhum candidato ainda",
+      "description": "As pessoas que se candidatarem ou forem adicionadas às suas vagas vão aparecer aqui."
+    }
+  },
+  "pipeline": {
+    "empty": {
+      "title": "O quadro do funil está chegando",
+      "description": "Um quadro para mover candidatos pelas etapas da contratação está chegando a esta página."
+    }
+  },
+  "interviews": {
+    "empty": {
+      "title": "O agendamento de entrevistas está chegando",
+      "description": "Um calendário para planejar e acompanhar entrevistas está chegando a esta página."
+    }
+  },
+  "inbox": {
+    "empty": {
+      "title": "Sua caixa de entrada está vazia",
+      "description": "As mensagens com candidatos e com sua equipe vão aparecer aqui."
+    }
+  },
+  "documents": {
+    "empty": {
+      "title": "Nenhum documento ainda",
+      "description": "Cartas-oferta, contratos e outros arquivos de contratação vão aparecer aqui."
+    }
+  },
+  "settings": {
+    "navLabel": "Seções das configurações",
+    "team": {
+      "empty": {
+        "title": "Nenhum membro na equipe ainda",
+        "description": "As pessoas que você convidar para sua área de trabalho vão aparecer aqui."
+      }
+    },
+    "roles": {
+      "empty": {
+        "title": "Nenhum papel ainda",
+        "description": "Os papéis definem o que cada membro da equipe pode ver e fazer."
+      }
+    }
+  },
+  "errors": {
+    "notFound": {
+      "title": "Página não encontrada",
+      "description": "Esta página não existe ou foi movida.",
+      "backHome": "Ir para a Visão geral"
+    }
+  },
+  "theme": {
+    "switchToDark": "Mudar para o tema escuro",
+    "switchToLight": "Mudar para o tema claro"
+  },
+  "locale": {
+    "switcherLabel": "Idioma: {{locale}}",
+    "en-US": "English (US)",
+    "pt-BR": "Português (Brasil)"
+  }
+}
