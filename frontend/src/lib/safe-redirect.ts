@@ -6,10 +6,12 @@
  */
 const PLACEHOLDER_ORIGIN = "https://app.invalid";
 
+/** Only `/` followed by something other than `/` or `\` is a path; browsers read `/\host` as `//host`. */
+const SAME_ORIGIN_PATH = /^\/(?![/\\])/;
+
 /** The same-origin path, query, and fragment of `value`, or `undefined` when it is not one. */
 export function safeRedirectPath(value: unknown): string | undefined {
-  // Only `/` followed by something other than `/` or `\` is a path; browsers read `/\host` as `//host`.
-  if (typeof value !== "string" || !/^\/(?![/\\])/.test(value)) {
+  if (typeof value !== "string" || !SAME_ORIGIN_PATH.test(value)) {
     return undefined;
   }
   let url: URL;
@@ -18,5 +20,11 @@ export function safeRedirectPath(value: unknown): string | undefined {
   } catch {
     return undefined;
   }
-  return url.origin === PLACEHOLDER_ORIGIN ? `${url.pathname}${url.search}${url.hash}` : undefined;
+  if (url.origin !== PLACEHOLDER_ORIGIN) {
+    return undefined;
+  }
+  // Normalising can create a new leading `//` (`/.//host`, `/a/..//host`, `/%2e//host`), so the
+  // returned path is checked again.
+  const path = `${url.pathname}${url.search}${url.hash}`;
+  return SAME_ORIGIN_PATH.test(path) ? path : undefined;
 }

@@ -28,6 +28,19 @@ describe("safeRedirectPath", () => {
     }
   });
 
+  it("ignores a path that normalises to a protocol-relative URL", () => {
+    for (const value of [
+      "/.//evil.com",
+      "/a/..//evil.com",
+      "/%2e//evil.com",
+      "/%2e%2e//evil.com",
+      "/./\\evil.com",
+      "/a/..\\/evil.com",
+    ]) {
+      expect(safeRedirectPath(value), JSON.stringify(value)).toBeUndefined();
+    }
+  });
+
   it("ignores a value that is not a string", () => {
     for (const value of [undefined, null, 42, ["/jobs"], { to: "/jobs" }]) {
       expect(safeRedirectPath(value)).toBeUndefined();
