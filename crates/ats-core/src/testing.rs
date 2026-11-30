@@ -1,8 +1,15 @@
-//! Test helpers: throwaway PostgreSQL databases, the Mailpit harness, and the S3 test bucket.
-//! Enabled with the `test-support` feature.
+//! Test helpers: throwaway PostgreSQL databases, tenant fixtures, the Mailpit harness, and the S3
+//! test bucket. Enabled with the `test-support` feature.
 
 pub mod mailpit;
 pub mod s3;
+mod tenancy;
+
+pub use tenancy::explicit_tenant_filter_removed;
+pub use tenancy::{
+    CountingPasswords, any_organization, create_business_unit, create_organization, insert_user,
+    password_hash, remove_explicit_tenant_filter, set_user_status, snapshot,
+};
 
 use std::str::FromStr;
 
@@ -71,8 +78,30 @@ impl Drop for TestDatabase {
                 .expect("build a runtime to drop the test database");
             runtime.block_on(async move {
                 let mut conn = PgConnection::connect_with(&admin).await?;
-                conn.execute(format!(r#"DROP DATABASE IF EXISTS "{name}" WITH (FORCE)"#).as_str())
-                    .await?;
+                let forced = conn
+                    .execute(format!(r#"DROP DATABASE IF EXISTS "{name}" WITH (FORCE)"#).as_str())
+                    .await;
+                match forced {
+                    Err(sqlx::Error::Database(err)) if err.code().as_deref() == Some("42501") => {
+                        // `FORCE` must terminate every backend first, and a role without
+                        // SUPERUSER may not terminate an autovacuum worker. End this role's own
+                        // connections instead; a plain DROP asks autovacuum to exit and waits for
+                        // it on the server.
+                        sqlx::query(
+                            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                             WHERE datname = $1 AND usename = current_user
+                               AND pid <> pg_backend_pid()",
+                        )
+                        .bind(&name)
+                        .execute(&mut conn)
+                        .await?;
+                        conn.execute(format!(r#"DROP DATABASE IF EXISTS "{name}""#).as_str())
+                            .await?;
+                    }
+                    other => {
+                        other?;
+                    }
+                }
                 conn.close().await
             })
         })

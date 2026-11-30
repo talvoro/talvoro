@@ -1,0 +1,267 @@
+//! ATS-001 S1 AC 3: `ats-api bootstrap` reads the password from standard input only and creates
+//! the organization, its business unit, and its active owner in one transaction; invalid input
+//! or a taken slug writes nothing and exits non-zero, naming the field and never echoing the
+//! password; with `--if-absent` a taken slug exits `0` and writes nothing.
+
+mod common;
+
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
+
+use ats_core::db;
+use ats_core::testing::{self, TestDatabase};
+use sqlx::PgPool;
+
+const PASSWORD: &str = "Tr0ub4dor & 3 horses";
+
+fn run(test_db: &TestDatabase, args: &[&str], stdin: &str) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ats-api"));
+    command
+        .env_clear()
+        .env("DATABASE_URL", test_db.url())
+        .env("RUST_LOG", "debug")
+        // A password in the environment is never read.
+        .env("PASSWORD", "planted-environment-password")
+        .env("OWNER_PASSWORD", "planted-environment-password")
+        .arg("bootstrap")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Ok(path) = std::env::var("PATH") {
+        command.env("PATH", path);
+    }
+    let mut child = command.spawn().expect("run ats-api bootstrap");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn args<'a>(slug: &'a str, country: &'a str, email: &'a str) -> Vec<&'a str> {
+    vec![
+        "--org-slug",
+        slug,
+        "--org-name",
+        "Acme Brasil",
+        "--country",
+        country,
+        "--owner-email",
+        email,
+        "--owner-name",
+        "Ana Souza",
+    ]
+}
+
+fn text(output: &Output) -> (String, String) {
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+async fn migrated(test_db: &TestDatabase) -> PgPool {
+    let pool = db::connect(&test_db.settings()).await.unwrap();
+    db::migrate(&pool).await.unwrap();
+    pool
+}
+
+async fn row_counts(pool: &PgPool) -> [usize; 3] {
+    [
+        testing::snapshot(pool, "organizations").await.len(),
+        testing::snapshot(pool, "business_units").await.len(),
+        testing::snapshot(pool, "users").await.len(),
+    ]
+}
+
+fn assert_no_secret(output: &Output, password: &str) {
+    let (stdout, stderr) = text(output);
+    for stream in [&stdout, &stderr] {
+        assert!(
+            !stream.contains(password),
+            "the password was echoed: {stream}"
+        );
+        assert!(!stream.contains("planted"), "{stream}");
+    }
+}
+
+#[tokio::test]
+async fn bootstrap_creates_the_organization_its_unit_and_its_active_owner() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+
+    let output = run(
+        &test_db,
+        &args("acme-br", "BR", "Ana@Example.com"),
+        &format!("{PASSWORD}\n"),
+    );
+
+    assert!(output.status.success(), "{output:?}");
+    assert_no_secret(&output, PASSWORD);
+    let (stdout, stderr) = text(&output);
+    for stream in [&stdout, &stderr] {
+        assert!(
+            !stream.to_lowercase().contains("ana@example.com"),
+            "{stream}"
+        );
+    }
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{stdout}");
+    let organization_id = lines[0].strip_prefix("organization_id=").expect("the ID");
+    assert_eq!(lines[1], "slug=acme-br");
+
+    let organizations = testing::snapshot(&pool, "organizations").await;
+    assert_eq!(organizations.len(), 1);
+    assert!(organizations[0].contains(organization_id));
+    assert!(organizations[0].contains("\"name\":\"Acme Brasil\""));
+    let units = testing::snapshot(&pool, "business_units").await;
+    assert_eq!(units.len(), 1);
+    for expected in [
+        "\"name\":\"Acme Brasil\"",
+        "\"country_code\":\"BR\"",
+        "\"currency_code\":\"BRL\"",
+        "\"distance_unit\":\"km\"",
+        "\"is_external_client\":false",
+        "\"archived_at\":null",
+    ] {
+        assert!(units[0].contains(expected), "{expected}: {}", units[0]);
+    }
+    let users = testing::snapshot(&pool, "users").await;
+    assert_eq!(users.len(), 1);
+    for expected in [
+        "\"email\":\"ana@example.com\"",
+        "\"display_name\":\"Ana Souza\"",
+        "\"org_role\":\"owner\"",
+        "\"status\":\"active\"",
+        "\"password_hash\":\"$argon2id$v=19$m=19456,t=2,p=1$",
+    ] {
+        assert!(users[0].contains(expected), "{expected}: {}", users[0]);
+    }
+
+    // The owner signs in with the password from standard input, without its line break.
+    let router = common::auth_router(
+        &pool,
+        std::sync::Arc::new(ats_core::ai::ManualClock::new(common::start_time())),
+        ats_core::testing::CountingPasswords::new(ats_core::auth::password::Argon2Passwords::new()),
+        Vec::new(),
+    );
+    let response = common::sign_in(&router, "acme-br", "ana@example.com", PASSWORD).await;
+    assert_eq!(response.status, 200, "{}", response.text);
+
+    // Another slug adds another tenant.
+    let output = run(&test_db, &args("globex", "US", "ana@example.com"), PASSWORD);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(row_counts(&pool).await, [2, 2, 2]);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn a_taken_slug_writes_nothing_and_fails_unless_if_absent() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    assert!(
+        run(&test_db, &args("acme", "BR", "ana@example.com"), PASSWORD)
+            .status
+            .success()
+    );
+    let before = row_counts(&pool).await;
+
+    let output = run(&test_db, &args("acme", "US", "zoe@example.com"), PASSWORD);
+    assert_ne!(output.status.code(), Some(0), "{output:?}");
+    let (_, stderr) = text(&output);
+    assert!(stderr.contains("--org-slug is already taken"), "{stderr}");
+    assert_no_secret(&output, PASSWORD);
+    assert_eq!(row_counts(&pool).await, before);
+
+    let mut if_absent = args("acme", "US", "zoe@example.com");
+    if_absent.push("--if-absent");
+    let output = run(&test_db, &if_absent, PASSWORD);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_no_secret(&output, PASSWORD);
+    assert_eq!(row_counts(&pool).await, before);
+
+    // Re-running the deploy step on a fresh slug still creates it.
+    let mut fresh = args("fresh-org", "US", "zoe@example.com");
+    fresh.push("--if-absent");
+    assert!(run(&test_db, &fresh, PASSWORD).status.success());
+    assert_eq!(row_counts(&pool).await, [2, 2, 2]);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn invalid_input_names_the_field_writes_nothing_and_never_echoes_the_password() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let short = "short-pw-11";
+    let cases: Vec<(Vec<&str>, &str, &str)> = vec![
+        (
+            args("Acme", "BR", "ana@example.com"),
+            PASSWORD,
+            "--org-slug",
+        ),
+        (
+            args("-acme", "BR", "ana@example.com"),
+            PASSWORD,
+            "--org-slug",
+        ),
+        (args("ac", "BR", "ana@example.com"), PASSWORD, "--org-slug"),
+        (args("acme", "XX", "ana@example.com"), PASSWORD, "--country"),
+        (args("acme", "br", "ana@example.com"), PASSWORD, "--country"),
+        (
+            args("acme", "BR", "not-an-email"),
+            PASSWORD,
+            "--owner-email",
+        ),
+        (args("acme", "BR", "ana@example.com"), short, "the password"),
+        (args("acme", "BR", "ana@example.com"), "", "the password"),
+        (
+            args("acme", "BR", "ana.long.address@example.com"),
+            "ana.long.address@example.com",
+            "the password",
+        ),
+    ];
+    for (arguments, password, field) in cases {
+        let output = run(&test_db, &arguments, password);
+        assert_ne!(output.status.code(), Some(0), "{arguments:?}: {output:?}");
+        let (_, stderr) = text(&output);
+        assert!(stderr.contains(field), "{field}: {stderr}");
+        if !password.is_empty() && !password.contains('@') {
+            assert_no_secret(&output, password);
+        }
+    }
+    assert_eq!(row_counts(&pool).await, [0, 0, 0]);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn the_password_is_never_taken_from_an_argument() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    for extra in [
+        vec!["--password", "argument-password-value"],
+        vec!["--password=argument-password-value"],
+        vec!["argument-password-value"],
+    ] {
+        let mut arguments = args("acme", "BR", "ana@example.com");
+        arguments.extend(extra.iter().copied());
+        let output = run(&test_db, &arguments, PASSWORD);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_no_secret(&output, "argument-password-value");
+        assert_no_secret(&output, PASSWORD);
+    }
+    assert_eq!(row_counts(&pool).await, [0, 0, 0]);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn an_unmigrated_database_is_refused() {
+    let test_db = TestDatabase::create().await;
+    let output = run(&test_db, &args("acme", "BR", "ana@example.com"), PASSWORD);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let (_, stderr) = text(&output);
+    assert!(stderr.contains("not migrated"), "{stderr}");
+    assert_no_secret(&output, PASSWORD);
+}

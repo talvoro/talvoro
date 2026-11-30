@@ -68,6 +68,16 @@ pub enum ApiError {
     PayloadTooLarge,
     #[error("validation failed")]
     Validation(Vec<FieldError>),
+    /// No credential, or a session that is expired, revoked, or unknown, or both a cookie and a
+    /// Bearer key (ADR 0003 §1).
+    #[error("unauthenticated")]
+    Unauthenticated,
+    /// Sign-in failed. One body for every cause (spec §7.3).
+    #[error("invalid credentials")]
+    InvalidCredentials,
+    /// An unsafe request without a Bearer key whose `Origin` is missing or not `PUBLIC_ORIGIN`.
+    #[error("csrf rejected")]
+    CsrfRejected,
     #[error("rate limited")]
     RateLimited { retry_after: Duration },
     #[error("budget exhausted")]
@@ -116,6 +126,9 @@ impl ApiError {
             Self::UnsupportedMediaType => &UNSUPPORTED_MEDIA_TYPE,
             Self::PayloadTooLarge => &PAYLOAD_TOO_LARGE,
             Self::Validation(_) => &VALIDATION_FAILED,
+            Self::Unauthenticated => &UNAUTHENTICATED,
+            Self::InvalidCredentials => &INVALID_CREDENTIALS,
+            Self::CsrfRejected => &CSRF_REJECTED,
             Self::RateLimited { .. } => &RATE_LIMITED,
             Self::BudgetExhausted { .. } => &BUDGET_EXHAUSTED,
             Self::NotReady { .. } => &NOT_READY,
@@ -230,6 +243,12 @@ kinds! {
         "The request body is larger than the allowed limit.";
     VALIDATION_FAILED: "validation-failed", UNPROCESSABLE_ENTITY, "Validation Failed",
         "One or more fields are invalid. See errors for details.";
+    UNAUTHENTICATED: "unauthenticated", UNAUTHORIZED, "Unauthenticated",
+        "Sign in to continue. The session is missing, expired, or no longer valid.";
+    INVALID_CREDENTIALS: "invalid-credentials", UNAUTHORIZED, "Invalid Credentials",
+        "The organization, email, or password is incorrect.";
+    CSRF_REJECTED: "csrf-rejected", FORBIDDEN, "CSRF Rejected",
+        "The request did not come from this application's origin.";
     RATE_LIMITED: "rate-limited", TOO_MANY_REQUESTS, "Rate Limited",
         "Too many requests. Retry after the time given in the Retry-After header.";
     BUDGET_EXHAUSTED: "budget-exhausted", TOO_MANY_REQUESTS, "Budget Exhausted",

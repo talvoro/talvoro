@@ -61,6 +61,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/auth/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign in.
+         * @description Organization slug, email, and password. On success the response sets the
+         *     `__Host-talvoro_session` cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain`).
+         *     Every credential failure gets the same `401 invalid-credentials`. The request must carry
+         *     `Origin` equal to the public origin.
+         */
+        post: operations["createSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/sessions/current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Sign out.
+         * @description Ends the current session and clears the cookie. Without a valid session it still returns
+         *     `204` and clears the cookie. The request must carry `Origin` equal to the public origin.
+         */
+        delete: operations["deleteCurrentSession"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/files/{token}": {
         parameters: {
             query?: never;
@@ -81,10 +125,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The signed-in user.
+         * @description The user, their organization, the business units they can read, their permissions, and the
+         *     build's edition.
+         */
+        get: operations["getMe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description A business unit membership role.
+         * @enum {string}
+         */
+        BusinessUnitRoleName: "recruiter" | "hiring_manager" | "interviewer" | "client_reviewer";
         /** @description One readiness check result. It never carries the failure's cause. */
         Check: {
             /** @description The dependency checked: `database`, `migrations`, or `storage` (when configured). */
@@ -93,6 +163,16 @@ export interface components {
         };
         /** @enum {string} */
         CheckStatus: "pass" | "fail";
+        /**
+         * @description A distance unit.
+         * @enum {string}
+         */
+        DistanceUnitName: "km" | "mi";
+        /**
+         * @description The build's edition.
+         * @enum {string}
+         */
+        EditionName: "community" | "enterprise";
         /** @description One invalid field in a `validation-failed` response. */
         FieldError: {
             /** @description `en-US`, safe to show to an end user. Never echoes the submitted value. */
@@ -111,6 +191,60 @@ export interface components {
         Liveness: {
             status: components["schemas"]["LiveStatus"];
         };
+        /**
+         * @description The signed-in user, their organization, the business units they can read, and their
+         *     permissions.
+         */
+        Me: {
+            business_units: components["schemas"]["MeBusinessUnit"][];
+            edition: components["schemas"]["EditionName"];
+            organization: components["schemas"]["MeOrganization"];
+            permissions: components["schemas"]["MePermissions"];
+            user: components["schemas"]["MeUser"];
+        };
+        /** @description A business unit the signed-in user can read. */
+        MeBusinessUnit: {
+            archived: boolean;
+            /** @description ISO 3166-1 alpha-2. */
+            country_code: string;
+            /** @description ISO 4217. */
+            currency_code: string;
+            distance_unit: components["schemas"]["DistanceUnitName"];
+            /** Format: uuid */
+            id: string;
+            is_external_client: boolean;
+            name: string;
+            role?: null | components["schemas"]["BusinessUnitRoleName"];
+        };
+        /** @description The signed-in user's organization. */
+        MeOrganization: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            slug: string;
+        };
+        /** @description The signed-in user's permissions. */
+        MePermissions: {
+            /** @description Permissions per business unit ID, such as `jobs.read`. */
+            business_units: {
+                [key: string]: string[];
+            };
+            /** @description Organization-wide permissions, such as `organization.read`. */
+            organization: string[];
+        };
+        /** @description The signed-in user. */
+        MeUser: {
+            display_name: string;
+            email: string;
+            /** Format: uuid */
+            id: string;
+            org_role: components["schemas"]["OrgRoleName"];
+        };
+        /**
+         * @description An organization role.
+         * @enum {string}
+         */
+        OrgRoleName: "owner" | "admin" | "member";
         /**
          * @description An RFC 7807 Problem Details body: the body of every error response
          *     (`application/problem+json`).
@@ -143,6 +277,15 @@ export interface components {
         };
         /** @enum {string} */
         ReadyStatus: "ready";
+        /** @description Sign-in credentials. */
+        SignInRequest: {
+            /** @description Compared case-insensitively after trimming. */
+            email: string;
+            /** @description The organization's slug, as the user types it. */
+            organization_slug: string;
+            /** @description Not trimmed. */
+            password: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -248,6 +391,117 @@ export interface operations {
             };
         };
     };
+    createSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignInRequest"];
+            };
+        };
+        responses: {
+            /** @description Signed in. The session cookie is set. */
+            200: {
+                headers: {
+                    /** @description The `__Host-talvoro_session` cookie. */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Invalid Credentials: the organization, email, or password is incorrect, or the user is deactivated. One body for every cause. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed: a field is missing or has the wrong type. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Rate Limited: too many failed sign-ins for this organization and email, or from this address. The password was not checked. */
+            429: {
+                headers: {
+                    /** @description Seconds until the limit resets. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    deleteCurrentSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signed out, or there was no session. The cookie is cleared. */
+            204: {
+                headers: {
+                    /** @description Clears the `__Host-talvoro_session` cookie. */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description CSRF Rejected: `Origin` is missing or not the public origin. The session is kept. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     downloadFile: {
         parameters: {
             query?: never;
@@ -295,6 +549,44 @@ export interface operations {
             };
             /** @description Service Unavailable: object storage is not configured. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getMe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The signed-in user. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Unauthenticated: no session, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -1,0 +1,73 @@
+//! Typed identifiers (ADR 0003 §1). Each is a distinct newtype over a UUID, so an ID of one kind
+//! can never be passed where another kind is expected.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+macro_rules! typed_ids {
+    ($($(#[$doc:meta])* $name:ident;)*) => {$(
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(Uuid);
+
+        impl $name {
+            /// A new random (version 4) ID.
+            pub fn new() -> Self {
+                Self(Uuid::new_v4())
+            }
+
+            pub fn from_uuid(uuid: Uuid) -> Self {
+                Self(uuid)
+            }
+
+            pub fn as_uuid(self) -> Uuid {
+                self.0
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.0, f)
+            }
+        }
+    )*};
+}
+
+typed_ids! {
+    /// An organization: the tenant.
+    OrganizationId;
+    /// A business unit of one organization.
+    BusinessUnitId;
+    /// A user account, which belongs to exactly one organization.
+    UserId;
+    /// An API key.
+    ApiKeyId;
+    /// An invitation.
+    InvitationId;
+    /// A browser session.
+    SessionId;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_round_trip_and_serialize_as_plain_uuids() {
+        let uuid = Uuid::new_v4();
+        let id = UserId::from_uuid(uuid);
+        assert_eq!(id.as_uuid(), uuid);
+        assert_eq!(id.to_string(), uuid.to_string());
+        assert_eq!(serde_json::to_string(&id).unwrap(), format!("\"{uuid}\""));
+        assert_ne!(OrganizationId::new(), OrganizationId::new());
+    }
+}

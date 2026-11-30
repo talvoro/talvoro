@@ -1,6 +1,16 @@
 {
   "components": {
     "schemas": {
+      "BusinessUnitRoleName": {
+        "description": "A business unit membership role.",
+        "enum": [
+          "recruiter",
+          "hiring_manager",
+          "interviewer",
+          "client_reviewer"
+        ],
+        "type": "string"
+      },
       "Check": {
         "description": "One readiness check result. It never carries the failure's cause.",
         "properties": {
@@ -22,6 +32,22 @@
         "enum": [
           "pass",
           "fail"
+        ],
+        "type": "string"
+      },
+      "DistanceUnitName": {
+        "description": "A distance unit.",
+        "enum": [
+          "km",
+          "mi"
+        ],
+        "type": "string"
+      },
+      "EditionName": {
+        "description": "The build's edition.",
+        "enum": [
+          "community",
+          "enterprise"
         ],
         "type": "string"
       },
@@ -65,6 +91,172 @@
           "status"
         ],
         "type": "object"
+      },
+      "Me": {
+        "description": "The signed-in user, their organization, the business units they can read, and their\npermissions.",
+        "properties": {
+          "business_units": {
+            "items": {
+              "$ref": "#/components/schemas/MeBusinessUnit"
+            },
+            "type": "array"
+          },
+          "edition": {
+            "$ref": "#/components/schemas/EditionName"
+          },
+          "organization": {
+            "$ref": "#/components/schemas/MeOrganization"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/MePermissions"
+          },
+          "user": {
+            "$ref": "#/components/schemas/MeUser"
+          }
+        },
+        "required": [
+          "edition",
+          "user",
+          "organization",
+          "business_units",
+          "permissions"
+        ],
+        "type": "object"
+      },
+      "MeBusinessUnit": {
+        "description": "A business unit the signed-in user can read.",
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "country_code": {
+            "description": "ISO 3166-1 alpha-2.",
+            "type": "string"
+          },
+          "currency_code": {
+            "description": "ISO 4217.",
+            "type": "string"
+          },
+          "distance_unit": {
+            "$ref": "#/components/schemas/DistanceUnitName"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "is_external_client": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BusinessUnitRoleName",
+                "description": "The membership role, or `null` for owners and admins."
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "country_code",
+          "currency_code",
+          "distance_unit",
+          "is_external_client",
+          "archived"
+        ],
+        "type": "object"
+      },
+      "MeOrganization": {
+        "description": "The signed-in user's organization.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "name"
+        ],
+        "type": "object"
+      },
+      "MePermissions": {
+        "description": "The signed-in user's permissions.",
+        "properties": {
+          "business_units": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "description": "Permissions per business unit ID, such as `jobs.read`.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "organization": {
+            "description": "Organization-wide permissions, such as `organization.read`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "organization",
+          "business_units"
+        ],
+        "type": "object"
+      },
+      "MeUser": {
+        "description": "The signed-in user.",
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "org_role": {
+            "$ref": "#/components/schemas/OrgRoleName"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "display_name",
+          "org_role"
+        ],
+        "type": "object"
+      },
+      "OrgRoleName": {
+        "description": "An organization role.",
+        "enum": [
+          "owner",
+          "admin",
+          "member"
+        ],
+        "type": "string"
       },
       "ProblemDetails": {
         "description": "An RFC 7807 Problem Details body: the body of every error response\n(`application/problem+json`).",
@@ -142,6 +334,29 @@
           "ready"
         ],
         "type": "string"
+      },
+      "SignInRequest": {
+        "description": "Sign-in credentials.",
+        "properties": {
+          "email": {
+            "description": "Compared case-insensitively after trimming.",
+            "type": "string"
+          },
+          "organization_slug": {
+            "description": "The organization's slug, as the user types it.",
+            "type": "string"
+          },
+          "password": {
+            "description": "Not trimmed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organization_slug",
+          "email",
+          "password"
+        ],
+        "type": "object"
       }
     }
   },
@@ -262,6 +477,149 @@
         ]
       }
     },
+    "/v1/auth/sessions": {
+      "post": {
+        "description": "Organization slug, email, and password. On success the response sets the\n`__Host-talvoro_session` cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain`).\nEvery credential failure gets the same `401 invalid-credentials`. The request must carry\n`Origin` equal to the public origin.",
+        "operationId": "createSession",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            },
+            "description": "Signed in. The session cookie is set.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "The `__Host-talvoro_session` cookie.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid Credentials: the organization, email, or password is incorrect, or the user is deactivated. One body for every cause."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed: a field is missing or has the wrong type."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Rate Limited: too many failed sign-ins for this organization and email, or from this address. The password was not checked.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the limit resets.",
+                "schema": {
+                  "format": "int64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Sign in.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/sessions/current": {
+      "delete": {
+        "description": "Ends the current session and clears the cookie. Without a valid session it still returns\n`204` and clears the cookie. The request must carry `Origin` equal to the public origin.",
+        "operationId": "deleteCurrentSession",
+        "responses": {
+          "204": {
+            "description": "Signed out, or there was no session. The cookie is cleared.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Clears the `__Host-talvoro_session` cookie.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "CSRF Rejected: `Origin` is missing or not the public origin. The session is kept."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Sign out.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/v1/files/{token}": {
       "get": {
         "description": "Always an attachment with the canonical media type. Served by the local storage backend only.",
@@ -352,6 +710,48 @@
           "files"
         ]
       }
+    },
+    "/v1/me": {
+      "get": {
+        "description": "The user, their organization, the business units they can read, their permissions, and the\nbuild's edition.",
+        "operationId": "getMe",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            },
+            "description": "The signed-in user."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "The signed-in user.",
+        "tags": [
+          "auth"
+        ]
+      }
     }
   },
   "tags": [
@@ -366,6 +766,10 @@
     {
       "description": "File downloads through signed URLs.",
       "name": "files"
+    },
+    {
+      "description": "Sign-in, sign-out, and the signed-in user.",
+      "name": "auth"
     }
   ]
 }

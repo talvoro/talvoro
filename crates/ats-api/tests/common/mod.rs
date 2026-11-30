@@ -145,3 +145,198 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
         self.clone()
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Sign-in and sessions.
+
+use std::net::{IpAddr, SocketAddr};
+
+use ats_api::app::{AuthConfig, LayerConfig};
+use ats_core::ai::ManualClock;
+use ats_core::auth::SessionSettings;
+use ats_core::auth::bootstrap::{BootstrapInput, Bootstrapped, bootstrap};
+use ats_core::auth::password::Argon2Passwords;
+use ats_core::secret::Secret;
+use ats_core::testing::{CountingPasswords, TestDatabase};
+use axum::extract::ConnectInfo;
+
+/// The public origin every auth test configures.
+pub const ORIGIN: &str = "https://ats.talvoro.test";
+/// A socket peer for requests that do not care about their address.
+pub const PEER: &str = "198.51.100.7";
+
+pub fn start_time() -> jiff::Timestamp {
+    "2026-11-30T10:00:00Z".parse().unwrap()
+}
+
+/// A migrated database and a router with a manual clock and counted Argon2id verifications.
+pub struct AuthApp {
+    pub test_db: TestDatabase,
+    pub pool: PgPool,
+    pub router: Router,
+    pub clock: Arc<ManualClock>,
+    pub passwords: Arc<CountingPasswords<Argon2Passwords>>,
+}
+
+impl AuthApp {
+    pub async fn new() -> Self {
+        Self::with_proxies(Vec::new()).await
+    }
+
+    pub async fn with_proxies(trusted_proxies: Vec<ipnet::IpNet>) -> Self {
+        let test_db = TestDatabase::create().await;
+        let pool = ats_core::db::connect(&test_db.settings())
+            .await
+            .expect("connect");
+        ats_core::db::migrate(&pool).await.expect("migrate");
+        let clock = Arc::new(ManualClock::new(start_time()));
+        let passwords = CountingPasswords::new(Argon2Passwords::new());
+        let router = auth_router(&pool, clock.clone(), passwords.clone(), trusted_proxies);
+        Self {
+            test_db,
+            pool,
+            router,
+            clock,
+            passwords,
+        }
+    }
+
+    /// Another API instance on the same database and clock.
+    pub fn second_instance(&self) -> Router {
+        auth_router(
+            &self.pool,
+            self.clock.clone(),
+            self.passwords.clone(),
+            Vec::new(),
+        )
+    }
+
+    /// Creates an organization with its business unit and owner, as the bootstrap command does.
+    pub async fn bootstrap(&self, slug: &str, email: &str, password: &str) -> Bootstrapped {
+        bootstrap(
+            &self.pool,
+            Arc::new(Argon2Passwords::new()),
+            BootstrapInput {
+                org_slug: slug.to_owned(),
+                org_name: format!("{slug} Inc."),
+                country: "BR".to_owned(),
+                owner_email: email.to_owned(),
+                owner_name: "Owner Name".to_owned(),
+                password: Secret::new(password.to_owned()),
+            },
+            ats_core::ai::Clock::now(self.clock.as_ref()),
+        )
+        .await
+        .expect("bootstrap")
+    }
+}
+
+pub fn auth_router(
+    pool: &PgPool,
+    clock: Arc<ManualClock>,
+    passwords: Arc<CountingPasswords<Argon2Passwords>>,
+    trusted_proxies: Vec<ipnet::IpNet>,
+) -> Router {
+    let state = AppState::new(pool.clone())
+        .with_clock(clock)
+        .with_passwords(passwords)
+        .with_auth(AuthConfig {
+            public_origin: Some(ORIGIN.to_owned()),
+            sessions: SessionSettings::default(),
+            trusted_proxies,
+        });
+    ats_api::app::router(state, LayerConfig::default())
+}
+
+/// A request from `peer` (the socket address the server sees).
+pub fn from_peer(mut request: Request<Body>, peer: &str) -> Request<Body> {
+    let ip: IpAddr = peer.parse().expect("peer address");
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::new(ip, 40_000)));
+    request
+}
+
+pub fn sign_in_request(slug: &str, email: &str, password: &str) -> Request<Body> {
+    let body = serde_json::json!({
+        "organization_slug": slug,
+        "email": email,
+        "password": password,
+    });
+    let request = Request::post("/v1/auth/sessions")
+        .header("content-type", "application/json")
+        .header("origin", ORIGIN)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    from_peer(request, PEER)
+}
+
+pub async fn sign_in(router: &Router, slug: &str, email: &str, password: &str) -> TestResponse {
+    send(router, sign_in_request(slug, email, password)).await
+}
+
+pub async fn sign_in_from(
+    router: &Router,
+    peer: &str,
+    slug: &str,
+    email: &str,
+    password: &str,
+) -> TestResponse {
+    let request = sign_in_request(slug, email, password);
+    send(router, from_peer(request, peer)).await
+}
+
+impl TestResponse {
+    /// The `Set-Cookie` header, which must be present exactly once.
+    pub fn set_cookie(&self) -> &str {
+        let mut values = self.headers.get_all("set-cookie").iter();
+        let value = values.next().expect("a Set-Cookie header");
+        assert!(values.next().is_none(), "one Set-Cookie header");
+        value.to_str().expect("ascii")
+    }
+
+    /// The session token set by this response.
+    pub fn session_cookie(&self) -> String {
+        let value = self.set_cookie();
+        let pair = value.split(';').next().unwrap();
+        let token = pair
+            .strip_prefix("__Host-talvoro_session=")
+            .expect("the session cookie");
+        assert!(!token.is_empty(), "a session token: {value}");
+        token.to_owned()
+    }
+}
+
+/// `GET /v1/me` with a session cookie.
+pub async fn me(router: &Router, token: &str) -> TestResponse {
+    let request = Request::get("/v1/me")
+        .header("cookie", format!("__Host-talvoro_session={token}"))
+        .body(Body::empty())
+        .unwrap();
+    send(router, request).await
+}
+
+/// `DELETE /v1/auth/sessions/current` with an optional cookie and an optional `Origin`.
+pub async fn sign_out(router: &Router, token: Option<&str>, origin: Option<&str>) -> TestResponse {
+    let mut builder = Request::delete("/v1/auth/sessions/current");
+    if let Some(token) = token {
+        builder = builder.header("cookie", format!("__Host-talvoro_session={token}"));
+    }
+    if let Some(origin) = origin {
+        builder = builder.header("origin", origin);
+    }
+    send(router, builder.body(Body::empty()).unwrap()).await
+}
+
+/// Fails unless the test connects as a role that cannot bypass row-level security.
+pub async fn assert_rls_applies(pool: &PgPool) {
+    let (superuser, bypass): (bool, bool) =
+        sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(pool)
+            .await
+            .expect("read the role");
+    assert!(
+        !superuser && !bypass,
+        "these tests must run as a role without SUPERUSER and BYPASSRLS"
+    );
+}

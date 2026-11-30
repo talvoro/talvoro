@@ -1,0 +1,381 @@
+//! Sign-in, sign-out, and the signed-in user (spec §7.3).
+//!
+//! Security events (spec §4) are logged at `info` with the event name, IDs, outcome, and
+//! `trace_id`; never an email, a slug, a password, or a token.
+
+use std::collections::BTreeMap;
+
+use ats_core::auth::OrgRole;
+use ats_core::auth::permissions::{OrgPermission, UnitPermission};
+use ats_core::auth::sign_in::{SignInAttempt, SignInError, SignInService};
+use ats_core::extensions::Edition;
+use ats_core::repo;
+use ats_core::secret::Secret;
+use axum::Extension;
+use axum::extract::State;
+use axum::http::header::{CACHE_CONTROL, SET_COOKIE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::app::AppState;
+use crate::auth::{
+    AuthContext, ClientIp, cleared_session_cookie, optional_session, session_cookie,
+};
+use crate::error::{ApiError, ApiJson, ProblemDetails};
+use crate::request_id::RequestId;
+
+/// Sign-in credentials.
+#[derive(Deserialize, ToSchema)]
+pub struct SignInRequest {
+    /// The organization's slug, as the user types it.
+    pub organization_slug: String,
+    /// Compared case-insensitively after trimming.
+    pub email: String,
+    /// Not trimmed.
+    pub password: String,
+}
+
+impl std::fmt::Debug for SignInRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignInRequest([REDACTED])")
+    }
+}
+
+/// The build's edition.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditionName {
+    Community,
+    Enterprise,
+}
+
+/// An organization role.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OrgRoleName {
+    Owner,
+    Admin,
+    Member,
+}
+
+/// A business unit membership role.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BusinessUnitRoleName {
+    Recruiter,
+    HiringManager,
+    Interviewer,
+    ClientReviewer,
+}
+
+/// A distance unit.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DistanceUnitName {
+    Km,
+    Mi,
+}
+
+/// The signed-in user.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MeUser {
+    #[schema(value_type = String, format = "uuid")]
+    pub id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub org_role: OrgRoleName,
+}
+
+/// The signed-in user's organization.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MeOrganization {
+    #[schema(value_type = String, format = "uuid")]
+    pub id: Uuid,
+    pub slug: String,
+    pub name: String,
+}
+
+/// A business unit the signed-in user can read.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MeBusinessUnit {
+    #[schema(value_type = String, format = "uuid")]
+    pub id: Uuid,
+    pub name: String,
+    /// ISO 3166-1 alpha-2.
+    pub country_code: String,
+    /// ISO 4217.
+    pub currency_code: String,
+    pub distance_unit: DistanceUnitName,
+    pub is_external_client: bool,
+    pub archived: bool,
+    /// The membership role, or `null` for owners and admins.
+    pub role: Option<BusinessUnitRoleName>,
+}
+
+/// The signed-in user's permissions.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MePermissions {
+    /// Organization-wide permissions, such as `organization.read`.
+    pub organization: Vec<String>,
+    /// Permissions per business unit ID, such as `jobs.read`.
+    pub business_units: BTreeMap<String, Vec<String>>,
+}
+
+/// The signed-in user, their organization, the business units they can read, and their
+/// permissions.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Me {
+    pub edition: EditionName,
+    pub user: MeUser,
+    pub organization: MeOrganization,
+    pub business_units: Vec<MeBusinessUnit>,
+    pub permissions: MePermissions,
+}
+
+fn trace_id(request_id: &Option<Extension<RequestId>>) -> &str {
+    request_id.as_ref().map_or("-", |Extension(id)| id.as_str())
+}
+
+/// Sign in.
+///
+/// Organization slug, email, and password. On success the response sets the
+/// `__Host-talvoro_session` cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain`).
+/// Every credential failure gets the same `401 invalid-credentials`. The request must carry
+/// `Origin` equal to the public origin.
+#[utoipa::path(
+    post,
+    path = "/v1/auth/sessions",
+    tag = "auth",
+    operation_id = "createSession",
+    request_body = SignInRequest,
+    responses(
+        (
+            status = 200,
+            description = "Signed in. The session cookie is set.",
+            body = Me,
+            headers(("Set-Cookie" = String, description = "The `__Host-talvoro_session` cookie.")),
+        ),
+        (status = 401, description = "Invalid Credentials: the organization, email, or password is incorrect, or the user is deactivated. One body for every cause.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation Failed: a field is missing or has the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
+        (
+            status = 429,
+            description = "Rate Limited: too many failed sign-ins for this organization and email, or from this address. The password was not checked.",
+            body = ProblemDetails,
+            content_type = "application/problem+json",
+            headers(("Retry-After" = u64, description = "Seconds until the limit resets.")),
+        ),
+    ),
+)]
+pub async fn create_session(
+    State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
+    ClientIp(client_ip): ClientIp,
+    ApiJson(body): ApiJson<SignInRequest>,
+) -> Result<Response, ApiError> {
+    let trace_id = trace_id(&request_id);
+    let service = SignInService::new(
+        state.pool.clone(),
+        state.passwords.clone(),
+        state.auth.sessions,
+    );
+    let attempt = SignInAttempt {
+        organization_slug: body.organization_slug,
+        email: body.email,
+        password: Secret::new(body.password),
+        client_ip,
+    };
+    let signed_in = match service.sign_in(attempt, state.clock.now()).await {
+        Ok(signed_in) => signed_in,
+        Err(SignInError::RateLimited { limit, retry_after }) => {
+            tracing::info!(
+                event = "auth.sign_in.rate_limited",
+                outcome = "rate_limited",
+                limit = limit.as_str(),
+                retry_after_secs = retry_after.as_secs(),
+                trace_id,
+                "security event"
+            );
+            return Err(ApiError::RateLimited { retry_after });
+        }
+        Err(SignInError::InvalidCredentials {
+            organization_id,
+            user_id,
+        }) => {
+            tracing::info!(
+                event = "auth.sign_in.failed",
+                outcome = "failure",
+                organization_id = organization_id.map(|id| id.to_string()),
+                user_id = user_id.map(|id| id.to_string()),
+                trace_id,
+                "security event"
+            );
+            return Err(ApiError::InvalidCredentials);
+        }
+        Err(SignInError::Hashing) => return Err(ApiError::internal(SignInError::Hashing)),
+        Err(SignInError::Database(err)) => return Err(err.into()),
+    };
+    let principal = signed_in.principal;
+    tracing::info!(
+        event = "auth.sign_in.succeeded",
+        outcome = "success",
+        organization_id = %principal.organization_id(),
+        user_id = %principal.user_id,
+        session_id = %principal.session_id,
+        password_rehashed = signed_in.rehashed,
+        trace_id,
+        "security event"
+    );
+    let ctx = AuthContext::for_session(principal, state.pool.clone());
+    let me = load_me(&ctx, state.extensions.edition).await?;
+    let mut response = (StatusCode::OK, axum::Json(me)).into_response();
+    let headers = response.headers_mut();
+    headers.insert(SET_COOKIE, session_cookie(&signed_in.token));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+/// Sign out.
+///
+/// Ends the current session and clears the cookie. Without a valid session it still returns
+/// `204` and clears the cookie. The request must carry `Origin` equal to the public origin.
+#[utoipa::path(
+    delete,
+    path = "/v1/auth/sessions/current",
+    tag = "auth",
+    operation_id = "deleteCurrentSession",
+    responses(
+        (
+            status = 204,
+            description = "Signed out, or there was no session. The cookie is cleared.",
+            headers(("Set-Cookie" = String, description = "Clears the `__Host-talvoro_session` cookie.")),
+        ),
+        (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin. The session is kept.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn delete_current_session(
+    State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    if let Some(ctx) = optional_session(&headers, &state).await? {
+        let session = *ctx.session();
+        let mut tx = ctx.tenant_tx().await?;
+        repo::sessions::delete(&mut tx, session.session_id).await?;
+        tx.commit().await?;
+        tracing::info!(
+            event = "auth.sign_out",
+            outcome = "success",
+            organization_id = %session.organization_id(),
+            user_id = %session.user_id,
+            session_id = %session.session_id,
+            trace_id = trace_id(&request_id),
+            "security event"
+        );
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response
+        .headers_mut()
+        .insert(SET_COOKIE, cleared_session_cookie());
+    Ok(response)
+}
+
+/// The signed-in user.
+///
+/// The user, their organization, the business units they can read, their permissions, and the
+/// build's edition.
+#[utoipa::path(
+    get,
+    path = "/v1/me",
+    tag = "auth",
+    operation_id = "getMe",
+    responses(
+        (status = 200, description = "The signed-in user.", body = Me),
+        (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn get_me(State(state): State<AppState>, ctx: AuthContext) -> Result<Response, ApiError> {
+    let me = load_me(&ctx, state.extensions.edition).await?;
+    let mut response = axum::Json(me).into_response();
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+/// Reads `Me` in the caller's tenant transaction.
+async fn load_me(ctx: &AuthContext, edition: Edition) -> Result<Me, ApiError> {
+    let session = *ctx.session();
+    let mut tx = ctx.tenant_tx().await?;
+    let organization = repo::organizations::current(&mut tx)
+        .await?
+        .ok_or(ApiError::Unauthenticated)?;
+    let user = repo::users::get(&mut tx, session.user_id)
+        .await?
+        .ok_or(ApiError::Unauthenticated)?;
+    let org_permissions = OrgPermission::granted_to(user.org_role);
+    let sees_archived = org_permissions.contains(&OrgPermission::BusinessUnitsManage);
+    let units = repo::business_units::list(&mut tx, sees_archived).await?;
+    tx.commit().await?;
+
+    let unit_permissions: Vec<String> = UnitPermission::granted_everywhere_to(user.org_role)
+        .into_iter()
+        .map(|p| p.as_str().to_owned())
+        .collect();
+    let (business_units, unit_grants): (Vec<_>, BTreeMap<_, _>) = if unit_permissions.is_empty() {
+        (Vec::new(), BTreeMap::new())
+    } else {
+        let grants = units
+            .iter()
+            .map(|unit| (unit.id.to_string(), unit_permissions.clone()))
+            .collect();
+        (units, grants)
+    };
+    Ok(Me {
+        edition: match edition {
+            Edition::Community => EditionName::Community,
+            Edition::Enterprise => EditionName::Enterprise,
+        },
+        user: MeUser {
+            id: user.id.as_uuid(),
+            email: user.email,
+            display_name: user.display_name,
+            org_role: match user.org_role {
+                OrgRole::Owner => OrgRoleName::Owner,
+                OrgRole::Admin => OrgRoleName::Admin,
+                OrgRole::Member => OrgRoleName::Member,
+            },
+        },
+        organization: MeOrganization {
+            id: organization.id.as_uuid(),
+            slug: organization.slug,
+            name: organization.name,
+        },
+        business_units: business_units
+            .into_iter()
+            .map(|unit| MeBusinessUnit {
+                id: unit.id.as_uuid(),
+                name: unit.name,
+                country_code: unit.country_code,
+                currency_code: unit.currency_code,
+                distance_unit: match unit.distance_unit {
+                    ats_core::country_packs::DistanceUnit::Km => DistanceUnitName::Km,
+                    ats_core::country_packs::DistanceUnit::Mi => DistanceUnitName::Mi,
+                },
+                is_external_client: unit.is_external_client,
+                archived: unit.archived,
+                role: None,
+            })
+            .collect(),
+        permissions: MePermissions {
+            organization: org_permissions
+                .into_iter()
+                .map(|p| p.as_str().to_owned())
+                .collect(),
+            business_units: unit_grants,
+        },
+    })
+}

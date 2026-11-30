@@ -12,6 +12,9 @@ default = []
 test-support = []
 
 [dependencies]
+# Password hashing (Argon2id, RustCrypto, MIT/Apache-2.0; cleared in ADR 0003). Its default
+# `rand` feature provides the operating system's random source for salts and session tokens.
+argon2 = "0.5"
 # Local download tokens (URL-safe, no padding).
 base64 = "0.22"
 # Already in the tree through Underway; the LLM gateway uses it for UTC windows and timestamps.

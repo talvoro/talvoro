@@ -36,6 +36,11 @@ async fn migrated(test_db: &TestDatabase) -> PgPool {
     pool
 }
 
+/// A real organization: the metering tables reference `organizations` (ATS-001 §5.7).
+async fn new_org(pool: &PgPool) -> Uuid {
+    ats_core::testing::any_organization(pool).await.as_uuid()
+}
+
 fn config() -> ProviderConfig {
     ProviderConfig {
         provider: ProviderKind::Fake,
@@ -189,7 +194,7 @@ async fn a_call_cancelled_mid_flight_releases_its_reservation() {
     .with_provider(Arc::new(HangingProvider {
         entered: Mutex::new(Some(entered_tx)),
     }));
-    let org = Uuid::new_v4();
+    let org = new_org(&pool).await;
     let window = budget_window(start()).0;
 
     let context = ctx(org);
@@ -289,7 +294,7 @@ async fn a_call_cancelled_after_a_billed_attempt_settles_what_was_billed() {
     .with_provider(Arc::new(BilledThenFailingProvider {
         entered: Mutex::new(Some(entered_tx)),
     }));
-    let org = Uuid::new_v4();
+    let org = new_org(&pool).await;
     let window = budget_window(start()).0;
 
     let context = ctx(org);
@@ -347,7 +352,7 @@ async fn usage_billed_before_a_provider_failure_is_settled() {
     let (gateway, fake, store) = fake_gateway(&pool);
     let window = budget_window(start()).0;
 
-    let org = Uuid::new_v4();
+    let org = new_org(&pool).await;
     fake.script(FakeStep::FailBilled(
         LlmError::ProviderRejected { status: 400 },
         TokenUsage {
@@ -373,7 +378,7 @@ async fn usage_billed_before_a_provider_failure_is_settled() {
     );
 
     // A transient failure that billed, then a retry that answers: both count.
-    let org = Uuid::new_v4();
+    let org = new_org(&pool).await;
     fake.script(FakeStep::FailBilled(
         LlmError::ProviderUnavailable,
         TokenUsage {
@@ -417,7 +422,7 @@ async fn absurd_reported_usage_is_capped_and_never_overflows() {
         output: u64::MAX,
     };
 
-    let org = Uuid::new_v4();
+    let org = new_org(&pool).await;
     // Room for the capped usage, so the second call is not refused by the budget.
     store
         .set_budget_override(org, Some(i64::MAX as u64))
@@ -463,7 +468,7 @@ async fn absurd_reported_usage_is_capped_and_never_overflows() {
     );
 
     // The store itself saturates instead of failing, whatever it is asked to settle.
-    let org = Uuid::new_v4();
+    let org = new_org(&pool).await;
     assert!(store.reserve(org, window, 1, 10).await.unwrap().is_some());
     store.settle(org, window, 1, u64::MAX).await.unwrap();
     let counter = store.settle(org, window, 0, u64::MAX).await.unwrap();

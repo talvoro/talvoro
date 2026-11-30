@@ -5,16 +5,22 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ats_core::ai::{EnvCredentialResolver, GatewaySettings, SystemClock};
-use ats_core::config::{ConfigError, DatabaseSettings, env_lookup, lookup_var, parse_var};
+use ats_core::ai::{Clock, EnvCredentialResolver, GatewaySettings, SystemClock};
+use ats_core::auth::SessionSettings;
+use ats_core::auth::password::{Argon2Passwords, PasswordHasher};
+use ats_core::config::{
+    ConfigError, DatabaseSettings, env_lookup, lookup_var, parse_origin, parse_var,
+};
 use ats_core::db::{self, DbError};
 use ats_core::email::EmailSettings;
+use ats_core::extensions::Extensions;
 use ats_core::storage::{ConfiguredStore, StorageError, StorageSettings};
 use ats_workers::{WorkerError, Workers};
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, MatchedPath, Request};
 use axum::middleware::{self, Next};
 use axum::response::Response;
+use ipnet::IpNet;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tower_http::catch_panic::CatchPanicLayer;
@@ -46,6 +52,77 @@ pub struct ApiConfig {
     /// `storage` check. Parsed at startup so an unknown backend or a missing value stops the
     /// process before it serves.
     pub storage: Option<StorageSettings>,
+    /// Sign-in, sessions, and the CSRF check.
+    pub auth: AuthConfig,
+    /// `DATABASE_ALLOW_RLS_BYPASS` (`true` or `false`), default `false`. When `true`, the API
+    /// starts even if its database role is a superuser or has `BYPASSRLS`, and logs a warning on
+    /// every start (ADR 0003 §1).
+    pub allow_rls_bypass: bool,
+}
+
+/// Settings of authentication and its HTTP checks (spec §7.1, §7.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuthConfig {
+    /// `PUBLIC_ORIGIN`: the origin the SPA and the API are served from, such as
+    /// `https://ats.example.com`. Every `POST`, `PUT`, `PATCH`, and `DELETE` without a Bearer key
+    /// must carry it in `Origin`. When unset, every such request is rejected.
+    pub public_origin: Option<String>,
+    /// `SESSION_IDLE_TIMEOUT` and `SESSION_ABSOLUTE_TIMEOUT`, in whole seconds.
+    pub sessions: SessionSettings,
+    /// `TRUSTED_PROXY_CIDRS`: comma-separated addresses or CIDR blocks of the reverse proxies in
+    /// front of the API. `X-Forwarded-For` is read only when the socket peer is one of them.
+    /// Empty by default.
+    pub trusted_proxies: Vec<IpNet>,
+}
+
+impl AuthConfig {
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let public_origin = lookup_var(&lookup, "PUBLIC_ORIGIN")
+            .map(|raw| parse_origin(&raw, "PUBLIC_ORIGIN"))
+            .transpose()?;
+        let seconds = |name: &'static str, default: std::time::Duration| {
+            let secs: u64 = parse_var(&lookup, name, default.as_secs())?;
+            if secs == 0 {
+                return Err(ConfigError::Invalid { name });
+            }
+            Ok(std::time::Duration::from_secs(secs))
+        };
+        let sessions = SessionSettings {
+            idle_timeout: seconds(
+                "SESSION_IDLE_TIMEOUT",
+                SessionSettings::DEFAULT_IDLE_TIMEOUT,
+            )?,
+            absolute_timeout: seconds(
+                "SESSION_ABSOLUTE_TIMEOUT",
+                SessionSettings::DEFAULT_ABSOLUTE_TIMEOUT,
+            )?,
+        };
+        let trusted_proxies = match lookup_var(&lookup, "TRUSTED_PROXY_CIDRS") {
+            None => Vec::new(),
+            Some(raw) => parse_cidrs(&raw).ok_or(ConfigError::Invalid {
+                name: "TRUSTED_PROXY_CIDRS",
+            })?,
+        };
+        Ok(Self {
+            public_origin,
+            sessions,
+            trusted_proxies,
+        })
+    }
+}
+
+/// Parses `192.0.2.0/24, 2001:db8::1, …`. A bare address is a single-host block.
+fn parse_cidrs(raw: &str) -> Option<Vec<IpNet>> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            entry
+                .parse::<IpNet>()
+                .ok()
+                .or_else(|| entry.parse::<std::net::IpAddr>().ok().map(IpNet::from))
+        })
+        .collect()
 }
 
 impl ApiConfig {
@@ -83,6 +160,16 @@ impl ApiConfig {
             llm_limits: GatewaySettings::from_lookup(&lookup)?,
             email: EmailSettings::from_lookup(&lookup)?,
             storage: StorageSettings::from_lookup(&lookup)?,
+            auth: AuthConfig::from_lookup(&lookup)?,
+            allow_rls_bypass: match lookup_var(&lookup, "DATABASE_ALLOW_RLS_BYPASS").as_deref() {
+                None | Some("false") => false,
+                Some("true") => true,
+                Some(_) => {
+                    return Err(ConfigError::Invalid {
+                        name: "DATABASE_ALLOW_RLS_BYPASS",
+                    });
+                }
+            },
         })
     }
 }
@@ -103,26 +190,68 @@ impl Default for LayerConfig {
 }
 
 /// Shared handler state.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
     pub readiness: ReadinessConfig,
     /// The object store, when storage is configured.
     pub storage: Option<ConfiguredStore>,
+    /// The build's edition-specific parts.
+    pub extensions: Extensions,
+    /// Every session expiry and throttling window reads time from here.
+    pub clock: Arc<dyn Clock>,
+    pub passwords: Arc<dyn PasswordHasher>,
+    pub auth: AuthConfig,
+}
+
+impl std::fmt::Debug for AppState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppState")
+            .field("readiness", &self.readiness)
+            .field("storage", &self.storage.is_some())
+            .field("extensions", &self.extensions)
+            .field("auth", &self.auth)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AppState {
-    /// State without object storage.
+    /// Community state with the system clock, Argon2id passwords, and the default
+    /// [`AuthConfig`] (no `PUBLIC_ORIGIN`), without object storage.
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
             readiness: ReadinessConfig::default(),
             storage: None,
+            extensions: Extensions::community(),
+            clock: Arc::new(SystemClock),
+            passwords: Arc::new(Argon2Passwords::new()),
+            auth: AuthConfig::default(),
         }
     }
 
     pub fn with_storage(mut self, storage: ConfiguredStore) -> Self {
         self.storage = Some(storage);
+        self
+    }
+
+    pub fn with_extensions(mut self, extensions: Extensions) -> Self {
+        self.extensions = extensions;
+        self
+    }
+
+    pub fn with_auth(mut self, auth: AuthConfig) -> Self {
+        self.auth = auth;
+        self
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub fn with_passwords(mut self, passwords: Arc<dyn PasswordHasher>) -> Self {
+        self.passwords = passwords;
         self
     }
 }
@@ -133,9 +262,13 @@ pub fn routes() -> Router<AppState> {
     crate::openapi::routes()
 }
 
-/// The complete API: [`routes`] with state and [`with_layers`].
+/// The complete API: [`routes`] with the CSRF check, state, and [`with_layers`].
 pub fn router(state: AppState, layers: LayerConfig) -> Router {
-    with_layers(routes().with_state(state), layers)
+    let routes = routes().route_layer(middleware::from_fn_with_state(
+        state.clone(),
+        crate::auth::csrf::require_origin,
+    ));
+    with_layers(routes.with_state(state), layers)
 }
 
 /// Adds the layers every API router needs: unknown-route fallback, body limit, panic
@@ -189,6 +322,52 @@ pub enum StartupError {
     Workers(#[from] WorkerError),
     #[error("cannot set up the object store")]
     Storage(#[source] StorageError),
+    /// The database role skips row-level security and `DATABASE_ALLOW_RLS_BYPASS` is not `true`.
+    #[error(
+        "the database role {0}, so row-level security would not apply; connect as a role \
+         without SUPERUSER and BYPASSRLS, or set DATABASE_ALLOW_RLS_BYPASS=true to accept the risk"
+    )]
+    RlsBypass(&'static str),
+}
+
+/// Why a database role would skip every row-level security policy, or `None`.
+pub fn rls_bypass_reason(superuser: bool, bypass_rls: bool) -> Option<&'static str> {
+    match (superuser, bypass_rls) {
+        (true, true) => Some("is a superuser and has BYPASSRLS"),
+        (true, false) => Some("is a superuser"),
+        (false, true) => Some("has BYPASSRLS"),
+        (false, false) => None,
+    }
+}
+
+/// Decides whether the API may start with a role that has these attributes (ADR 0003 §1).
+/// With `allow`, it always starts and logs a warning.
+pub fn check_rls_bypass(
+    superuser: bool,
+    bypass_rls: bool,
+    allow: bool,
+) -> Result<(), StartupError> {
+    let reason = rls_bypass_reason(superuser, bypass_rls);
+    if allow {
+        tracing::warn!(
+            role_bypasses_rls = reason.is_some(),
+            reason = reason.unwrap_or("none"),
+            "DATABASE_ALLOW_RLS_BYPASS=true: the API starts even if its database role skips \
+             row-level security"
+        );
+        return Ok(());
+    }
+    reason.map_or(Ok(()), |reason| Err(StartupError::RlsBypass(reason)))
+}
+
+/// Reads `rolsuper` and `rolbypassrls` of the connected role and applies [`check_rls_bypass`].
+pub async fn check_database_role(pool: &PgPool, allow: bool) -> Result<(), StartupError> {
+    let (superuser, bypass_rls): (bool, bool) =
+        sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(pool)
+            .await
+            .map_err(DbError::from)?;
+    check_rls_bypass(superuser, bypass_rls, allow)
 }
 
 /// A connected, migrated API that has not bound its listener yet.
@@ -199,8 +378,8 @@ pub struct PreparedApi {
 }
 
 impl PreparedApi {
-    /// Builds the object store (it opens no connection), connects to the database and,
-    /// unless disabled, applies every migration.
+    /// Builds the object store (it opens no connection), connects to the database, refuses a
+    /// role that skips row-level security, and, unless disabled, applies every migration.
     pub async fn prepare(config: &ApiConfig) -> Result<Self, StartupError> {
         let storage = config
             .storage
@@ -209,16 +388,26 @@ impl PreparedApi {
             .transpose()
             .map_err(StartupError::Storage)?;
         let pool = db::connect(&config.database).await?;
+        if let Err(err) = check_database_role(&pool, config.allow_rls_bypass).await {
+            pool.close().await;
+            return Err(err);
+        }
         if config.migrate_on_start {
             let report = db::migrate(&pool).await?;
             tracing::info!(applied = report.applied.len(), "migrations are up to date");
         }
-        let mut state = AppState::new(pool);
+        let mut state = AppState::new(pool).with_auth(config.auth.clone());
         state.storage = storage;
         Ok(Self {
             state,
             layers: config.layers,
         })
+    }
+
+    /// Replaces the Community [`Extensions`] with a binary's own.
+    pub fn with_extensions(mut self, extensions: Extensions) -> Self {
+        self.state.extensions = extensions;
+        self
     }
 
     pub fn router(&self) -> Router {
@@ -244,6 +433,7 @@ impl PreparedApi {
         if let Ok(addr) = listener.local_addr() {
             tracing::info!(%addr, "serving");
         }
+        let app = app.into_make_service_with_connect_info::<SocketAddr>();
         let served = axum::serve(listener, app)
             .with_graceful_shutdown(shutdown)
             .await
@@ -257,9 +447,12 @@ impl PreparedApi {
 /// Runs the API: prepare, then bind, then serve. Nothing listens before migrations succeed.
 pub async fn run(
     config: ApiConfig,
+    extensions: Extensions,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), StartupError> {
-    let api = PreparedApi::prepare(&config).await?;
+    let api = PreparedApi::prepare(&config)
+        .await?
+        .with_extensions(extensions);
     let listener = TcpListener::bind(config.listen_addr)
         .await
         .map_err(StartupError::Listen)?;

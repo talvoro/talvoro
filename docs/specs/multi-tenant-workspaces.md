@@ -1,0 +1,642 @@
+# Multi-Tenant Workspaces, RBAC, and Country Packs
+
+- **Status:** Final. Accepted with the Board's answers to the five scope questions (see [Decisions](#10-decisions)) and aligned with ADR 0003 (`docs/adr/0003-tenant-isolation-and-authentication.md`). ADR 0003 owns tenant isolation, sessions, the API key format, secret encryption, the edition split, and the error contract; this spec sets the product rules on top of it.
+- **Edition:** mostly Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`). The Enterprise items are marked **EE** and live in `crates/ats-ee`. The Enterprise build is the `talvoro-ee` binary target of `crates/ats-ee` (`required-features = ["enterprise"]`), EE-licensed, which composes `ats-ee` with the Community crates. `ats-api`, `ats-core`, `ats-workers`, and `ats-diff-oracle` have no `ats-ee` dependency, no `enterprise` feature, and never name `ats_ee`, not even behind `#[cfg]` (Board decision 2b, ADR 0003 §5). Both binaries share the `ats-api` command-line entry (`serve`, `migrate`, `openapi`, `bootstrap`); `talvoro-ee` adds no routes. Both builds serve one OpenAPI contract, and every slice builds and passes tests in both editions.
+- **Epic:** ATS-001. Depends on ATS-000 (`docs/specs/shared-core-infrastructure.md`) and FE-001 (`docs/specs/frontend-bootstrap.md`).
+
+## 1. Why
+
+Every later feature stores data that belongs to one company and is seen by some of its people, not others. Talvoro serves two kinds of customer from one PostgreSQL database: a global company with subsidiaries in several countries, and a recruitment agency (RPO) that runs hiring for external client companies. Both need:
+
+- one **organization** per customer (the tenant), whose data no other organization can ever read or change;
+- **business units** inside it, one per subsidiary, country, or external client, each with its own country rules, currency, and distance unit;
+- **people** who sign in and see only what their role allows in the business units they belong to;
+- **API keys** for integrations, with the same limits as a person;
+- **Country Packs** that know each country's tax IDs, currency, and distance unit, so the core never hard-codes a country.
+
+This epic builds these once, with contracts precise enough that ATS-002 and later epics can be specified against this document before its code lands.
+
+## 2. Scope
+
+1. **Tenancy.** `organizations`, `business_units`, `users`, `business_unit_memberships`, `api_keys`, sessions, invitations, password reset tokens, and login throttling state, each tenant table under forced row-level security (ADR 0003 §1). Foreign keys from the ATS-000 LLM tables to `organizations`.
+2. **First organization.** The operator command `ats-api bootstrap` creates an organization, its first business unit, and its first owner (Board answer 1A, §7.10). There is no public sign-up (2A).
+3. **Authentication (CE).** Organization slug, email, and password sign-in with Argon2id; the `__Host-talvoro_session` cookie; sign-out; idle and absolute session expiry; login rate limiting; the `Origin` check (CSRF) on every unsafe request without a Bearer key; password change; password reset by email; Bearer API keys.
+4. **Authorization (CE).** The `AuthContext` extractor, the `BusinessUnitScope` extractor, built-in roles, permissions, and the role matrix in §6. Cross-tenant access is impossible through any documented route.
+5. **Team management (CE).** Invitations by email, accepting an invitation, listing users, changing roles and business unit memberships, deactivating and reactivating users, and keeping at least one active owner.
+6. **Business units (CE).** Create, read, update, archive, and unarchive, with country-aware validation and defaults from the Country Packs, `is_external_client`, and `branding_config`.
+7. **Country Pack engine (CE).** The `CountryPack` trait, the `US`, `EU`, and `BR` packs, the generic fallback, and `GET /v1/countries`.
+8. **Per-organization LLM credentials (CE).** Encrypted storage of each organization's BYOK provider configuration and a `CredentialResolver` that reads it, as promised by the shared core spec (§5.6, decision D5).
+9. **Frontend (CE).** The real sign-in, sign-out, forgot-password, reset-password, and accept-invitation pages; route guards; the user menu; the `BusinessUnitSwitcher`; and the Team, Roles, Business units, API keys, and AI provider settings pages, in `en-US` and `pt-BR`, Light and Dark.
+10. **External-client PII masking (EE).** The `client_reviewer` role and the masking policy, applied to the unit-scoped member directory and proven by property and API integration tests (Board answer 5A, §9.1).
+11. **Single Sign-On (EE).** OIDC only, in one late Enterprise slice; password sign-in comes first (Board answer 4A, §9.2).
+
+## 3. Out of scope
+
+- Self-service sign-up in any form (Board answer 2A). Operators create organizations with the bootstrap command; people join an organization only by invitation. The existing `/auth/sign-up` page is removed.
+- One account in several organizations. A user account belongs to exactly one organization. A person who works for two organizations, such as a freelance recruiter, has two accounts, which may use the same email address (email is unique per organization).
+- Changing an organization's slug. It is set at creation and fixed in this epic, because users type it at sign-in.
+- Custom roles and editing the role matrix (Board answer 3A). The Roles page shows the built-in matrix read-only.
+- SAML and custom white-label domains (Board answer 4A). They move to later Enterprise epics.
+- A Playwright E2E for PII masking on candidate data. It belongs to the first epic that shows candidates (Board answer 5A).
+- Multi-factor authentication, passkeys, "remember me", and device management.
+- Breached-password checks against an online service.
+- Deleting organizations, business units, or users, and erasing a user's personal data. Deactivation and archiving are in scope; erasure belongs to the data-retention and compliance epics.
+- A persistent security audit trail and its UI. This epic writes structured log events without PII (§4); a later epic stores and shows them.
+- Email verification for the bootstrap owner (the operator vouches for it) and changing a user's email address.
+- Logo upload and any rendering of `branding_config` beyond the switcher. The career site epic renders branding.
+- Online VAT validation (VIES) and any tax-ID lookup that needs the network.
+- Hiring data (jobs, candidates, interviews). This epic defines their permissions in the role matrix so later epics only enforce them.
+- Changing how staging is hosted. A private staging environment already deploys `main` after each merge, with an empty database on every deploy; its deployment configuration lives outside this repository and only maintainers change it. S2s runs the Board's staging sign-in check (Board answer 1A) there.
+
+## 4. Conventions for every slice
+
+Everything in §4 of the shared core spec applies: typed configuration, `Secret` types, no PII in logs, the test environment variables, no `sleep`, UTC, and rustls with native roots. In addition:
+
+- **Typed IDs.** `OrganizationId`, `BusinessUnitId`, `UserId`, `ApiKeyId`, and `InvitationId` are distinct newtypes over UUID. A function that needs a business unit cannot be called with a user ID.
+- **Tenant-owned tables.** Every table that stores customer data has a non-null `organization_id` with a foreign key to `organizations`, row-level security enabled and forced, and the `tenant_isolation` policy (ADR 0003 §1). Every query on it runs in a `TenantTx`, which only `AuthContext` hands out, and still filters explicitly by the transaction's `organization_id`, never one taken from the request body, path, or query string (REL-01). The only exemptions are the ATS-000 LLM metering tables, listed in the schema test.
+- **Zero cross-tenant access is tested in every slice that adds a tenant table.** That slice extends the tenant isolation property test (§12) to the new table and its operations, rather than leaving it to a later slice.
+- **Existence is private.** A request for a resource that belongs to another organization gets the same `404 not-found` as a resource that does not exist. A request for a resource in the caller's own organization that the caller may not use gets `403 forbidden`.
+- **API paths and one origin.** Every route in this epic is under `/v1/`, so it never collides with a frontend route such as `/auth/sign-in`. The SPA and the API share one origin: a reverse proxy in production, and the Vite dev server and the E2E static server in development and E2E, route API paths to the API. The API sends no CORS headers.
+- **Emails** are trimmed and compared case-insensitively; they are stored lowercased. They are PII: never in logs, metrics labels, error messages, or Problem Details.
+- **Secrets** in this epic: passwords, session tokens, API keys, invitation tokens, password reset tokens, and BYOK provider keys. None is ever logged, returned after creation, or stored in plain text.
+- **Links with tokens** (invitation, password reset) carry the token in the URL fragment (`/auth/reset-password#token=…`), so it is not sent to the static host or written to its access log. The page reads it and sends it to the API in the request body.
+- **Security log events.** Sign-in success and failure, sign-out, rate limiting, password change and reset, invitation sent and accepted, role and membership changes, deactivation, API key creation and revocation, and BYOK credential changes each write one structured log event at `info` with the event name, IDs, outcome, and `trace_id`. Never an email, a slug-and-email pair, a name, a password, or a token.
+- **Problem types added by this epic** (all RFC 7807, as in shared core §5.3):
+
+| Type slug | Status | When |
+| :--- | :--- | :--- |
+| `unauthenticated` | 401 | No session or API key, or it is expired, revoked, or unknown. |
+| `invalid-credentials` | 401 | Sign-in failed. Same body for an unknown organization slug, an unknown email, a wrong password, a deactivated user, and a user who has not set a password. |
+| `forbidden` | 403 | Signed in, but the role does not grant the permission in this organization or business unit. |
+| `csrf-rejected` | 403 | A `POST`, `PUT`, `PATCH`, or `DELETE` without a Bearer key whose `Origin` is missing or differs from `PUBLIC_ORIGIN`, including the public sign-in, password reset, and invitation routes. |
+| `enterprise-feature` | 403 | The request needs an Enterprise feature and this is the Community build: assigning `client_reviewer`, or any Enterprise route such as SSO (the routes exist in both builds). |
+| `invalid-token` | 400 | An invitation or password reset token is unknown, expired, already used, or revoked. One type for all four. |
+| `conflict` | 409 | The request breaks an invariant: email already in use in this organization, slug already taken, removing the last active owner, archiving the last active business unit, and so on. `detail` says which. |
+| `encryption-not-configured` | 503 | An operation must store a third-party secret (BYOK key) and `SECRETS_ENCRYPTION_KEYS` is not set. Nothing is stored. |
+| `rate-limited` | 429 | Already defined. Now also used for sign-in and password reset throttling, with `Retry-After`. |
+
+- **Validation error codes.** Each item of the `validation-failed` `errors` array gains an optional stable `code` (for example `tax_id.invalid_checksum`, `password.too_short`), so the frontend can show a translated message. `message` stays `en-US`. The change is additive.
+
+## 5. Data model
+
+Column lists are the product contract. ADR 0003 fixes the security columns (token hashes, key IDs, ciphertexts); migrations may add technical columns.
+
+### 5.1 `organizations` (CE)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `slug` | text | Globally unique, `[a-z0-9-]`, 3 to 63 characters, not starting or ending with `-`. Fixed after creation. |
+| `name` | text | 1 to 120 characters after trimming. Not unique. |
+| `created_at` | timestamptz | |
+
+### 5.2 `business_units` (CE)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id` | uuid | Foreign key. |
+| `name` | text | 1 to 120 characters; unique per organization, case-insensitively, among non-archived units. |
+| `country_code` | text | ISO 3166-1 alpha-2, uppercase, one of the officially assigned codes in a committed list. Selects the Country Pack (§8). |
+| `tax_id` | text, nullable | The organization-kind tax ID for the country (EIN, VAT number, CNPJ), stored normalized after the pack validates it. |
+| `currency_code` | text | ISO 4217 alphabetic code. Defaults from the pack for the country; may be changed. |
+| `distance_unit` | text | `km` or `mi`. Defaults from the pack; may be changed. |
+| `is_external_client` | boolean | `true` when the unit is an RPO agency's external client. Default `false`. |
+| `branding_config` | jsonb | Typed object, every member optional with `#[serde(default)]` (REL-02): `display_name` (1 to 120 characters) and `accent_color` (`#RRGGBB`). Unknown members are rejected. Default `{}`. |
+| `archived_at` | timestamptz, nullable | Archived units are hidden from the switcher and refuse new memberships; their data is kept. |
+| `created_at` | timestamptz | |
+
+Rules: an organization always has at least one non-archived business unit. Changing `country_code` re-validates `tax_id` under the new country and fails with `validation-failed` if it no longer passes; it does not change `currency_code` or `distance_unit`. Setting `is_external_client` to `false` while the unit has `client_reviewer` members fails with `conflict`.
+
+### 5.3 `users` (CE)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id` | uuid | Foreign key. |
+| `email` | text | Valid address, lowercased. Unique per organization (`UNIQUE (organization_id, email)`), not across the installation. |
+| `display_name` | text | 1 to 120 characters. |
+| `password_hash` | text, nullable | Argon2id PHC string. Null until the user sets a password. |
+| `org_role` | text | `owner`, `admin`, or `member` (§6). |
+| `status` | text | `active` or `deactivated`. |
+| `last_sign_in_at` | timestamptz, nullable | |
+| `created_at` | timestamptz | |
+
+Rules: every organization has at least one `active` `owner` at all times. Deactivating a user ends all of their sessions before the response is sent.
+
+### 5.4 `business_unit_memberships` (CE)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `organization_id` | uuid | Foreign key; equal to both the user's and the unit's organization (composite foreign keys on `(organization_id, user_id)` and `(organization_id, business_unit_id)`, ADR 0003 §2). |
+| `user_id` | uuid | |
+| `business_unit_id` | uuid | |
+| `role` | text | `recruiter`, `hiring_manager`, `interviewer`, or `client_reviewer` (EE only, and only in an external-client unit). |
+
+Primary key (`user_id`, `business_unit_id`): one role per user per unit. Only `member` users have memberships; owners and admins have every permission in every unit of their organization, so the API refuses memberships for them with `validation-failed`.
+
+### 5.5 `api_keys` (CE)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id` | uuid | Foreign key. |
+| `name` | text | 1 to 80 characters, unique per organization among non-revoked keys. |
+| `display_prefix` | text | `tlv_<key_id>`, shown in lists so a person can recognize the key. The key ID is public by design and cannot authenticate. |
+| `grant` | text + nullable uuid | Either organization-wide `admin`, or one business unit role (`recruiter`, `hiring_manager`, `interviewer`) in one business unit. |
+| `created_by` | uuid | The user who created it. The key keeps working if that user is deactivated. |
+| `created_at`, `last_used_at`, `expires_at`, `revoked_at` | timestamptz | `expires_at` is optional. `last_used_at` is updated at most once per minute per key. |
+
+The full key `tlv_<key_id>_<secret>` is shown once, in the creation response. Only the SHA-256 of the secret is stored (ADR 0003 §4). The fixed `tlv_` prefix lets secret scanners find a leaked key.
+
+### 5.6 Sessions, invitations, reset tokens, throttling (CE)
+
+- **Sessions** are stored on the server so that sign-out, deactivation, and password changes take effect at once. Storage details per ADR 0003. Each session records its user, organization, creation time, and last activity time.
+- **Invitations:** organization, email, intended `org_role`, intended memberships, inviter, `expires_at` (7 days after sending), `accepted_at`, `revoked_at`. A token hash, never the token.
+- **Password reset tokens:** user, `expires_at` (1 hour), `used_at`. A token hash, never the token.
+- **Login throttling** counters live in PostgreSQL, shared by every API process, one row per key per fixed window (as the LLM rate windows in the shared core spec). Keys are a SHA-256 of `(slug, email)` or the client IP; never the slug or email in clear.
+- **LLM credentials:** one row per organization with `provider`, `base_url`, `model`, `embedding_model`, the API key encrypted with AES-256-GCM under `SECRETS_ENCRYPTION_KEYS` and bound to the organization, table, and column (ADR 0003 §6), and `updated_at`, `updated_by`. The key is never returned by any endpoint.
+
+### 5.7 Foreign keys on ATS-000 tables (CE)
+
+The migration adds a foreign key to `organizations(id)` on `organization_id` in `llm_token_budgets`, `llm_token_budget_overrides`, `llm_rate_windows`, and `llm_usage_records`. The foreign keys have no `ON DELETE` action; what happens to these rows when an organization is deleted belongs to the data-retention epic. If any row references an organization that does not exist, the migration fails and names the table, instead of deleting rows. The gateway's `AiCallContext.organization_id` comes from the `AuthContext` in API code.
+
+## 6. Roles and permissions (CE, except `client_reviewer`)
+
+### 6.1 Roles
+
+- **Organization roles** (one per user): `owner`, `admin`, `member`.
+  - `owner`: everything, including making and removing other owners.
+  - `admin`: everything except anything that creates, changes, or removes an owner.
+  - `member`: no organization-wide power; access comes only from business unit memberships.
+- **Business unit roles** (one per membership, `member` users only): `recruiter`, `hiring_manager`, `interviewer`, `client_reviewer` (**EE**).
+- **API keys** carry a grant (§5.5): organization-wide `admin`, or one business unit role in one unit. A key can never be an owner, can never manage API keys, and can never manage LLM credentials, so a leaked key cannot create more keys or read provider settings.
+
+### 6.2 Permissions
+
+`AuthContext` answers permission checks. A permission is either organization-wide or checked in one business unit.
+
+| Permission | Scope | Granted to |
+| :--- | :--- | :--- |
+| `organization.read` | org | everyone signed in, every key |
+| `organization.manage` | org | owner, admin |
+| `owners.manage` | org | owner |
+| `users.read` | org | owner, admin; members who are not only `client_reviewer` (directory: name, email, organization role, status) |
+| `users.manage` | org | owner, admin (never on an owner unless the caller is an owner) |
+| `business_units.manage` | org | owner, admin |
+| `roles.read` | org | everyone except users who are only `client_reviewer` |
+| `api_keys.manage` | org | owner, admin (users only, never a key) |
+| `llm_credentials.manage` | org | owner, admin (users only, never a key) |
+| `business_unit.read` | unit | owner, admin, and every membership role in that unit |
+| `jobs.read` | unit | owner, admin, recruiter, hiring_manager, interviewer, client_reviewer |
+| `jobs.manage` | unit | owner, admin, recruiter |
+| `candidates.read` | unit | owner, admin, recruiter, hiring_manager, client_reviewer (masked, §9) |
+| `candidates.manage` | unit | owner, admin, recruiter |
+| `candidates.pii.read` | unit | owner, admin, recruiter, hiring_manager |
+| `interviews.feedback.write` | unit | owner, admin, recruiter, hiring_manager, interviewer |
+
+- The `jobs.*`, `candidates.*`, and `interviews.*` rows are reserved here so later epics enforce them without changing roles. A later epic may narrow a grant to "assigned only" (for example interviewers on their own interviews), and may add permissions through a change to this spec.
+- The matrix is code in `ats-core`, exposed read-only by `GET /v1/roles`, and covered by a snapshot test so any change is visible in review.
+- An organization-wide `admin` API key gets the admin row minus `api_keys.manage` and `llm_credentials.manage`. A business unit key gets exactly its role's grants in its unit and `organization.read`.
+
+## 7. Contracts
+
+### 7.1 `AuthContext` (CE)
+
+An Axum extractor in `ats-api`, built on types in `ats-core`.
+
+```rust
+pub struct AuthContext {
+    pub organization_id: OrganizationId,
+    pub principal: Principal,            // User { user_id, org_role } | ApiKey { api_key_id, grant }
+    pub memberships: BTreeMap<BusinessUnitId, BusinessUnitRole>, // empty for owners, admins, admin keys
+    pub session_id: Option<SessionId>,   // set only for cookie sessions
+}
+
+impl AuthContext {
+    pub fn require(&self, p: OrgPermission) -> Result<(), AuthError>;
+    pub fn require_in(&self, bu: BusinessUnitId, p: UnitPermission) -> Result<(), AuthError>;
+    pub fn visible_business_units(&self) -> BusinessUnitFilter; // All | Only(set)
+    pub async fn tenant_tx(&self) -> Result<TenantTx, ApiError>;
+}
+```
+
+- **Input.** Exactly one credential: an `Authorization: Bearer tlv_…` header or the `__Host-talvoro_session` cookie. If both are present, the request fails with `401 unauthenticated`. The extractor loads the principal, rejects `deactivated` users, expired or revoked sessions, and expired or revoked keys, and refreshes the session's last activity time.
+- **CSRF.** Every `POST`, `PUT`, `PATCH`, or `DELETE` that does not carry a Bearer key, signed in or not, must carry an `Origin` header equal to `PUBLIC_ORIGIN`, else `403 csrf-rejected` before the handler runs (ADR 0003 §3). This covers sign-in, password reset and its confirmation, and invitation lookup and acceptance, so login CSRF is blocked: accepting an invitation signs the browser in, and a forged acceptance would sign a victim into an attacker's account. Bearer requests carry no ambient credential and skip the check.
+- **Tenant transactions.** `AuthContext::tenant_tx()` is the only public way to obtain a `TenantTx`. Operations that must run before a tenant is known (session lookup, API key lookup, sign-in lookup by slug and email, bootstrap, expiry cleanup) are named system-scope functions in `ats-core` (ADR 0003 §1).
+- **Errors.** `AuthError::Unauthenticated` → `401 unauthenticated`; `AuthError::Forbidden` → `403 forbidden`; `AuthError::NotFound` (a business unit outside the organization) → `404 not-found`.
+- **Every route requires an `AuthContext`** except an explicit, tested allowlist: `/healthz`, `/readyz`, `/openapi.json`, `GET /v1/files/{token}`, `POST /v1/auth/sessions`, `POST /v1/auth/password-reset`, `POST /v1/auth/password-reset/confirm`, `POST /v1/invitations/lookup`, `POST /v1/invitations/accept`, and `GET /v1/countries`. The SSO start and callback routes (§9.2) join it in their slice.
+
+### 7.2 `BusinessUnitScope` (CE)
+
+An extractor for routes shaped `/v1/business-units/{business_unit_id}/…`. Later epics put every business-unit-owned resource under this prefix. It resolves the path ID against the caller's organization (`404 not-found` if it is not there, archived units included only for `business_units.manage`), then checks `business_unit.read` (`403 forbidden`). Handlers receive the unit ID and pass it with their transaction to repository functions: a repository function for business-unit-owned data takes `(&mut TenantTx, BusinessUnitId, …)`, where the transaction carries the organization, and filters on both `organization_id` and `business_unit_id`. List functions that span units take the `BusinessUnitFilter`.
+
+### 7.3 Sessions and sign-in (CE)
+
+| Operation | Request | Success | Errors |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/auth/sessions` | `{ organization_slug, email, password }` | `200` `Me` body, `Set-Cookie` session | `401 invalid-credentials`, `403 csrf-rejected`, `422 validation-failed`, `429 rate-limited` |
+| `DELETE /v1/auth/sessions/current` | — | `204`, cookie cleared | `403 csrf-rejected`. With no valid session it still returns `204` and clears the cookie. |
+| `GET /v1/me` | — | `200` `Me` | `401 unauthenticated` |
+| `PATCH /v1/me` | `{ display_name }` | `200` `Me` | `422` |
+| `POST /v1/me/password` | `{ current_password, new_password }` | `204`; every other session of the user ends | `401 invalid-credentials` (wrong current password, counts toward throttling), `422` |
+
+`Me` = `{ edition: "community" | "enterprise", user: { id, email, display_name, org_role }, organization: { id, slug, name }, business_units: [ { id, name, country_code, currency_code, distance_unit, is_external_client, archived, role } ], permissions: { organization: [..], business_units: { "<id>": [..] } } }`. `edition` is the build's edition; the frontend uses it to mark and hide Enterprise features, and the edition parity transcript normalizes it. `role` is the membership role, or `null` for owners and admins. `business_units` lists only units the caller can read, and lists archived units only for `business_units.manage`.
+
+- **Cookie.** Named `__Host-talvoro_session`; `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain`, always, including on `localhost` and `127.0.0.1` in development and E2E (browsers treat them as secure contexts). If S2 shows that a pinned Playwright browser rejects it there, the question goes to the CTO before any attribute is weakened. The value is 32 random bytes; the server stores only its SHA-256 (ADR 0003 §3).
+- **Expiry.** Idle timeout 12 hours (`SESSION_IDLE_TIMEOUT`), absolute lifetime 7 days (`SESSION_ABSOLUTE_TIMEOUT`). Both are measured on the injectable clock; the idle expiry is extended at most once per minute.
+- **Passwords.** 12 to 128 Unicode characters, not trimmed, no composition rules, and not equal to the user's email. Hashed with Argon2id at no less than the OWASP minimum (19 MiB memory, 2 iterations, 1 lane); a hash with weaker parameters is upgraded on the next successful sign-in.
+- **Equal treatment.** Unknown organization slug, unknown email, wrong password, deactivated user, and user without a password all get the same `401 invalid-credentials` body, and all run one Argon2id verification, so response time does not reveal which case it was.
+- **Login rate limiting.** At most 5 failed sign-ins per `(organization slug, email)` per 15-minute window; at most 50 failed sign-ins per client IP per 15-minute window. Successful sign-ins never count toward the per-IP limit, so an office behind one NAT address, or an install behind a proxy without `TRUSTED_PROXY_CIDRS`, is not locked out. Beyond either, `429 rate-limited` with `Retry-After` until the window ends, without checking the password. It applies to unknown slugs and emails exactly as to known ones. A successful sign-in clears that pair's failure count. The client IP is the socket peer address, unless the peer is inside `TRUSTED_PROXY_CIDRS`, in which case the address is the rightmost `X-Forwarded-For` entry that is not itself a trusted proxy (ADR 0003 §2). Counters are in PostgreSQL (§5.6) and use the injectable clock.
+
+### 7.4 Password reset (CE)
+
+| Operation | Request | Success | Errors |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/auth/password-reset` | `{ organization_slug, email }` | `202`, always the same body | `403 csrf-rejected`, `422`, `429 rate-limited` (per IP, 20 per hour) |
+| `POST /v1/auth/password-reset/confirm` | `{ token, new_password }` | `204`; all of the user's sessions end; the user is not signed in | `400 invalid-token`, `403 csrf-rejected`, `422` |
+
+For an active user with that slug and email, an email goes through the shared `EmailSender` with a link to `/auth/reset-password#token=…`, valid for 1 hour, single-use. Requesting a new link revokes the previous one. At most 3 emails per `(slug, email)` per hour; requests beyond that still return `202` and send nothing. For unknown slugs, unknown emails, or deactivated users nothing is sent, and the response is identical.
+
+### 7.5 Invitations and team (CE)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST /v1/invitations` | `users.manage` (`owners.manage` to invite an owner) | `{ email, org_role, memberships: [ { business_unit_id, role } ] }` | `201` invitation (without token) | `409 conflict` (email belongs to a user of this organization), `422`, `403`, `403 enterprise-feature` |
+| `GET /v1/invitations` | `users.manage` | — | `200` pending invitations | |
+| `POST /v1/invitations/{id}/resend` | `users.manage` | — | `200`; new token, new 7-day expiry, previous link stops working | `404` |
+| `DELETE /v1/invitations/{id}` | `users.manage` | — | `204` | `404` |
+| `POST /v1/invitations/lookup` | public | `{ token }`, never in a query string (it would land in proxy and access logs) | `200 { organization_name, organization_slug, email }` | `400 invalid-token`, `403 csrf-rejected` |
+| `POST /v1/invitations/accept` | public | `{ token, display_name, password }` | `200` `Me`, signed in (session cookie) | `400 invalid-token`, `403 csrf-rejected`, `409 conflict` (email taken in this organization since), `422` |
+| `GET /v1/users` | `users.read` | `?status=active\|deactivated` | `200` users with org role, status, memberships | |
+| `PATCH /v1/users/{id}` | `users.manage` (`owners.manage` for owners) | `{ display_name?, org_role? }` | `200` | `409 conflict` (last owner), `403`, `404` |
+| `PUT /v1/users/{id}/memberships` | `users.manage` | `[ { business_unit_id, role } ]` (replaces the set) | `200` | `422` (owner or admin, archived unit, `client_reviewer` in a non-client unit), `403 enterprise-feature` |
+| `POST /v1/users/{id}/deactivate` | `users.manage` (`owners.manage` for owners) | — | `200`; sessions ended | `409 conflict` (last owner, or self) |
+| `POST /v1/users/{id}/reactivate` | same | — | `200` | |
+
+- A re-invitation to an address with a pending invitation replaces the old one.
+- Sending uses the shared `EmailSender` with the invitation's ID as the idempotency key; tests read it from Mailpit (shared core §5.7).
+- Promoting a `member` to `admin` or `owner` removes their memberships in the same transaction; demoting to `member` leaves them with none until memberships are set.
+
+### 7.6 Organization and business units (CE)
+
+| Operation | Permission | Notes |
+| :--- | :--- | :--- |
+| `GET /v1/organization` | `organization.read` | `{ id, slug, name, created_at }` |
+| `PATCH /v1/organization` | `organization.manage` | `{ name }`. The slug cannot change. |
+| `GET /v1/business-units` | signed in | Only units the caller can read; `?include_archived=true` needs `business_units.manage`. |
+| `POST /v1/business-units` | `business_units.manage` | `{ name, country_code, tax_id?, currency_code?, distance_unit?, is_external_client?, branding_config? }`. Missing `currency_code` and `distance_unit` take the pack defaults for the country. |
+| `GET /v1/business-units/{id}` | `business_unit.read` | Through `BusinessUnitScope`. |
+| `GET /v1/business-units/{id}/members` | `business_unit.read` | Through `BusinessUnitScope`. The active people who can act in the unit: owners and admins (`access: "organization"`) and users with a membership there (`access: <role>`), each `{ user_id, display_name, email, access, masked_fields }`. Every person field passes through `PiiMasker` (§9.1); in the Community build nothing is masked and `masked_fields` is always empty. |
+| `PATCH /v1/business-units/{id}` | `business_units.manage` | Any field above. |
+| `POST /v1/business-units/{id}/archive` and `/unarchive` | `business_units.manage` | `409 conflict` when archiving the last active unit. |
+
+`tax_id` errors are `422 validation-failed` with pointer `/tax_id` and codes `tax_id.unsupported_kind`, `tax_id.invalid_format`, `tax_id.invalid_checksum`, or `tax_id.invalid_value` (§8).
+
+### 7.7 API keys (CE)
+
+| Operation | Permission | Notes |
+| :--- | :--- | :--- |
+| `POST /v1/api-keys` | `api_keys.manage` | `{ name, grant, expires_at? }` → `201` with the full key, the only time it is returned. |
+| `GET /v1/api-keys` | `api_keys.manage` | Name, display prefix (`tlv_<key_id>`), grant, creator, created, last used, expires, revoked. Never the key. |
+| `DELETE /v1/api-keys/{id}` | `api_keys.manage` | Revokes at once: the next request with the key gets `401`. Idempotent. |
+
+### 7.8 Roles and countries (CE)
+
+- `GET /v1/roles` (`roles.read`): the organization roles, business unit roles, and the permission matrix of §6, including `client_reviewer` marked `edition: "enterprise"`.
+- `GET /v1/countries` (public reference data): every officially assigned ISO 3166-1 alpha-2 code with its pack ID, default currency, default distance unit, and the organization tax ID kind with its `en-US` label (for example `EIN`, `VAT number`, `CNPJ`) or `null`. Country names come from the frontend locale bundles, not from this endpoint.
+
+### 7.9 Per-organization LLM credentials (CE)
+
+| Operation | Permission | Notes |
+| :--- | :--- | :--- |
+| `GET /v1/llm-credentials` | `llm_credentials.manage` | `{ provider, base_url, model, embedding_model, api_key_set: bool, updated_at, updated_by }` or `404` when none. Never the key. |
+| `PUT /v1/llm-credentials` | `llm_credentials.manage` | Full configuration. `api_key` may be omitted to keep the stored one. When `SECRETS_ENCRYPTION_KEYS` is not set, it fails with `503 encryption-not-configured` and stores nothing, never plain text; the settings page shows the translated message. |
+| `DELETE /v1/llm-credentials` | `llm_credentials.manage` | Removes it; the next gateway call for that organization fails `NotConfigured`. |
+
+`DbCredentialResolver` implements the shared core `CredentialResolver`: the organization's stored configuration, else `NotConfigured`. A stored key that fails to decrypt (for example a ciphertext copied from another organization's row) also gives `NotConfigured` and logs an event with the organization ID, never the value. When `LLM_CREDENTIALS_FALLBACK=env` is set, an organization without stored configuration uses the environment configuration (for single-company self-hosting); the default is no fallback.
+
+### 7.10 First organization (CE, Board answer 1A)
+
+An operator command, `ats-api bootstrap --org-slug <slug> --org-name <name> --country <ISO> --owner-email <email> --owner-name <name>`, that reads the owner's password from standard input (never from an argument or an environment variable), validates everything before writing, and creates the organization, one business unit named after the organization in that country with pack defaults, and the active owner, in one system-scope transaction. It prints the organization ID and slug and nothing secret. It fails without writing when the slug is taken. Running it again with another slug creates another organization, which is how an operator adds tenants without public sign-up. With `--if-absent`, a taken slug exits `0` without writing, so a deploy step can provision a demo organization after every fresh database and be re-run safely.
+
+## 8. Country Pack engine (CE)
+
+```rust
+pub trait CountryPack: Send + Sync {
+    fn id(&self) -> PackId;                                   // "us", "eu", "br", "generic"
+    fn countries(&self) -> &'static [CountryCode];
+    fn defaults(&self, country: CountryCode) -> RegionalDefaults; // currency, distance unit
+    fn tax_id_kinds(&self, country: CountryCode) -> &'static [TaxIdKind];
+    fn validate_tax_id(&self, country: CountryCode, kind: TaxIdKind, input: &str)
+        -> Result<TaxId, TaxIdError>;
+}
+
+pub enum TaxIdError { UnsupportedKind, InvalidFormat, InvalidChecksum, InvalidValue }
+```
+
+- `CountryPackRegistry::for_country(code)` returns the pack that covers the country, or the generic pack. Each pack lives in `crates/ats-core/src/country_packs/<id>/` (REL-06), and no country rule exists outside those directories.
+- `TaxId { kind, country, normalized, formatted }`. Input is normalized by removing spaces, dots, dashes, and slashes and uppercasing. `formatted` is the national display form. For person kinds (SSN, CPF) `Debug` and `Display` are redacted, because those values are PII. This epic stores only organization kinds (on business units); the person kinds are there for later epics.
+- `TaxIdKind` says whether a kind is for an organization or a person.
+
+| Pack | Countries | Currency default | Distance | Organization tax ID | Person tax ID |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `us` | `US` | `USD` | `mi` | EIN: 9 digits; the 2-digit prefix must be an IRS-assigned campus prefix (committed list). EIN has no check digit. | SSN: 9 digits; area not `000`, `666`, or `900`–`999`; group not `00`; serial not `0000`. No check digit. |
+| `eu` | the 27 member states | `EUR` for euro-area members (including `BG` from 2026), else the national currency (`CZK`, `DKK`, `HUF`, `PLN`, `RON`, `SEK`) | `km` | VAT number: the member state's prefix (`EL` for Greece) and its national format for all 27; check digits verified for `DE`, `FR`, `IT`, `ES`, and `NL`, each against published test vectors. Other states are format-only until a later ticket adds them. | none in this epic |
+| `br` | `BR` | `BRL` | `km` | CNPJ: 14 characters, both numeric and the alphanumeric form issued since July 2026 (12 alphanumeric characters plus 2 numeric check digits, character value = ASCII code − 48); mod-11 check digits; all-identical values rejected. | CPF: 11 digits, two mod-11 check digits, all-identical digits rejected. |
+| `generic` | every other assigned code | the country's ISO 4217 currency from a committed table | `mi` for `GB`, `LR`, `MM`; else `km` | free text, 1 to 32 characters after normalization, `[A-Z0-9]` only, no checksum | none |
+
+- Adding a pack is adding a directory and one registry line; nothing else in the core changes. A test asserts that every assigned ISO 3166-1 code resolves to exactly one pack.
+- `ISO 3166-1`, `ISO 4217`, IRS prefixes, and the euro-area list are committed data files with their source and date in a header comment.
+
+## 9. Enterprise Edition
+
+### 9.1 External-client PII masking (EE)
+
+- **Role.** `client_reviewer` is a business unit role, assignable only in a unit with `is_external_client = true`, and only in the Enterprise build. In the Community build every attempt to assign it (invitation, membership change) fails with `403 enterprise-feature`, while `is_external_client` itself is stored and editable; the role still appears in `GET /v1/roles` marked `enterprise`, so both builds share one contract.
+- **Seam** (ADR 0003 §5). `ats-core` defines a `PiiMasker` trait, held in the `Extensions` value, that response serializers call for every PII field of a person shown in a business unit: `mask(&AuthContext, BusinessUnitId, PiiField, &str) -> FieldView`. `FieldView` is `Visible(String)` or `Masked`. The Community implementation always returns `Visible` (the role that triggers masking cannot exist there). The Enterprise implementation in `ats-ee`, composed only by the `talvoro-ee` binary (Board decision 2b), returns `Masked` for a `client_reviewer` in an external-client unit.
+- **Policy.** For a masked viewer: `FullName` shows the given name and the initial of the last name; `Email`, `Phone`, `PostalAddress`, `PersonalTaxId`, `BirthDate`, and `ProfileUrl` are `Masked` and serialized as `null` with the field name listed in a `masked_fields` array on the object. The masked value never leaves the server: it is not in the response, the logs, or the client cache.
+- **Proof in this epic (Board answer 5A).** Property tests over arbitrary contexts and field values in both builds, and API integration tests on the first consumer, the unit-scoped member directory `GET /v1/business-units/{id}/members` (§7.6): a `client_reviewer` of an external-client unit sees the agency's people with names shortened and emails masked. Candidate fields adopt the same masker in the candidate epic, which also carries the Playwright E2E for masking.
+
+### 9.2 Single Sign-On (EE, Board answer 4A)
+
+OIDC only, as the last slice of this epic; password sign-in comes first. SAML and custom white-label domains move to later epics: SAML needs XML signature handling that the Rust ecosystem mostly provides through OpenSSL-based libraries, which conflicts with the TLS and license policy, and custom domains need a hosting environment that does not exist yet.
+
+- The SSO routes exist in both builds and in the one OpenAPI document; the Community build answers them with `403 enterprise-feature`, and the sign-in page shows SSO only when the edition is `enterprise`.
+- `openidconnect` with rustls features, cleared against `deny.toml` in its slice.
+- An owner configures one OIDC provider per organization (issuer, client ID, client secret stored like BYOK keys, allowed email domains).
+- The sign-in page offers "Sign in with SSO" after the user enters an organization slug and an email whose domain is configured; a successful OIDC sign-in maps to an existing active user of that organization by email and creates a normal session. It never creates users (no just-in-time provisioning).
+- The detailed OIDC contract is written in the slice's own spec change before it is filed.
+
+### 9.3 Edition parity
+
+The same scripted scenario runs against the Community binary (`ats-api`) and the Enterprise binary (`talvoro-ee`), covering every request made by users who are not external-client users, and both must reproduce one committed transcript. Any difference fails CI.
+
+- **Where.** S10 builds the scenario runner and normalizer in `crates/ats-diff-oracle` (an empty scaffold today).
+- **Normalized:** IDs, timestamps, cookies, API keys, and the `edition` field of `Me`. Nothing else.
+- **CI.** The CE job and the EE job each compare their run against the committed file. Regenerating it is an explicit command (`UPDATE_TRANSCRIPT=1`); CI never regenerates.
+- **Coverage.** The scenario covers bootstrap, sign-in, sign-out, `GET /v1/me`, business unit create and update, invitation and acceptance, membership change, API key creation and use, and the `403` and `404` isolation cases.
+
+## 10. Decisions
+
+### 10.1 Answered by the Board
+
+| ID | Question | Answer | Where |
+| :--- | :--- | :--- | :--- |
+| Q1 | How are the first organization and its owner created? | **A.** The operator command `ats-api bootstrap`, password from standard input (§7.10). The Board demo organization is provisioned after each fresh staging database, and browser sign-in and sign-out are checked through the staging HTTPS origin (S2s). | S1, S2s |
+| Q2 | Does the Community Edition have public sign-up? | **A.** No. `/auth/sign-up` is removed; operators create organizations and people join by invitation. | S2 |
+| Q3 | Custom roles? | **A.** Fixed built-in roles in CE and a read-only Roles page; custom roles deferred. | S4, S5 |
+| Q4 | Enterprise scope of this epic? | **A.** OIDC only, in a late EE slice; SAML and custom domains deferred. | S11 |
+| Q5 | How is PII masking proven without candidate data? | **A.** The reviewer role and masker on a unit-scoped directory response, with property and API integration tests; the Playwright masking test moves to the first epic that shows candidates. | S6, S10 |
+
+The Board also decided on ADR 0003: **1a**, the API refuses superuser and `BYPASSRLS` roles by default, and CI and staging run with `DATABASE_ALLOW_RLS_BYPASS` unset; **2b**, Enterprise composition lives in the EE-licensed `talvoro-ee` binary, Community crates have no `ats-ee` dependency, and both editions keep one OpenAPI contract.
+
+### 10.2 Made in this spec (product)
+
+| ID | Decision |
+| :--- | :--- |
+| P1 | One user account belongs to one organization; email is unique per organization; sign-in and password reset take the organization slug with the email (ADR 0003 §2). The sign-in page remembers the last slug used on the device. |
+| P2 | Cross-organization IDs get `404`, same-organization lack of permission gets `403`. |
+| P3 | Business-unit-owned resources live under `/v1/business-units/{business_unit_id}/…`; the active business unit is a UI choice, not a header. |
+| P4 | Invitations and password reset are in scope and use the shared email sender. |
+| P5 | Countries without a pack are allowed through the generic pack ("hire anywhere"); a pack adds validation, never permission to operate. |
+| P6 | The `EU` pack covers the 27 member states; extending it to EEA states is a later change. |
+| P7 | Per-organization BYOK credentials (promised by the shared core spec, D5) are in this epic, after the sign-in path. |
+| P8 | Session defaults: 12-hour idle timeout, 7-day absolute lifetime. |
+| P9 | Sign-in limits: 5 failures per (slug, email) and 50 failures per IP, per 15-minute window; successful sign-ins never count toward the per-IP limit. Password reset: 3 emails per (slug, email) and 20 requests per IP, per hour. |
+| P10 | Without `SECRETS_ENCRYPTION_KEYS`, the API still starts, and saving a BYOK key fails with `503 encryption-not-configured`. |
+
+### 10.3 Architecture (ADR 0003, CTO)
+
+Decided there:
+
+- forced row-level security as a second layer, with `TenantTx` and `SystemTx`, and the refusal to start as a superuser or `BYPASSRLS` role;
+- server-side sessions in PostgreSQL; session, invitation, and reset tokens of 32 random bytes stored as SHA-256;
+- API keys `tlv_<key_id>_<secret>` with the secret's SHA-256 compared in constant time;
+- the `Origin` check for CSRF, and one origin without CORS;
+- AES-256-GCM for BYOK and OIDC secrets, bound to the organization, table, and column;
+- the `Extensions` value from `ats-ee`, composed only by the `talvoro-ee` binary target of `crates/ats-ee` (Board decision 2b); no Community package depends on `ats-ee`;
+- one OpenAPI document, with Enterprise routes in both builds.
+
+Dependencies cleared by the CTO: `argon2` (RustCrypto), `ring::aead` (already in the tree), `data-encoding` for base32. `openidconnect` is checked in its slice; SAML stays out.
+
+## 11. Slices and acceptance criteria
+
+Each slice is one ticket and one pull request. Order: **S1 → S2** (demoable sign-in in the browser), with S3 alongside S2 → S4 → S5 → S6 → S7 → S8a, S9a (backend) → S8b, S9b (frontend) → S10 → S11 (OIDC). S2s (the Board demo on staging) follows S2 and also waits for the maintainer-applied staging deployment change described in S2s. The backend engineer takes S1, then S3, then S4. Tickets are filed after ADR 0003 is merged.
+
+### S1. Tenant foundation, sign-in API, and first organization (backend only)
+
+Depends on: nothing in this epic. Its pull request also adds this spec and the `GLOSSARY.md` entries. It changes `.github/workflows/ci.yml`, so it needs CODEOWNERS review.
+
+1. Migrations create `organizations` (with `slug`), `business_units`, `users`, sessions, and login throttling state, and add the foreign keys of §5.7. A test shows that inserting an LLM usage record for an unknown organization fails.
+2. **Row-level security foundation** (ADR 0003 §1):
+   - (a) `TenantTx` and `SystemTx`; every table with `organization_id` that S1 creates, and `organizations` on `id`, has row-level security enabled and forced with the `tenant_isolation` policy; the LLM metering tables stay exempt.
+   - (b) A query outside a `TenantTx` returns no rows from a tenant table and cannot insert one (test).
+   - (c) A schema test fails for any `public` table with an `organization_id` column that lacks forced row-level security and the policy, except the listed exemptions.
+   - (d) The API refuses to start when its database role is a superuser or has `BYPASSRLS`, naming the reason, unless `DATABASE_ALLOW_RLS_BYPASS=true`, which logs a warning on every start (tests for both).
+   - (e) CI creates and connects as a non-superuser role with `CREATEDB`, with `DATABASE_ALLOW_RLS_BYPASS` unset (Board decision 1a), so these tests exercise row-level security in CI.
+   - (f) **Edition composition** (Board decision 2b, ADR 0003 §5): the existing `#[cfg(feature = "enterprise")]` composition moves out of `ats-api`; the `enterprise` feature and the optional `ats-ee` dependency are removed from `ats-api`, and the `talvoro-ee` binary target is added to `crates/ats-ee`. A boundary test reads `cargo metadata` and fails if any Community package depends on `ats-ee`, directly or transitively, or if any Community source names `ats_ee`.
+3. The bootstrap command (§7.10) reads the password from standard input only and creates the organization, its business unit, and its active owner in one transaction; with a taken or invalid slug, an invalid country, or a password under 12 characters it writes nothing and exits non-zero with a message that names the field and never echoes the password. With `--if-absent` and a taken slug it exits `0` and writes nothing.
+4. `POST /v1/auth/sessions` with the right slug, email, and password and `Origin` equal to `PUBLIC_ORIGIN` returns `200` with `Me` and a `__Host-talvoro_session` cookie that is `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, without `Domain`. With a missing or foreign `Origin` it returns `403 csrf-rejected` and sets no cookie.
+5. `GET /v1/me` with that cookie returns `edition`, the user, the organization with its slug, the business unit, and the owner's permissions; without it, `401 unauthenticated`.
+6. Unknown slug, unknown email, wrong password, deactivated user: identical `401 invalid-credentials` bodies; a test asserts the Argon2id verifier runs once in each case. S1 has no deactivation API, so the test sets the user's status directly. The same email in two organizations signs in only to the organization named by the slug.
+7. `DELETE /v1/auth/sessions/current` returns `204`, clears the cookie, and the old cookie value then gets `401` on `GET /v1/me`. Without a session it still returns `204`.
+8. Session expiry: with the injectable clock, a session unused for 12 hours and a session older than 7 days both get `401`.
+9. A cookie-authenticated `DELETE /v1/auth/sessions/current` without a matching `Origin` gets `403 csrf-rejected` and the session survives.
+10. Login rate limiting: the 6th failed attempt for one (slug, email) within 15 minutes gets `429` with `Retry-After` without verifying the password, also for an unknown slug or email; the 51st *failed* attempt from one IP gets `429`, while successful sign-ins from that IP are never limited; `X-Forwarded-For` is honoured only when the socket peer is in `TRUSTED_PROXY_CIDRS`; moving the clock into the next window allows sign-in again; a success clears the pair's failures. Two API instances on one database share the counters. No counter row contains a slug or email in clear.
+11. **Proptest, zero cross-tenant access:** generate at least two organizations with random users and sessions; a session of one organization never reads or changes a row of another through any S1 operation, also with the repository's explicit filter removed in a test-only build, so row-level security alone holds. It runs as the non-superuser role.
+12. A test over the OpenAPI document asserts that every operation outside the §7.1 allowlist returns `401` without credentials.
+13. Captured logs from the whole suite contain no email address, slug-and-email pair, password, or cookie value; the security events of §4 are present with IDs.
+14. The stored password hash is an Argon2id PHC string with at least the §7.3 parameters, and a hash with weaker parameters is upgraded on the next sign-in.
+15. The `FEATURE_MAP.md` row for this slice is added.
+
+### S2. Sign-in and sign-out in the app (frontend)
+
+1. `/v1` (and `/healthz`, `/readyz`, `/openapi.json`) are proxied to the API by the Vite dev server and by the E2E static server, so the app and the API share one origin; the API sends no CORS headers (test).
+2. `/auth/sign-in` has organization, email, and password fields and calls `POST /v1/auth/sessions` through the generated client; the organization field is prefilled with the last slug used on this device; success goes to the `redirect` query parameter if it is a same-origin path, else to `/`.
+3. Wrong credentials show a translated error without saying which field was wrong; `429` shows a translated "try again later" message using `Retry-After`.
+4. Every app-shell route requires a session: with `GET /v1/me` returning `401`, the app goes to `/auth/sign-in?redirect=<current path>`. A signed-in user opening `/auth/sign-in` goes to `/`.
+5. The header has a user menu (`data-testid="user-menu"`) with the display name, email, organization name, and "Sign out", which calls `DELETE /v1/auth/sessions/current` and goes to `/auth/sign-in`. Afterwards the browser back button does not show signed-in content.
+6. A `401` from any API call while signed in (expired session) goes to sign-in with the current path as `redirect`, once, without a loop.
+7. `/auth/sign-up` is removed (Board answer 2A), links to it are gone, and the path shows the not-found page.
+8. The `__Host-talvoro_session` cookie works unchanged on the E2E origin in every pinned Playwright browser; if not, the slice stops and raises it with the CTO before weakening any attribute.
+9. Playwright E2E (`frontend/e2e/sign-in.spec.ts`), against the real API through the one-origin static server, with an organization created by the bootstrap command: sign in, see the Overview, sign out, be sent back to sign-in; wrong password error; redirect after sign-in; slug remembered after reload; in `en-US` and `pt-BR`, Light and Dark.
+
+### S2s. Board demo on staging (operations; depends on S2 and a staging deployment change)
+
+The Board asked to sign in on staging (answer 1A). Staging already exists: it deploys `main` after each merge, with an empty database on every deploy. Its deployment configuration lives outside this repository, and only a maintainer can change it. This slice is filed now and stays blocked until that deployment change (items 1 and 2 below) is applied; it needs no new hosting or spending.
+
+1. Migrations run as the database owner role, and the staging API runs as a separate role that is not a superuser and has no `BYPASSRLS`, with `DATABASE_ALLOW_RLS_BYPASS` unset (Board decision 1a).
+2. After migrations, the staging deploy runs `ats-api bootstrap --if-absent` with the demo owner's credentials piped from a deployment secret, never from an argument or a committed file. The demo owner's password is generated once and kept across deploys, so it does not change when the database is recreated.
+3. `frontend/e2e/sign-in.spec.ts` (sign in, see the Overview, sign out) passes with `PLAYWRIGHT_BASE_URL` set to the staging HTTPS origin, and the session cookie arrives with every attribute of §7.3.
+
+### S3. Country Pack engine (backend only)
+
+Depends on: S1 (for the route only; the library can start at once).
+
+1. The trait, registry, and the `us`, `eu`, `br`, and `generic` packs of §8, under `crates/ats-core/src/country_packs/<id>/`.
+2. Property tests: for each checksum kind (CPF, numeric and alphanumeric CNPJ, and the five VAT checksums), every generated valid value passes; changing any single character, or swapping two adjacent different characters, makes it fail with `InvalidChecksum` or `InvalidFormat`; normalizing is idempotent; formatted output re-validates to the same normalized value.
+3. Property tests for EIN prefixes and SSN ranges: every excluded area, group, serial, and prefix is rejected with `InvalidValue`; every other well-formed value passes.
+4. Published test vectors for each checksum algorithm are committed and pass.
+5. All-identical CPF and CNPJ values are rejected.
+6. Every officially assigned ISO 3166-1 alpha-2 code resolves to exactly one pack; the defaults match §8, including `BG` → `EUR`, `PL` → `PLN`, `GB` → `mi`.
+7. `Debug` and `Display` of a person tax ID never show its digits (test).
+8. `GET /v1/countries` returns the §7.8 shape and is in the OpenAPI document.
+
+### S4. Business units and the role matrix (backend only)
+
+Depends on: S1, S3.
+
+1. Migrations add `business_unit_memberships` and the remaining `business_units` columns; the database rejects a membership whose user and unit belong to different organizations.
+2. The roles, permissions, and matrix of §6 in `ats-core`; `GET /v1/roles`; a snapshot test of the matrix.
+3. `AuthContext::require` and `require_in`, and the `BusinessUnitScope` extractor, with unit tests for each row of the matrix.
+4. The business unit and organization endpoints of §7.6, with pack defaults, tax ID validation and its error codes, the last-active-unit `409`, and the `is_external_client` `409`.
+5. **Proptest, zero cross-tenant access:** generate at least two organizations with random business units, users, roles, and memberships; call every operation as a random principal of one organization with IDs from another: the response is `404`, no row changes, and no list response ever contains an ID of another organization. Rules:
+   - operations are enumerated from the OpenAPI document, as in S1, and each has a request builder; the test **fails when an operation has none**, so later slices cannot skip new routes;
+   - foreign IDs are injected into the path **and** the body (membership unit IDs, invitation memberships, key grants);
+   - "no row changes" compares a digest of every tenant table, read in system scope before and after;
+   - it runs as the non-superuser role, so row-level security is exercised;
+   - cases are bounded (about 64) so the suite stays within a few minutes.
+6. Property test: for random principals and units of their own organization, `403` is returned exactly when the matrix denies the permission.
+7. A test inserts business units directly and checks that each business-unit query in the repository layer has both `organization_id` and `business_unit_id` in its `WHERE` clause (REL-01) through the repository API, not by text search.
+
+### S5. Business unit switcher, business unit settings, and Roles page (frontend; depends on S2, S4)
+
+1. A `BusinessUnitSwitcher` (`data-testid="business-unit-switcher"`) in the sidebar header lists the units from `Me`, with an "External client" badge where applicable, and keeps the active unit per user in `localStorage`. A user with one unit sees it without a menu.
+2. The Overview shows the active unit's name, country, currency, and distance unit, formatted with `Intl` in the current locale.
+3. `/settings/business-units` (permission `business_units.manage`) lists units, creates and edits them with a country select (names from the locale bundles), a tax ID field labelled for the country's kind, server validation messages translated from their `code`, and currency and distance prefilled from `GET /v1/countries`. Archive and unarchive with confirmation.
+4. `/settings/roles` shows the matrix from `GET /v1/roles` read-only, with `client_reviewer` marked Enterprise (from `Me.edition`).
+5. Settings navigation shows only pages the user's permissions allow; opening a forbidden page directly shows a translated `403` page (`data-testid="forbidden-page"`).
+6. Playwright E2E (`frontend/e2e/business-units.spec.ts`): an owner creates a BR unit with a valid CNPJ (and sees the checksum error for an invalid one) and a US unit, switches between them, and sees BRL/km and USD/mi on the Overview; in `en-US` and `pt-BR`, Light and Dark.
+
+### S6. Team API: invitations, users, password reset (backend only)
+
+Depends on: S4.
+
+1. Invitations, users, and memberships endpoints of §7.5 with every rule and error listed there, including the last-owner and self-deactivation `409`s and the owner-only operations.
+2. An invitation email arrives in Mailpit, found by Message-ID, with a link whose token is in the fragment; accepting it creates an active user with the intended role and memberships and signs them in; reusing, resending, revoking, and expiring (injectable clock) the link each behave as §7.5 says.
+3. Deactivation ends the user's sessions before the response: their next request gets `401`.
+4. Password reset (§7.4) through Mailpit end to end; unknown and deactivated emails get the same `202` and send nothing; the per-address and per-IP limits hold; confirming ends every session.
+5. `POST /v1/me/password` ends every other session of the user and keeps the current one.
+6. In the Community build, inviting or assigning `client_reviewer` returns `403 enterprise-feature`, while setting `is_external_client` works.
+7. `POST /v1/invitations/lookup` takes the token in the body; a test over the OpenAPI document shows no operation takes an invitation or reset token in a query string.
+8. `POST /v1/invitations/accept` with a missing or foreign `Origin` gets `403 csrf-rejected`, creates no user, sets no cookie, and leaves the invitation usable; lookup, password reset request, and password reset confirm get the same `403` and change nothing.
+9. `GET /v1/business-units/{id}/members` (§7.6) lists the unit's owners, admins, and members with their access, `404` for a unit of another organization, `403` for a unit the caller cannot read; `masked_fields` is always empty in the Community build.
+10. **Proptest, zero cross-tenant access:** the S4 test covers the invitation and password reset tables and every new operation (it fails while any new operation lacks a request builder).
+
+### S7. Team page, invitation acceptance, and password reset pages (frontend; depends on S5, S6)
+
+1. `/settings/team` lists users and pending invitations; an admin invites (email, organization role, business unit memberships), resends, revokes, edits roles and memberships, and deactivates or reactivates users. Owner-only actions are hidden for admins, and `client_reviewer` is not offered when `Me.edition` is `community`.
+2. `/auth/accept-invitation#token=…` reads the token from the fragment, sends it in the body of `POST /v1/invitations/lookup`, shows the organization name and email, takes a display name and password, and signs the user in. An invalid link shows a translated message with a link to sign-in.
+3. `/auth/forgot-password` takes organization and email, calls the API, and always shows the same confirmation; `/auth/reset-password#token=…` sets a new password and goes to sign-in.
+4. Playwright E2E (`frontend/e2e/team.spec.ts`), using Mailpit for the links: an owner invites a recruiter to one unit; the recruiter accepts, signs in, and sees only that unit in the switcher; a password reset round trip.
+5. Playwright E2E (`frontend/e2e/tenant-isolation.spec.ts`). **403 isolation** (roles and business units within one organization): the recruiter opening the other unit of the same organization sees the `403` page and the API answers `403`, and opening business unit settings shows the `403` page. **404 isolation** (another organization): a user of a second organization opening a unit ID of the first sees the not-found page and the API answers `404`. In `en-US` and `pt-BR`, Light and Dark.
+
+### S8a. API keys API (backend only)
+
+Depends on: S4.
+
+1. Migration adds `api_keys` with row-level security and the policy; endpoints of §7.7; Bearer authentication in `AuthContext`; a revoked or expired key gets `401`; a request with both a key and a cookie gets `401`.
+2. An admin key cannot call `api_keys.manage` or `llm_credentials.manage` operations (`403`); a business unit key sees only its unit and gets `404` for other units.
+3. The key matches `tlv_[a-z2-7]{16}_[a-z2-7]{52}`, is returned only once, its `display_prefix` is `tlv_<key_id>`, and no list or log contains the secret (test).
+4. Bearer requests skip the `Origin` check; cookie requests do not.
+5. **Proptest, zero cross-tenant access** extended to `api_keys`, with key principals as well as user principals, and foreign IDs injected into key grants.
+
+### S8b. API keys page (frontend)
+
+Depends on: S5, and S8a merged (or its OpenAPI operations fixed in the committed document).
+
+1. `/settings/api-keys` lists keys, creates one (name, grant, optional expiry) and shows the key once with a copy button, and revokes with confirmation.
+2. Playwright E2E (`frontend/e2e/api-keys.spec.ts`): create a key, use it from the test with a plain HTTP request to `GET /v1/me`, revoke it, and see the next request fail; `en-US` and `pt-BR`, Light and Dark.
+
+### S9a. Per-organization LLM credentials API (backend only)
+
+Depends on: S4.
+
+1. Migration adds the credentials table with row-level security and the policy; endpoints of §7.9; the key is stored encrypted per ADR 0003 §6 and never returned or logged (test over responses and captured logs).
+2. `DbCredentialResolver` returns the stored configuration for its organization only; with none, `NotConfigured`; with `LLM_CREDENTIALS_FALLBACK=env`, the environment configuration.
+3. Two organizations with different stored configurations each get their own provider on gateway calls (fake provider records the configuration it received).
+4. A ciphertext copied to another organization's row fails to decrypt, and that organization's gateway call fails `NotConfigured` (test).
+5. Without `SECRETS_ENCRYPTION_KEYS`, `PUT /v1/llm-credentials` with an `api_key` returns `503 encryption-not-configured`, and the table holds no row with the key in any form (test).
+6. **Proptest, zero cross-tenant access** extended to the credentials table.
+
+### S9b. AI provider settings page (frontend)
+
+Depends on: S5, and S9a merged (or its OpenAPI operations fixed in the committed document).
+
+1. `/settings/ai` shows the provider, base URL, models, and whether a key is set; saves and removes the configuration; the key field is write-only.
+2. Playwright E2E (`frontend/e2e/llm-credentials.spec.ts`): save a configuration, reload and see "key set" without the key, remove it; `en-US` and `pt-BR`, Light and Dark.
+
+### S10. External-client PII masking and edition parity (EE backend)
+
+Depends on: S6.
+
+1. The `PiiMasker` trait and `Extensions` in `ats-core` with the Community implementation; the Enterprise implementation in `ats-ee`, composed only by the `talvoro-ee` binary; the S1 boundary test still passes.
+2. In the Enterprise build, `client_reviewer` can be invited and assigned in an external-client unit, and is refused (`422`) in other units.
+3. Property test (EE): for arbitrary contexts and values, a `client_reviewer` in an external-client unit never receives a value of a masked field, and every other role receives values unchanged.
+4. API integration tests on `GET /v1/business-units/{id}/members` in the Enterprise build (§9.1): a `client_reviewer` of an external-client unit sees shortened names and no emails, with `masked_fields` listed; owners, admins, and recruiters of the same unit see every value; the unmasked values appear in no response body and no captured log.
+5. The scenario runner and normalizer of §9.3 in `crates/ats-diff-oracle`, run against the `ats-api` binary and the `talvoro-ee` binary; the transcript is committed and matched by the CE and EE CI jobs; `UPDATE_TRANSCRIPT=1` regenerates it and CI never does.
+
+### S11. OIDC Single Sign-On (EE; last slice)
+
+Depends on: S10. Its detailed contract is added to this spec, and `openidconnect` is cleared against `deny.toml`, before the ticket is marked ready. Acceptance criteria will include: the SSO routes return `403 enterprise-feature` in the Community build; the §9.2 product rules; the client secret encrypted per ADR 0003 §6; proptest zero cross-tenant access for the SSO configuration table; a Playwright E2E against a local test identity provider.
+
+## 12. Verification gate
+
+Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its final commit, plus `cargo deny check licenses bans sources`. New dependencies must be on the `deny.toml` allow list and use rustls; any unclear license goes to the CTO before it lands. Cleared: `argon2`, `ring::aead` (already present), `data-encoding`.
+
+- `proptest`: zero cross-tenant access in every slice that adds a tenant table (S1, S4, S6, S8a, S9a, S11); permission matrix (S4); tax ID checksums and ranges (S3); PII masking (S10).
+- Schema test: every `organization_id` table has forced row-level security (S1, then every later slice and epic).
+- Edition parity transcript (S10, §9.3).
+- PII masking API integration tests on the unit-scoped member directory (S10).
+- Playwright E2E for sign-in (locally, in CI, and on staging in S2s), 403 isolation (roles and units), 404 isolation (another organization), team, business units, API keys, and LLM credentials, each in `en-US` and `pt-BR`, Light and Dark.
+
+| Slice | `FEATURE_MAP.md` scenario | Gate mode |
+| :--- | :--- | :--- |
+| S1 | `cargo test -p ats-core -p ats-api` (RLS foundation and schema test, edition boundary test, bootstrap, sessions, login throttling, 401 coverage, cross-tenant proptest) | Backend only |
+| S2 | `frontend/e2e/sign-in.spec.ts` | Full (UI) |
+| S2s | `frontend/e2e/sign-in.spec.ts` against the staging HTTPS origin | Full (UI) |
+| S3 | `cargo test -p ats-core` (country pack proptests and test vectors) | Backend only |
+| S4 | `cargo test -p ats-core -p ats-api` (business units, role matrix, tenant isolation proptest) | Backend only |
+| S5 | `frontend/e2e/business-units.spec.ts` | Full (UI) |
+| S6 | `cargo test -p ats-core -p ats-api` (invitations and password reset with Mailpit, team rules, member directory, CSRF on public routes, cross-tenant proptest) | Backend only |
+| S7 | `frontend/e2e/team.spec.ts`, `frontend/e2e/tenant-isolation.spec.ts` | Full (UI) |
+| S8a | `cargo test -p ats-api` (API key auth, cross-tenant proptest) | Backend only |
+| S8b | `frontend/e2e/api-keys.spec.ts` | Full (UI) |
+| S9a | `cargo test -p ats-core -p ats-api` (credential resolver, encryption, cross-tenant proptest) | Backend only |
+| S9b | `frontend/e2e/llm-credentials.spec.ts` | Full (UI) |
+| S10 | Community and Enterprise test runs (PII masking proptest, member directory integration tests, edition parity transcript over `ats-api` and `talvoro-ee`) | Backend only |
+| S11 | defined with the slice (OIDC, local test identity provider) | Full (UI) |
+
+## 13. Glossary additions
+
+Added to `GLOSSARY.md` by S1. The existing **Organization** entry is replaced. ADR 0003 already adds *Organization slug*, *TenantTx*, *SystemTx*, *Row-level security*, and *Extensions*; S1 does not duplicate them.
+
+- **Organization (`organization_id`)**: the tenant. Every customer record belongs to exactly one organization, and no request can read or change another organization's data. Replaces the ATS-000 opaque ID.
+- **Business unit**: a part of an organization with its own country, currency, distance unit, and optional tax ID: a subsidiary, a country office, or an RPO agency's external client.
+- **External client business unit**: a business unit with `is_external_client = true`, run by an RPO agency for another company.
+- **Active business unit**: the unit chosen in the business unit switcher. A UI choice; the API always takes the unit from the path.
+- **Organization role**: `owner`, `admin`, or `member`, one per user.
+- **Business unit role**: `recruiter`, `hiring_manager`, `interviewer`, or `client_reviewer` (Enterprise), one per membership.
+- **Membership**: a member user's role in one business unit.
+- **Permission**: a named right (for example `candidates.read`), organization-wide or checked in one business unit.
+- **Role matrix**: the fixed mapping from roles to permissions, exposed by `GET /v1/roles`.
+- **Principal**: who makes a request: a user (session) or an API key.
+- **AuthContext**: the extractor that authenticates a request and answers permission checks for one organization.
+- **Business unit scope**: the extractor for `/v1/business-units/{business_unit_id}/…` routes that checks the unit belongs to the caller's organization and is readable.
+- **Session**: a server-side sign-in record referenced by the `__Host-talvoro_session` cookie; it ends on sign-out, deactivation, password change or reset, idle timeout, or absolute timeout.
+- **API key**: an organization credential (`tlv_<key_id>_<secret>`) with one grant, used as a Bearer token. Shown once.
+- **Grant**: what an API key may do: organization-wide `admin`, or one business unit role in one unit.
+- **Login throttling**: the per-(slug, email) and per-IP limits on failed sign-in attempts.
+- **Edition**: Community (the `ats-api` binary) or Enterprise (the `talvoro-ee` binary of `crates/ats-ee`), reported as `edition` in `Me`.
+- **Invitation**: a single-use, 7-day link that lets a person create their account with a preset role and memberships.
+- **Password reset link**: a single-use, 1-hour link that sets a new password and ends every session.
+- **Bootstrap command**: `ats-api bootstrap`, the operator command that creates an organization, its first business unit, and its owner; with `--if-absent` it is safe to re-run.
+- **Country Pack**: the module in `country_packs/<id>/` that holds one region's rules: tax ID kinds and validation, currency default, distance unit.
+- **Generic pack**: the fallback pack for countries without a dedicated pack: free-text tax ID, ISO 4217 currency, km unless the country uses miles.
+- **Tax ID**: a validated, normalized national identifier for an organization (EIN, VAT number, CNPJ) or a person (SSN, CPF). Person tax IDs are PII and are redacted in `Debug`.
+- **Client reviewer**: the Enterprise business unit role for an external client's staff, who see candidates with PII masked.
+- **PII masking**: replacing a person's contact and identity fields for a masked viewer before the response leaves the server.
+- **BYOK credentials**: an organization's stored LLM provider configuration and encrypted key, read by the `DbCredentialResolver`.
+- **Member directory**: `GET /v1/business-units/{id}/members`, the people who can act in one business unit; the first response that applies PII masking.
+- **Edition parity transcript**: the committed request and response record that the Community and Enterprise builds must both reproduce.
