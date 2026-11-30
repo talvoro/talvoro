@@ -115,8 +115,9 @@ fn migrate(runtime: &tokio::runtime::Runtime) -> ExitCode {
     }
 }
 
-/// The options of `bootstrap`. Values are never printed.
-#[derive(Debug, Default)]
+/// The options of `bootstrap`. Values are never printed: `Debug` shows only which options were
+/// given (REL-08). The password is read from standard input and is never one of them.
+#[derive(Default)]
 struct BootstrapArgs {
     org_slug: Option<String>,
     org_name: Option<String>,
@@ -124,6 +125,20 @@ struct BootstrapArgs {
     owner_email: Option<String>,
     owner_name: Option<String>,
     if_absent: bool,
+}
+
+impl std::fmt::Debug for BootstrapArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |value: &Option<String>| value.as_ref().map(|_| "[REDACTED]");
+        f.debug_struct("BootstrapArgs")
+            .field("org_slug", &redacted(&self.org_slug))
+            .field("org_name", &redacted(&self.org_name))
+            .field("country", &redacted(&self.country))
+            .field("owner_email", &redacted(&self.owner_email))
+            .field("owner_name", &redacted(&self.owner_name))
+            .field("if_absent", &self.if_absent)
+            .finish()
+    }
 }
 
 impl BootstrapArgs {
@@ -345,6 +360,39 @@ mod tests {
         assert_eq!(parsed.org_slug.as_deref(), Some("acme"));
         assert_eq!(parsed.org_name.as_deref(), Some("Acme Inc."));
         assert!(parsed.if_absent);
+    }
+
+    /// REL-08: `Debug` shows which options were given, never their values.
+    #[test]
+    fn debug_never_shows_option_values() {
+        let parsed = BootstrapArgs::parse(&args(&[
+            "--org-slug",
+            "acme-slug",
+            "--org-name=Acme Inc.",
+            "--country",
+            "BR",
+            "--owner-email",
+            "ana.souza@example.com",
+            "--owner-name",
+            "Ana Souza",
+        ]))
+        .unwrap();
+        for rendered in [format!("{parsed:?}"), format!("{parsed:#?}")] {
+            for value in [
+                "acme-slug",
+                "Acme Inc.",
+                "\"BR\"",
+                "ana.souza@example.com",
+                "example.com",
+                "Ana Souza",
+            ] {
+                assert!(!rendered.contains(value), "{value} in {rendered}");
+            }
+            assert!(rendered.contains("owner_email"), "{rendered}");
+            assert!(rendered.contains("if_absent: false"), "{rendered}");
+        }
+        let empty = format!("{:?}", BootstrapArgs::default());
+        assert!(empty.contains("owner_email: None"), "{empty}");
     }
 
     #[test]
