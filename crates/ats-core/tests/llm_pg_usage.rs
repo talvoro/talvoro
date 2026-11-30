@@ -1,0 +1,527 @@
+//! `PgUsageStore` on a real PostgreSQL 17 database: atomic reservations under concurrency,
+//! persistence across pools, the table layout (Board decision D2), and the gateway on top.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ats_core::ai::clock::Clock;
+use ats_core::ai::provider::ProviderKind;
+use ats_core::ai::usage::{BudgetCounter, Operation, budget_window, rate_window};
+use ats_core::ai::{
+    AiCallContext, FakeProvider, GatewaySettings, JsonSchema, Label, LlmError, LlmGateway,
+    ManualClock, PgUsageStore, ProviderConfig, StaticCredentialResolver, StructuredRequest,
+    UntrustedInput, UsageOutcome, UsageRecord, UsageStore,
+};
+use ats_core::db;
+use ats_core::secret::Secret;
+use ats_core::testing::TestDatabase;
+use jiff::Timestamp;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio::sync::Barrier;
+use uuid::Uuid;
+
+const MAX_OUTPUT: u32 = 100;
+
+fn start() -> Timestamp {
+    "2026-11-30T10:15:30Z".parse().unwrap()
+}
+
+async fn migrated(test_db: &TestDatabase) -> PgPool {
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    pool
+}
+
+fn gateway(
+    pool: &PgPool,
+    clock: Arc<ManualClock>,
+    settings: GatewaySettings,
+) -> (LlmGateway, Arc<FakeProvider>) {
+    let fake = Arc::new(FakeProvider::new());
+    let config = ProviderConfig {
+        provider: ProviderKind::Fake,
+        base_url: None,
+        model: "fake-model".to_owned(),
+        api_key: Secret::default(),
+        embedding_model: Some("fake-embed".to_owned()),
+    };
+    let gateway = LlmGateway::new(
+        settings,
+        Arc::new(StaticCredentialResolver::new(config)),
+        Arc::new(PgUsageStore::new(pool.clone())),
+        clock,
+    )
+    .with_provider(fake.clone());
+    (gateway, fake)
+}
+
+fn ctx(organization_id: Uuid) -> AiCallContext {
+    AiCallContext {
+        organization_id,
+        purpose: "test.extract",
+        request_id: "req-pg".to_owned(),
+    }
+}
+
+fn request() -> StructuredRequest {
+    StructuredRequest {
+        instructions: "Extract the skills.".to_owned(),
+        untrusted: vec![UntrustedInput::new(Label::new("resume").unwrap(), "Rust")],
+        schema: JsonSchema::new(json!({
+            "type": "object",
+            "required": ["skills"],
+            "properties": {"skills": {"type": "array", "items": {"type": "string"}}}
+        }))
+        .unwrap(),
+        max_output_tokens: MAX_OUTPUT,
+    }
+}
+
+/// The reservation the gateway makes for [`request`]: its estimated input plus the output limit.
+async fn reservation_for_request(pool: &PgPool) -> u64 {
+    let clock = Arc::new(ManualClock::new(start()));
+    let (gateway, fake) = gateway(pool, clock, GatewaySettings::default());
+    gateway
+        .complete::<Value>(&ctx(Uuid::new_v4()), request())
+        .await
+        .unwrap();
+    let sent = &fake.requests()[0];
+    let chars = sent.instructions.chars().count() + sent.content.chars().count();
+    (chars as u64).div_ceil(4) + u64::from(MAX_OUTPUT)
+}
+
+async fn budget(store: &PgUsageStore, org: Uuid) -> BudgetCounter {
+    store
+        .budget_counter(org, budget_window(start()).0)
+        .await
+        .unwrap()
+}
+
+/// AC 8 at the store: many concurrent check-and-increments never overshoot the limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_reservations_and_rate_slots_never_exceed_the_limit() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let store = Arc::new(PgUsageStore::new(pool.clone()));
+    let org = Uuid::new_v4();
+    let (month, _) = budget_window(start());
+    let (minute, _) = rate_window(start());
+    let barrier = Arc::new(Barrier::new(20));
+
+    let tasks: Vec<_> = (0..20)
+        .map(|_| {
+            let (store, barrier) = (store.clone(), barrier.clone());
+            tokio::spawn(async move {
+                barrier.wait().await;
+                let reserved = store.reserve(org, month, 10, 75).await.unwrap().is_some();
+                let slot = store.take_rate_slot(org, minute, 7).await.unwrap();
+                (reserved, slot)
+            })
+        })
+        .collect();
+    let mut reserved = 0;
+    let mut slots = 0;
+    for task in tasks {
+        let (r, s) = task.await.unwrap();
+        reserved += usize::from(r);
+        slots += usize::from(s);
+    }
+    assert_eq!(reserved, 7, "75 tokens fit seven reservations of 10");
+    assert_eq!(slots, 7);
+    assert_eq!(
+        store.budget_counter(org, month).await.unwrap(),
+        BudgetCounter {
+            used: 0,
+            reserved: 70
+        }
+    );
+    pool.close().await;
+}
+
+/// AC 8 through the gateway: budget for exactly one call, and the last rate slot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_simultaneous_calls_for_the_last_budget_or_rate_slot_get_one_success() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let reservation = reservation_for_request(&pool).await;
+    let clock = Arc::new(ManualClock::new(start()));
+
+    for case in ["budget", "rate"] {
+        let settings = match case {
+            "budget" => GatewaySettings {
+                monthly_token_budget: reservation,
+                ..GatewaySettings::default()
+            },
+            _ => GatewaySettings {
+                rate_per_minute: 1,
+                ..GatewaySettings::default()
+            },
+        };
+        let (gateway, fake) = gateway(&pool, clock.clone(), settings);
+        let org = Uuid::new_v4();
+        let barrier = Arc::new(Barrier::new(2));
+        let calls: Vec<_> = (0..2)
+            .map(|_| {
+                let (gateway, barrier) = (gateway.clone(), barrier.clone());
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    gateway.complete::<Value>(&ctx(org), request()).await
+                })
+            })
+            .collect();
+        let mut results = Vec::new();
+        for call in calls {
+            results.push(call.await.unwrap());
+        }
+        let successes = results.iter().filter(|r| r.is_ok()).count();
+        let refused = results
+            .iter()
+            .filter(|r| match case {
+                "budget" => matches!(r, Err(LlmError::BudgetExhausted { .. })),
+                _ => matches!(r, Err(LlmError::RateLimited { .. })),
+            })
+            .count();
+        assert_eq!((successes, refused), (1, 1), "{case}: {results:?}");
+        assert_eq!(fake.requests().len(), 1, "{case}");
+    }
+    pool.close().await;
+}
+
+/// AC 9 and AC 11: reserve and settle are single statements; the counter between them holds
+/// the reservation, and after settling, the reported usage.
+#[tokio::test]
+async fn the_counter_holds_the_reservation_until_settlement_replaces_it_with_actual_usage() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let store = PgUsageStore::new(pool.clone());
+    let org = Uuid::new_v4();
+    let (month, _) = budget_window(start());
+
+    let after_reserve = store.reserve(org, month, 120, 1_000).await.unwrap();
+    assert_eq!(
+        after_reserve,
+        Some(BudgetCounter {
+            used: 0,
+            reserved: 120
+        })
+    );
+    assert_eq!(budget(&store, org).await, after_reserve.unwrap());
+    let after_settle = store.settle(org, month, 120, 37).await.unwrap();
+    assert_eq!(
+        after_settle,
+        BudgetCounter {
+            used: 37,
+            reserved: 0
+        }
+    );
+    assert_eq!(budget(&store, org).await, after_settle);
+
+    // Exactly up to the limit, then nothing more, and a refusal changes nothing.
+    assert!(
+        store
+            .reserve(org, month, 963, 1_000)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(store.reserve(org, month, 1, 1_000).await.unwrap(), None);
+    assert_eq!(
+        budget(&store, org).await,
+        BudgetCounter {
+            used: 37,
+            reserved: 963
+        }
+    );
+    // A release (settling to zero) frees the tokens.
+    store.settle(org, month, 963, 0).await.unwrap();
+    assert!(
+        store
+            .reserve(org, month, 963, 1_000)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // An override replaces the default limit.
+    store.set_budget_override(org, Some(2_000)).await.unwrap();
+    assert!(
+        store
+            .reserve(org, month, 1_000, 1_000)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    store.set_budget_override(org, None).await.unwrap();
+    assert_eq!(store.reserve(org, month, 1, 1_000).await.unwrap(), None);
+
+    // A failed gateway call releases its reservation.
+    let clock = Arc::new(ManualClock::new(start()));
+    let (gateway, fake) = gateway(&pool, clock, GatewaySettings::default());
+    let other = Uuid::new_v4();
+    fake.script(ats_core::ai::FakeStep::Fail(LlmError::ProviderRejected {
+        status: 400,
+    }));
+    assert!(
+        gateway
+            .complete::<Value>(&ctx(other), request())
+            .await
+            .is_err()
+    );
+    assert_eq!(budget(&store, other).await, BudgetCounter::default());
+    let answer = gateway
+        .complete::<Value>(&ctx(other), request())
+        .await
+        .unwrap();
+    assert_eq!(
+        budget(&store, other).await,
+        BudgetCounter {
+            used: answer.usage.total(),
+            reserved: 0
+        }
+    );
+    pool.close().await;
+}
+
+/// AC 10 and AC 11: counters survive a new pool, two gateways share one budget, and
+/// organizations stay independent.
+#[tokio::test]
+async fn counters_survive_restarts_and_are_shared_by_every_gateway() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let reservation = reservation_for_request(&pool).await;
+    let (org, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let settings = GatewaySettings {
+        monthly_token_budget: reservation * 3 / 2,
+        ..GatewaySettings::default()
+    };
+    let clock = Arc::new(ManualClock::new(start()));
+
+    let (first, _) = gateway(&pool, clock.clone(), settings.clone());
+    let answer = first.complete::<Value>(&ctx(org), request()).await.unwrap();
+    pool.close().await;
+
+    // A simulated restart: a new pool on the same database.
+    let pool = db::connect(&test_db.settings()).await.unwrap();
+    let store = PgUsageStore::new(pool.clone());
+    assert_eq!(budget(&store, org).await.used, answer.usage.total());
+
+    // A second gateway (its own pool) sees the budget the first one used.
+    let second_pool = db::connect(&test_db.settings()).await.unwrap();
+    let (second, fake) = gateway(&second_pool, clock.clone(), settings.clone());
+    let err = second
+        .complete::<Value>(&ctx(org), request())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LlmError::BudgetExhausted { .. }), "{err:?}");
+    assert!(fake.requests().is_empty());
+    second
+        .complete::<Value>(&ctx(other), request())
+        .await
+        .expect("another organization has its own budget");
+
+    // One row per organization per budget window, and the column has no foreign key.
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM llm_token_budgets WHERE organization_id = $1")
+            .bind(org)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, 1);
+    let foreign_keys: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_constraint WHERE contype = 'f' AND conrelid IN (
+            'llm_token_budgets'::regclass, 'llm_token_budget_overrides'::regclass,
+            'llm_rate_windows'::regclass, 'llm_usage_records'::regclass)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(foreign_keys, 0);
+    for table in [
+        "llm_token_budgets",
+        "llm_token_budget_overrides",
+        "llm_rate_windows",
+        "llm_usage_records",
+    ] {
+        let column: String = sqlx::query_scalar(
+            "SELECT data_type FROM information_schema.columns
+             WHERE table_name = $1 AND column_name = 'organization_id'",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(column, "uuid", "{table}");
+    }
+
+    // The next UTC month is a new window with a fresh budget.
+    clock.set("2026-12-01T00:00:00Z".parse().unwrap());
+    second
+        .complete::<Value>(&ctx(org), request())
+        .await
+        .unwrap();
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM llm_token_budgets WHERE organization_id = $1")
+            .bind(org)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, 2);
+
+    second_pool.close().await;
+    pool.close().await;
+}
+
+/// AC 12 in PostgreSQL: the record row has the §5.6 fields and nothing else.
+#[tokio::test]
+async fn usage_records_are_stored_with_ids_names_and_counts_only() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let clock = Arc::new(ManualClock::new(start()));
+    let (gateway, _) = gateway(&pool, clock.clone(), GatewaySettings::default());
+    let org = Uuid::new_v4();
+    let answer = gateway
+        .complete::<Value>(&ctx(org), request())
+        .await
+        .unwrap();
+
+    let row: (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        i64,
+        i64,
+        i32,
+        i64,
+        String,
+        String,
+        f64,
+    ) = sqlx::query_as(
+        "SELECT purpose, operation, provider, model, input_tokens, output_tokens, attempts,
+                    duration_ms, outcome, request_id, extract(epoch FROM occurred_at)::float8
+             FROM llm_usage_records WHERE organization_id = $1",
+    )
+    .bind(org)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            "test.extract".to_owned(),
+            "structured".to_owned(),
+            Some("fake".to_owned()),
+            Some("fake-model".to_owned()),
+            answer.usage.input as i64,
+            answer.usage.output as i64,
+            1,
+            0,
+            "success".to_owned(),
+            "req-pg".to_owned(),
+            start().as_second() as f64,
+        )
+    );
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns
+         WHERE table_name = 'llm_usage_records' ORDER BY ordinal_position",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        columns,
+        [
+            "id",
+            "organization_id",
+            "purpose",
+            "operation",
+            "provider",
+            "model",
+            "input_tokens",
+            "output_tokens",
+            "attempts",
+            "truncated_inputs",
+            "duration_ms",
+            "outcome",
+            "request_id",
+            "occurred_at"
+        ]
+    );
+
+    let failed = UsageRecord {
+        organization_id: org,
+        purpose: "test.extract",
+        operation: Operation::Embed,
+        provider: None,
+        model: None,
+        input_tokens: 0,
+        output_tokens: 0,
+        attempts: 0,
+        truncated_inputs: 0,
+        duration: Duration::from_millis(1500),
+        outcome: UsageOutcome::NotConfigured,
+        request_id: "req-2".to_owned(),
+        occurred_at: clock.now(),
+    };
+    PgUsageStore::new(pool.clone())
+        .record(&failed)
+        .await
+        .unwrap();
+    let stored: (Option<String>, i64, String) = sqlx::query_as(
+        "SELECT provider, duration_ms, outcome FROM llm_usage_records WHERE request_id = 'req-2'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, (None, 1500, "not_configured".to_owned()));
+    pool.close().await;
+}
+
+/// Rate windows before the current minute are removed; the current one stays.
+#[tokio::test]
+async fn purging_removes_only_expired_rate_windows() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let store = PgUsageStore::new(pool.clone());
+    let org = Uuid::new_v4();
+    let now = start();
+    let (current, _) = rate_window(now);
+    let earlier = rate_window("2026-11-30T10:14:59Z".parse().unwrap()).0;
+    assert!(store.take_rate_slot(org, earlier, 5).await.unwrap());
+    assert!(store.take_rate_slot(org, current, 5).await.unwrap());
+
+    assert_eq!(store.purge_expired_rate_windows(now).await.unwrap(), 1);
+    let left: Vec<f64> =
+        sqlx::query_scalar("SELECT extract(epoch FROM window_start)::float8 FROM llm_rate_windows")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, vec![current.as_second() as f64]);
+    pool.close().await;
+}
+
+/// AC 16 and AC 17: no vector column and no stored provider keys.
+#[tokio::test]
+async fn no_migration_adds_a_vector_column_or_stores_provider_keys() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let vector_columns: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns
+         WHERE table_schema = 'public' AND udt_name = 'vector'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(vector_columns, 0);
+    let key_columns: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name || '.' || column_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND (column_name ILIKE '%key%'
+            OR column_name ILIKE '%secret%' OR column_name ILIKE '%credential%'
+            OR column_name ILIKE '%password%')",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(key_columns.is_empty(), "{key_columns:?}");
+    pool.close().await;
+}
