@@ -1,0 +1,36 @@
+# The 27 member states of the European Union, their VAT number prefix, and whether they use the
+# euro. Columns: ISO 3166-1 alpha-2 code, VAT prefix, euro area (`euro` or `national`).
+# Sources, as of 2026-11-30:
+# - Member states and euro area: European Union, "Countries using the euro",
+#   https://european-union.europa.eu/institutions-law-budget/euro/countries-using-euro_en
+#   (21 members, Bulgaria since 2026-01-01).
+# - VAT prefixes: European Commission, VIES, https://ec.europa.eu/taxation_customs/vies/
+#   (Greece uses `EL`, not its ISO code `GR`).
+# One tab between columns.
+AT	AT	euro
+BE	BE	euro
+BG	BG	euro
+CY	CY	euro
+CZ	CZ	national
+DE	DE	euro
+DK	DK	national
+EE	EE	euro
+ES	ES	euro
+FI	FI	euro
+FR	FR	euro
+GR	EL	euro
+HR	HR	euro
+HU	HU	national
+IE	IE	euro
+IT	IT	euro
+LT	LT	euro
+LU	LU	euro
+LV	LV	euro
+MT	MT	euro
+NL	NL	euro
+PL	PL	national
+PT	PT	euro
+RO	RO	national
+SE	SE	national
+SI	SI	euro
+SK	SK	euro

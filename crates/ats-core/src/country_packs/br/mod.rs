@@ -1,0 +1,146 @@
+//! The `br` pack: Brazil (spec §8).
+//!
+//! - CNPJ (organization): 14 characters, `XX.XXX.XXX/XXXX-XX`. The first 12 are digits or, in
+//!   the alphanumeric form issued since July 2026, uppercase letters; the last 2 are numeric
+//!   check digits. Each character's value is its ASCII code minus 48, so a digit keeps its value
+//!   and `A` is 17.
+//! - CPF (person): 11 digits, `XXX.XXX.XXX-XX`, the last 2 being check digits.
+//!
+//! Both use the same mod-11 check digit: the weighted sum of the preceding characters modulo 11,
+//! where a remainder `r` below 2 gives `0` and any other gives `11 - r`. A value whose characters
+//! are all identical is rejected with `InvalidValue`, also when its check digits match (for
+//! example `111.111.111-11`).
+
+use super::{CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject};
+
+#[cfg(test)]
+mod tests;
+
+impl TaxIdKind {
+    /// Brazilian company registration number (Cadastro Nacional da Pessoa Jurídica).
+    pub const CNPJ: TaxIdKind = TaxIdKind::new("cnpj", "CNPJ", TaxIdSubject::Organization);
+    /// Brazilian individual taxpayer number (Cadastro de Pessoas Físicas).
+    pub const CPF: TaxIdKind = TaxIdKind::new("cpf", "CPF", TaxIdSubject::Person);
+}
+
+static COUNTRIES: [CountryCode; 1] = [CountryCode("BR")];
+static KINDS: [TaxIdKind; 2] = [TaxIdKind::CNPJ, TaxIdKind::CPF];
+
+/// The weights of the CNPJ check digits: 2 to 9 from the right, repeating.
+const CNPJ_WEIGHTS: [u32; 13] = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+
+pub(super) struct BrPack;
+
+impl CountryPack for BrPack {
+    fn id(&self) -> PackId {
+        PackId("br")
+    }
+
+    fn countries(&self) -> &'static [CountryCode] {
+        &COUNTRIES
+    }
+
+    fn tax_id_kinds(&self, country: CountryCode) -> &'static [TaxIdKind] {
+        if COUNTRIES.contains(&country) {
+            &KINDS
+        } else {
+            &[]
+        }
+    }
+
+    fn validate_tax_id(
+        &self,
+        country: CountryCode,
+        kind: TaxIdKind,
+        input: &str,
+    ) -> Result<TaxId, TaxIdError> {
+        if !self.tax_id_kinds(country).contains(&kind) {
+            return Err(TaxIdError::UnsupportedKind);
+        }
+        let normalized = super::normalize_tax_id(input);
+        let formatted = if kind == TaxIdKind::CNPJ {
+            validate_cnpj(&normalized)?;
+            let n = &normalized;
+            format!(
+                "{}.{}.{}/{}-{}",
+                &n[..2],
+                &n[2..5],
+                &n[5..8],
+                &n[8..12],
+                &n[12..]
+            )
+        } else {
+            validate_cpf(&normalized)?;
+            let n = &normalized;
+            format!("{}.{}.{}-{}", &n[..3], &n[3..6], &n[6..9], &n[9..])
+        };
+        Ok(TaxId::new(kind, country, normalized, formatted))
+    }
+}
+
+/// The mod-11 check digit of `values` with `weights` (the rightmost weights are used).
+fn mod11_check_digit(values: &[u32], weights: &[u32]) -> u32 {
+    let weights = &weights[weights.len() - values.len()..];
+    let sum: u32 = values.iter().zip(weights).map(|(v, w)| v * w).sum();
+    match sum % 11 {
+        0 | 1 => 0,
+        r => 11 - r,
+    }
+}
+
+/// The two check digits of a CNPJ base: 12 character values.
+pub(super) fn cnpj_check_digits(base: &[u32; 12]) -> [u32; 2] {
+    let first = mod11_check_digit(base, &CNPJ_WEIGHTS);
+    let mut with_first = base.to_vec();
+    with_first.push(first);
+    [first, mod11_check_digit(&with_first, &CNPJ_WEIGHTS)]
+}
+
+/// The two check digits of a CPF base: 9 digits, weighted 10 down to 2, then 11 down to 2.
+pub(super) fn cpf_check_digits(base: &[u32; 9]) -> [u32; 2] {
+    const WEIGHTS: [u32; 10] = [11, 10, 9, 8, 7, 6, 5, 4, 3, 2];
+    let first = mod11_check_digit(base, &WEIGHTS);
+    let mut with_first = base.to_vec();
+    with_first.push(first);
+    [first, mod11_check_digit(&with_first, &WEIGHTS)]
+}
+
+fn validate_cnpj(normalized: &str) -> Result<(), TaxIdError> {
+    let bytes = normalized.as_bytes();
+    if bytes.len() != 14
+        || !bytes[..12]
+            .iter()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        || !bytes[12..].iter().all(u8::is_ascii_digit)
+    {
+        return Err(TaxIdError::InvalidFormat);
+    }
+    let values: Vec<u32> = bytes.iter().map(|&b| u32::from(b - b'0')).collect();
+    let base: [u32; 12] = values[..12].try_into().expect("12 values");
+    if cnpj_check_digits(&base) != values[12..] {
+        return Err(TaxIdError::InvalidChecksum);
+    }
+    reject_all_identical(bytes)
+}
+
+fn validate_cpf(normalized: &str) -> Result<(), TaxIdError> {
+    let bytes = normalized.as_bytes();
+    if bytes.len() != 11 || !bytes.iter().all(u8::is_ascii_digit) {
+        return Err(TaxIdError::InvalidFormat);
+    }
+    let values: Vec<u32> = bytes.iter().map(|&b| u32::from(b - b'0')).collect();
+    let base: [u32; 9] = values[..9].try_into().expect("9 values");
+    if cpf_check_digits(&base) != values[9..] {
+        return Err(TaxIdError::InvalidChecksum);
+    }
+    reject_all_identical(bytes)
+}
+
+/// Values such as `000.000.000-00` or `11.111.111/1111-11` are never assigned.
+fn reject_all_identical(bytes: &[u8]) -> Result<(), TaxIdError> {
+    if bytes.iter().all(|&b| b == bytes[0]) {
+        Err(TaxIdError::InvalidValue)
+    } else {
+        Ok(())
+    }
+}

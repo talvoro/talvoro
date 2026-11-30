@@ -35,6 +35,61 @@
         ],
         "type": "string"
       },
+      "Country": {
+        "description": "One country's pack, regional defaults, and organization tax ID kind.",
+        "properties": {
+          "code": {
+            "description": "ISO 3166-1 alpha-2, such as `BR`.",
+            "type": "string"
+          },
+          "currency_code": {
+            "description": "The default ISO 4217 currency of a new business unit, such as `BRL`.",
+            "type": "string"
+          },
+          "distance_unit": {
+            "$ref": "#/components/schemas/DistanceUnitName",
+            "description": "The default distance unit of a new business unit."
+          },
+          "organization_tax_id_kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaxIdKindInfo",
+                "description": "The kind of tax ID a business unit in this country has, or `null` when it has none."
+              }
+            ]
+          },
+          "pack_id": {
+            "description": "The country pack that holds the country's rules: `us`, `eu`, `br`, or `generic`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "pack_id",
+          "currency_code",
+          "distance_unit"
+        ],
+        "type": "object"
+      },
+      "CountryList": {
+        "description": "Every officially assigned ISO 3166-1 alpha-2 code with its pack and defaults.",
+        "properties": {
+          "countries": {
+            "description": "In alphabetical order of `code`.",
+            "items": {
+              "$ref": "#/components/schemas/Country"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "countries"
+        ],
+        "type": "object"
+      },
       "DistanceUnitName": {
         "description": "A distance unit.",
         "enum": [
@@ -357,6 +412,24 @@
           "password"
         ],
         "type": "object"
+      },
+      "TaxIdKindInfo": {
+        "description": "A kind of tax ID.",
+        "properties": {
+          "id": {
+            "description": "The stable ID: `ein`, `vat`, `cnpj`, or `tax_id`.",
+            "type": "string"
+          },
+          "label": {
+            "description": "The `en-US` label, such as `EIN`, `VAT number`, or `CNPJ`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "type": "object"
       }
     }
   },
@@ -620,6 +693,38 @@
         ]
       }
     },
+    "/v1/countries": {
+      "get": {
+        "description": "Every officially assigned ISO 3166-1 alpha-2 code with its country pack, default currency\nand distance unit, and the kind of tax ID an organization has there. Needs no credential.",
+        "operationId": "listCountries",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CountryList"
+                }
+              }
+            },
+            "description": "Every assigned country, in alphabetical order of code."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "List countries.",
+        "tags": [
+          "countries"
+        ]
+      }
+    },
     "/v1/files/{token}": {
       "get": {
         "description": "Always an attachment with the canonical media type. Served by the local storage backend only.",
@@ -770,6 +875,10 @@
     {
       "description": "Sign-in, sign-out, and the signed-in user.",
       "name": "auth"
+    },
+    {
+      "description": "Country reference data: packs, regional defaults, and tax ID kinds.",
+      "name": "countries"
     }
   ]
 }

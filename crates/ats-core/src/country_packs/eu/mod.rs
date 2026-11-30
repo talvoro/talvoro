@@ -1,0 +1,176 @@
+//! The `eu` pack: the 27 member states of the European Union (spec §8).
+//!
+//! The organization tax ID is the VAT number: the member state's prefix (`EL` for Greece) and
+//! its national format, for all 27 (`member_states.tsv`, [`national_formats`]). The input may
+//! carry the prefix or not (a value that already fits a national format, such as the French
+//! `FR020204095` with key `FR`, is kept whole); the normalized and formatted values always carry
+//! it. Check digits are verified for `DE`, `FR`, `IT`, `ES`, and `NL` ([`checksums`]); the other
+//! states are format-only until a later ticket adds them.
+//!
+//! The euro-area list in `member_states.tsv` is not a second source of defaults: currencies come
+//! from `countries.tsv`, and a test keeps the two in agreement.
+
+mod checksums;
+#[cfg(test)]
+mod tests;
+
+use std::sync::LazyLock;
+
+use super::{CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject};
+
+impl TaxIdKind {
+    /// A European Union VAT identification number.
+    pub const VAT: TaxIdKind = TaxIdKind::new("vat", "VAT number", TaxIdSubject::Organization);
+}
+
+static KINDS: [TaxIdKind; 1] = [TaxIdKind::VAT];
+
+const MEMBER_STATES: &str = include_str!("member_states.tsv");
+
+/// One row of `member_states.tsv`.
+struct MemberState {
+    country: CountryCode,
+    vat_prefix: &'static str,
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the defaults test"))]
+    euro: bool,
+}
+
+static STATES: LazyLock<Vec<MemberState>> = LazyLock::new(|| {
+    MEMBER_STATES
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let columns: Vec<&'static str> = line.split('\t').collect();
+            let [code, vat_prefix, area] = columns[..] else {
+                panic!("member_states.tsv: malformed line {line:?}");
+            };
+            MemberState {
+                country: CountryCode::parse(code)
+                    .unwrap_or_else(|| panic!("member_states.tsv: unknown code {code:?}")),
+                vat_prefix,
+                euro: match area {
+                    "euro" => true,
+                    "national" => false,
+                    _ => panic!("member_states.tsv: unknown currency area in {line:?}"),
+                },
+            }
+        })
+        .collect()
+});
+
+static COUNTRIES: LazyLock<Vec<CountryCode>> =
+    LazyLock::new(|| STATES.iter().map(|state| state.country).collect());
+
+fn state(country: CountryCode) -> Option<&'static MemberState> {
+    STATES.iter().find(|state| state.country == country)
+}
+
+pub(super) struct EuPack;
+
+impl CountryPack for EuPack {
+    fn id(&self) -> PackId {
+        PackId("eu")
+    }
+
+    fn countries(&self) -> &'static [CountryCode] {
+        &COUNTRIES
+    }
+
+    fn tax_id_kinds(&self, country: CountryCode) -> &'static [TaxIdKind] {
+        if state(country).is_some() {
+            &KINDS
+        } else {
+            &[]
+        }
+    }
+
+    fn validate_tax_id(
+        &self,
+        country: CountryCode,
+        kind: TaxIdKind,
+        input: &str,
+    ) -> Result<TaxId, TaxIdError> {
+        let Some(state) = state(country).filter(|_| kind == TaxIdKind::VAT) else {
+            return Err(TaxIdError::UnsupportedKind);
+        };
+        let normalized = super::normalize_tax_id(input);
+        let formats = national_formats(country);
+        let fits = |value: &str| {
+            formats
+                .iter()
+                .any(|pattern| matches_pattern(pattern, value))
+        };
+        // A value that already fits a national format is kept whole, even when it starts with
+        // the prefix letters: a French key can be `FR` itself (`FR020204095`). No prefixed value
+        // fits a national format, so this never misreads a prefixed number.
+        let national = if fits(&normalized) {
+            normalized.as_str()
+        } else {
+            normalized
+                .strip_prefix(state.vat_prefix)
+                .filter(|rest| fits(rest))
+                .ok_or(TaxIdError::InvalidFormat)?
+        };
+        checksums::verify(country.as_str(), national)?;
+        let value = format!("{}{national}", state.vat_prefix);
+        Ok(TaxId::new(kind, country, value.clone(), value))
+    }
+}
+
+/// The national part of each state's VAT number, after the prefix, as patterns of the same
+/// length as the value: `#` is a digit, `@` an uppercase letter, `*` a digit or an uppercase
+/// letter, `?` an uppercase letter, `+`, or `*`; any other character stands for itself.
+/// Source: European Commission, VIES, "VAT number validation", the format of each member state.
+fn national_formats(country: CountryCode) -> &'static [&'static str] {
+    match country.as_str() {
+        "AT" => &["U########"],
+        "BE" => &["##########"],
+        "BG" => &["#########", "##########"],
+        "CY" => &["########@"],
+        "CZ" => &["########", "#########", "##########"],
+        "DE" => &["#########"],
+        "DK" => &["########"],
+        "EE" => &["#########"],
+        "ES" => &["*#######*"],
+        "FI" => &["########"],
+        "FR" => &["**#########"],
+        "GR" => &["#########"],
+        "HR" => &["###########"],
+        "HU" => &["########"],
+        "IE" => &["#######@", "#######@@", "#?#####@"],
+        "IT" => &["###########"],
+        "LT" => &["#########", "############"],
+        "LU" => &["########"],
+        "LV" => &["###########"],
+        "MT" => &["########"],
+        "NL" => &["#########B##"],
+        "PL" => &["##########"],
+        "PT" => &["#########"],
+        "RO" => &[
+            "##",
+            "###",
+            "####",
+            "#####",
+            "######",
+            "#######",
+            "########",
+            "#########",
+            "##########",
+        ],
+        "SE" => &["##########01"],
+        "SI" => &["########"],
+        "SK" => &["##########"],
+        _ => &[],
+    }
+}
+
+fn matches_pattern(pattern: &str, value: &str) -> bool {
+    pattern.len() == value.len()
+        && pattern.bytes().zip(value.bytes()).all(|(p, v)| match p {
+            b'#' => v.is_ascii_digit(),
+            b'@' => v.is_ascii_uppercase(),
+            b'*' => v.is_ascii_digit() || v.is_ascii_uppercase(),
+            b'?' => v.is_ascii_uppercase() || v == b'+' || v == b'*',
+            literal => v == literal,
+        })
+}

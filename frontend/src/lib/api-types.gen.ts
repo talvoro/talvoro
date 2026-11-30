@@ -105,6 +105,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/countries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List countries.
+         * @description Every officially assigned ISO 3166-1 alpha-2 code with its country pack, default currency
+         *     and distance unit, and the kind of tax ID an organization has there. Needs no credential.
+         */
+        get: operations["listCountries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/files/{token}": {
         parameters: {
             query?: never;
@@ -163,6 +184,23 @@ export interface components {
         };
         /** @enum {string} */
         CheckStatus: "pass" | "fail";
+        /** @description One country's pack, regional defaults, and organization tax ID kind. */
+        Country: {
+            /** @description ISO 3166-1 alpha-2, such as `BR`. */
+            code: string;
+            /** @description The default ISO 4217 currency of a new business unit, such as `BRL`. */
+            currency_code: string;
+            /** @description The default distance unit of a new business unit. */
+            distance_unit: components["schemas"]["DistanceUnitName"];
+            organization_tax_id_kind?: null | components["schemas"]["TaxIdKindInfo"];
+            /** @description The country pack that holds the country's rules: `us`, `eu`, `br`, or `generic`. */
+            pack_id: string;
+        };
+        /** @description Every officially assigned ISO 3166-1 alpha-2 code with its pack and defaults. */
+        CountryList: {
+            /** @description In alphabetical order of `code`. */
+            countries: components["schemas"]["Country"][];
+        };
         /**
          * @description A distance unit.
          * @enum {string}
@@ -285,6 +323,13 @@ export interface components {
             organization_slug: string;
             /** @description Not trimmed. */
             password: string;
+        };
+        /** @description A kind of tax ID. */
+        TaxIdKindInfo: {
+            /** @description The stable ID: `ein`, `vat`, `cnpj`, or `tax_id`. */
+            id: string;
+            /** @description The `en-US` label, such as `EIN`, `VAT number`, or `CNPJ`. */
+            label: string;
         };
     };
     responses: never;
@@ -489,6 +534,35 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listCountries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every assigned country, in alphabetical order of code. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CountryList"];
                 };
             };
             /** @description Internal Error: the server could not complete the request. */
