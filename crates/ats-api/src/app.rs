@@ -2,12 +2,14 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Instant;
 
-use ats_core::ai::{EnvCredentialResolver, GatewaySettings};
+use ats_core::ai::{EnvCredentialResolver, GatewaySettings, SystemClock};
 use ats_core::config::{ConfigError, DatabaseSettings, env_lookup, lookup_var, parse_var};
 use ats_core::db::{self, DbError};
 use ats_core::email::EmailSettings;
+use ats_core::storage::{ConfiguredStore, StorageError, StorageSettings};
 use ats_workers::{WorkerError, Workers};
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, MatchedPath, Request};
@@ -39,6 +41,11 @@ pub struct ApiConfig {
     /// `EMAIL_BACKEND` is unset. Parsed at startup so an unknown backend or a missing value
     /// stops the process before it serves.
     pub email: Option<EmailSettings>,
+    /// Object storage (`STORAGE_BACKEND`, `STORAGE_*`, `S3_*`, `AWS_*`). `None` when
+    /// `STORAGE_BACKEND` is unset: no file can be stored or downloaded, and `/readyz` has no
+    /// `storage` check. Parsed at startup so an unknown backend or a missing value stops the
+    /// process before it serves.
+    pub storage: Option<StorageSettings>,
 }
 
 impl ApiConfig {
@@ -75,6 +82,7 @@ impl ApiConfig {
             llm: EnvCredentialResolver::from_lookup(&lookup)?,
             llm_limits: GatewaySettings::from_lookup(&lookup)?,
             email: EmailSettings::from_lookup(&lookup)?,
+            storage: StorageSettings::from_lookup(&lookup)?,
         })
     }
 }
@@ -99,14 +107,23 @@ impl Default for LayerConfig {
 pub struct AppState {
     pub pool: PgPool,
     pub readiness: ReadinessConfig,
+    /// The object store, when storage is configured.
+    pub storage: Option<ConfiguredStore>,
 }
 
 impl AppState {
+    /// State without object storage.
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
             readiness: ReadinessConfig::default(),
+            storage: None,
         }
+    }
+
+    pub fn with_storage(mut self, storage: ConfiguredStore) -> Self {
+        self.storage = Some(storage);
+        self
     }
 }
 
@@ -170,6 +187,8 @@ pub enum StartupError {
     Serve(#[source] std::io::Error),
     #[error(transparent)]
     Workers(#[from] WorkerError),
+    #[error("cannot set up the object store")]
+    Storage(#[source] StorageError),
 }
 
 /// A connected, migrated API that has not bound its listener yet.
@@ -180,15 +199,24 @@ pub struct PreparedApi {
 }
 
 impl PreparedApi {
-    /// Connects to the database and, unless disabled, applies every migration.
+    /// Builds the object store (it opens no connection), connects to the database and,
+    /// unless disabled, applies every migration.
     pub async fn prepare(config: &ApiConfig) -> Result<Self, StartupError> {
+        let storage = config
+            .storage
+            .as_ref()
+            .map(|settings| settings.build(Arc::new(SystemClock)))
+            .transpose()
+            .map_err(StartupError::Storage)?;
         let pool = db::connect(&config.database).await?;
         if config.migrate_on_start {
             let report = db::migrate(&pool).await?;
             tracing::info!(applied = report.applied.len(), "migrations are up to date");
         }
+        let mut state = AppState::new(pool);
+        state.storage = storage;
         Ok(Self {
-            state: AppState::new(pool),
+            state,
             layers: config.layers,
         })
     }

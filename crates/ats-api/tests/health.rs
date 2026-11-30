@@ -114,6 +114,7 @@ async fn readyz_answers_in_time_when_the_database_accepts_but_never_responds() {
     state.readiness = ReadinessConfig {
         database_timeout: Duration::from_millis(200),
         migrations_timeout: Duration::from_millis(200),
+        storage_timeout: Duration::from_millis(200),
     };
     let router = app::router(state, LayerConfig::default());
 

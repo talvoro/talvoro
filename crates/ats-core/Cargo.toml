@@ -8,16 +8,24 @@ license.workspace = true
 
 [features]
 default = []
-# Helpers for integration tests in this workspace (throwaway databases). Never enabled in a release build.
+# Helpers for integration tests in this workspace (throwaway databases, the S3 test bucket). Never enabled in a release build.
 test-support = []
 
 [dependencies]
+# Local download tokens (URL-safe, no padding).
+base64 = "0.22"
 # Already in the tree through Underway; the LLM gateway uses it for UTC windows and timestamps.
 jiff = "0.1"
 # Default features off: no HTTP or file resolution of remote `$ref`s, so no HTTP client.
 jsonschema = { version = "0.20", default-features = false }
 # RFC 2047 encoded words and base64 body wrapping for the messages the SMTP sender composes.
 email-encoding = "0.4"
+# Object storage: lowercase hex of SHA-256 digests and SigV4 signatures. Already in the tree
+# through SQLx.
+hex = "0.4"
+# Object storage: HMAC-SHA256 for SigV4 and local download tokens. Already in the tree through
+# SQLx; used instead of the AWS SDK, which brings aws-lc-rs and a second HTTP stack.
+hmac = "0.12"
 # The SMTP sender. Default features off (they pull native-tls); rustls with the `ring` provider
 # and the operating system's roots only (Board decision D6), no `webpki-roots`, no connection pool.
 # No `builder`: it pulls `quoted_printable` (0BSD, not on the licence allow list), so the message
@@ -26,6 +34,7 @@ lettre = { version = "0.11", default-features = false, features = ["ring", "rust
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.10"
 sqlx = { workspace = true, features = ["uuid"] }
 thiserror = { workspace = true }
 tokio = { workspace = true }
@@ -39,5 +48,7 @@ ats-core = { path = ".", version = "0.1.0", features = ["test-support"] }
 # The loopback mock provider server in the contract tests.
 axum = { workspace = true }
 proptest = { workspace = true }
+# Temporary directories for the local object store tests. Already in the tree through proptest.
+tempfile = "3"
 tokio = { workspace = true }
 tracing-subscriber = { workspace = true }

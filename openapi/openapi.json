@@ -5,7 +5,7 @@
         "description": "One readiness check result. It never carries the failure's cause.",
         "properties": {
           "name": {
-            "description": "The dependency checked: `database` or `migrations`.",
+            "description": "The dependency checked: `database`, `migrations`, or `storage` (when configured).",
             "type": "string"
           },
           "status": {
@@ -42,6 +42,11 @@
           "message"
         ],
         "type": "object"
+      },
+      "FileContent": {
+        "description": "The file's bytes.",
+        "format": "binary",
+        "type": "string"
       },
       "LiveStatus": {
         "enum": [
@@ -217,7 +222,7 @@
     },
     "/readyz": {
       "get": {
-        "description": "The checks run concurrently, each with its own timeout.",
+        "description": "The checks run concurrently, each with its own timeout. `storage` runs when configured.",
         "operationId": "getReadiness",
         "responses": {
           "200": {
@@ -228,7 +233,7 @@
                 }
               }
             },
-            "description": "The database answers and every embedded migration is applied."
+            "description": "The database answers, every embedded migration is applied, and the object store (when configured) is reachable."
           },
           "500": {
             "content": {
@@ -251,9 +256,100 @@
             "description": "Not Ready: a check failed. `checks` lists each check's result, never its cause."
           }
         },
-        "summary": "Readiness: the database answers and every embedded migration is applied.",
+        "summary": "Readiness: the database, the migrations, and the object store are ready.",
         "tags": [
           "health"
+        ]
+      }
+    },
+    "/v1/files/{token}": {
+      "get": {
+        "description": "Always an attachment with the canonical media type. Served by the local storage backend only.",
+        "operationId": "downloadFile",
+        "parameters": [
+          {
+            "description": "The download token of a signed URL.",
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileContent"
+                }
+              },
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileContent"
+                }
+              },
+              "audio/ogg": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileContent"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileContent"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileContent"
+                }
+              }
+            },
+            "description": "The file, as an attachment with the canonical media type of its kind.",
+            "headers": {
+              "Content-Disposition": {
+                "description": "Always `attachment`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: the token is malformed, tampered with, expired, or unknown, or the file was erased. These cases are indistinguishable."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable: object storage is not configured."
+          }
+        },
+        "summary": "Download a file through a signed URL.",
+        "tags": [
+          "files"
         ]
       }
     }
@@ -266,6 +362,10 @@
     {
       "description": "The API's own description.",
       "name": "meta"
+    },
+    {
+      "description": "File downloads through signed URLs.",
+      "name": "files"
     }
   ]
 }

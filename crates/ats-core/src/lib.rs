@@ -5,6 +5,7 @@ pub mod config;
 pub mod db;
 pub mod email;
 pub mod secret;
+pub mod storage;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
