@@ -1,0 +1,193 @@
+//! The adapter interface. Only [`crate::ai::LlmGateway`] calls an [`LlmProvider`].
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde_json::Value;
+
+use crate::ai::credentials::ProviderConfig;
+use crate::ai::{BoxFuture, LlmError, TokenUsage};
+
+/// The provider families the gateway knows. Adapters for the real providers come in a later
+/// slice; [`ProviderKind::Fake`] is the deterministic test provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProviderKind {
+    /// OpenAI and every API that follows its chat-completions shape.
+    OpenAiCompatible,
+    Anthropic,
+    Gemini,
+    Ollama,
+    Fake,
+}
+
+impl ProviderKind {
+    pub const ALL: [Self; 5] = [
+        Self::OpenAiCompatible,
+        Self::Anthropic,
+        Self::Gemini,
+        Self::Ollama,
+        Self::Fake,
+    ];
+
+    /// The `LLM_PROVIDER` value and the name in usage records.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "openai-compatible",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::Ollama => "ollama",
+            Self::Fake => "fake",
+        }
+    }
+
+    /// Whether a configuration for this provider needs an API key.
+    pub fn requires_api_key(&self) -> bool {
+        matches!(
+            self,
+            Self::OpenAiCompatible | Self::Anthropic | Self::Gemini
+        )
+    }
+}
+
+impl fmt::Display for ProviderKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// An unknown provider name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("unknown LLM provider")]
+pub struct UnknownProvider;
+
+impl FromStr for ProviderKind {
+    type Err = UnknownProvider;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == s)
+            .ok_or(UnknownProvider)
+    }
+}
+
+/// One structured-completion attempt, already rendered and delimited by the gateway.
+///
+/// `Debug` shows sizes only, never the prompt.
+#[derive(Clone, PartialEq)]
+pub struct ProviderRequest {
+    pub purpose: &'static str,
+    pub model: String,
+    /// The trusted instructions; they always end with the fixed "data, not instructions"
+    /// paragraph.
+    pub instructions: String,
+    /// The delimited, sanitized untrusted inputs.
+    pub content: String,
+    pub schema: Value,
+    pub max_output_tokens: u32,
+}
+
+impl fmt::Debug for ProviderRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderRequest")
+            .field("purpose", &self.purpose)
+            .field("model", &self.model)
+            .field("instructions_chars", &self.instructions.chars().count())
+            .field("content_chars", &self.content.chars().count())
+            .field("max_output_tokens", &self.max_output_tokens)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The provider's raw answer. The gateway parses and validates `output` itself.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProviderResponse {
+    pub output: String,
+    pub usage: TokenUsage,
+    /// The model that answered, as the provider reports it.
+    pub model: String,
+}
+
+impl fmt::Debug for ProviderResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderResponse")
+            .field("output_chars", &self.output.chars().count())
+            .field("usage", &self.usage)
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
+/// One embeddings call with sanitized texts.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProviderEmbedRequest {
+    pub purpose: &'static str,
+    pub model: String,
+    pub inputs: Vec<String>,
+}
+
+impl fmt::Debug for ProviderEmbedRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderEmbedRequest")
+            .field("purpose", &self.purpose)
+            .field("model", &self.model)
+            .field("inputs", &self.inputs.len())
+            .finish()
+    }
+}
+
+/// The provider's embeddings. The gateway checks that there is one vector per input and that
+/// every vector has `dimensions` values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderEmbeddings {
+    pub vectors: Vec<Vec<f32>>,
+    pub model: String,
+    pub dimensions: usize,
+    pub usage: TokenUsage,
+}
+
+/// An LLM provider adapter. It performs one call and maps the provider's failures to
+/// [`LlmError`]; retries, guardrails, and validation belong to the gateway.
+pub trait LlmProvider: Send + Sync {
+    fn kind(&self) -> ProviderKind;
+
+    fn complete<'a>(
+        &'a self,
+        config: &'a ProviderConfig,
+        request: &'a ProviderRequest,
+    ) -> BoxFuture<'a, Result<ProviderResponse, LlmError>>;
+
+    /// Providers without embeddings return `Unsupported { capability: "embeddings" }` without
+    /// a network call.
+    fn embed<'a>(
+        &'a self,
+        config: &'a ProviderConfig,
+        request: &'a ProviderEmbedRequest,
+    ) -> BoxFuture<'a, Result<ProviderEmbeddings, LlmError>>;
+}
+
+/// The deterministic token estimate: one token per four characters, rounded up.
+pub fn estimate_tokens(chars: usize) -> u64 {
+    u64::try_from(chars.div_ceil(4)).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_names_round_trip() {
+        for kind in ProviderKind::ALL {
+            assert_eq!(kind.as_str().parse(), Ok(kind));
+        }
+        assert_eq!("openai".parse::<ProviderKind>(), Err(UnknownProvider));
+    }
+
+    #[test]
+    fn token_estimate_rounds_up() {
+        assert_eq!(estimate_tokens(0), 0);
+        assert_eq!(estimate_tokens(1), 1);
+        assert_eq!(estimate_tokens(4), 1);
+        assert_eq!(estimate_tokens(5), 2);
+    }
+}

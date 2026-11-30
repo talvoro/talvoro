@@ -1,0 +1,364 @@
+//! The deterministic fake provider used by every test in the repository. It needs no network
+//! and no key.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+
+use serde_json::{Map, Value};
+
+use crate::ai::credentials::ProviderConfig;
+use crate::ai::provider::{
+    LlmProvider, ProviderEmbedRequest, ProviderEmbeddings, ProviderKind, ProviderRequest,
+    ProviderResponse, estimate_tokens,
+};
+use crate::ai::{BoxFuture, LlmError, TokenUsage};
+
+/// The embedding dimension of the fake when none is configured. For tests only: it is not a
+/// production choice.
+pub const DEFAULT_FAKE_DIMENSIONS: usize = 768;
+
+/// One scripted answer. Scripted steps are used in order, before any default behavior.
+#[derive(Debug)]
+pub enum FakeStep {
+    /// Answer with this raw output text (it may be invalid JSON or violate the schema).
+    Respond(String),
+    /// Fail with this error.
+    Fail(LlmError),
+    /// Never answer, so the gateway's request timeout fires.
+    Hang,
+}
+
+/// A deterministic provider.
+///
+/// - Completions: the next scripted step, else the response registered for the call's
+///   `purpose`, else the smallest instance valid against the schema (required fields only,
+///   first enum value, minimum lengths and values).
+/// - Token usage: `ceil(characters / 4)` for input (instructions plus content) and output.
+/// - Embeddings: a unit-length vector derived from a hash of the text.
+/// - Every request is recorded.
+#[derive(Debug)]
+pub struct FakeProvider {
+    dimensions: usize,
+    embeddings: bool,
+    state: Mutex<State>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    responses: HashMap<&'static str, Value>,
+    completions: VecDeque<FakeStep>,
+    embeds: VecDeque<LlmError>,
+    requests: Vec<ProviderRequest>,
+    embed_requests: Vec<ProviderEmbedRequest>,
+}
+
+impl Default for FakeProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeProvider {
+    pub fn new() -> Self {
+        Self {
+            dimensions: DEFAULT_FAKE_DIMENSIONS,
+            embeddings: true,
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    /// Embeddings with `dimensions` values per vector.
+    pub fn with_dimensions(mut self, dimensions: usize) -> Self {
+        self.dimensions = dimensions;
+        self
+    }
+
+    /// A provider that has no embeddings: `embed` returns
+    /// `Unsupported { capability: "embeddings" }`.
+    pub fn without_embeddings(mut self) -> Self {
+        self.embeddings = false;
+        self
+    }
+
+    /// Always answers calls with this `purpose` with `response` (unless a step is scripted).
+    pub fn respond_for(&self, purpose: &'static str, response: Value) {
+        self.lock().responses.insert(purpose, response);
+    }
+
+    /// Queues the next completion answer.
+    pub fn script(&self, step: FakeStep) {
+        self.lock().completions.push_back(step);
+    }
+
+    /// Queues a failure for the next embeddings call.
+    pub fn script_embed_failure(&self, error: LlmError) {
+        self.lock().embeds.push_back(error);
+    }
+
+    /// Every completion request received, in order.
+    pub fn requests(&self) -> Vec<ProviderRequest> {
+        self.lock().requests.clone()
+    }
+
+    /// Every embeddings request received, in order.
+    pub fn embed_requests(&self) -> Vec<ProviderEmbedRequest> {
+        self.lock().embed_requests.clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().expect("fake provider lock")
+    }
+
+    /// The answer to `request`, or `None` for a scripted hang.
+    fn answer(&self, request: &ProviderRequest) -> Option<Result<String, LlmError>> {
+        let mut state = self.lock();
+        state.requests.push(request.clone());
+        Some(match state.completions.pop_front() {
+            Some(FakeStep::Respond(output)) => Ok(output),
+            Some(FakeStep::Fail(error)) => Err(error),
+            Some(FakeStep::Hang) => return None,
+            None => {
+                let value = state
+                    .responses
+                    .get(request.purpose)
+                    .cloned()
+                    .unwrap_or_else(|| minimal_instance(&request.schema, &request.schema));
+                Ok(value.to_string())
+            }
+        })
+    }
+}
+
+impl LlmProvider for FakeProvider {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Fake
+    }
+
+    fn complete<'a>(
+        &'a self,
+        config: &'a ProviderConfig,
+        request: &'a ProviderRequest,
+    ) -> BoxFuture<'a, Result<ProviderResponse, LlmError>> {
+        Box::pin(async move {
+            let Some(answer) = self.answer(request) else {
+                return std::future::pending().await;
+            };
+            let output = answer?;
+            let input_chars =
+                request.instructions.chars().count() + request.content.chars().count();
+            Ok(ProviderResponse {
+                usage: TokenUsage {
+                    input: estimate_tokens(input_chars),
+                    output: estimate_tokens(output.chars().count()),
+                },
+                output,
+                model: config.model.clone(),
+            })
+        })
+    }
+
+    fn embed<'a>(
+        &'a self,
+        _config: &'a ProviderConfig,
+        request: &'a ProviderEmbedRequest,
+    ) -> BoxFuture<'a, Result<ProviderEmbeddings, LlmError>> {
+        Box::pin(async move {
+            if !self.embeddings {
+                return Err(LlmError::Unsupported {
+                    capability: "embeddings",
+                });
+            }
+            {
+                let mut state = self.lock();
+                state.embed_requests.push(request.clone());
+                if let Some(error) = state.embeds.pop_front() {
+                    return Err(error);
+                }
+            }
+            let chars = request.inputs.iter().map(|t| t.chars().count()).sum();
+            Ok(ProviderEmbeddings {
+                vectors: request
+                    .inputs
+                    .iter()
+                    .map(|text| embedding(text, self.dimensions))
+                    .collect(),
+                model: request.model.clone(),
+                dimensions: self.dimensions,
+                usage: TokenUsage {
+                    input: estimate_tokens(chars),
+                    output: 0,
+                },
+            })
+        })
+    }
+}
+
+/// A unit-length vector derived from a 64-bit FNV-1a hash of `text`, expanded with SplitMix64.
+/// Equal text gives an equal vector.
+pub fn embedding(text: &str, dimensions: usize) -> Vec<f32> {
+    let mut seed = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    let mut vector: Vec<f64> = (0..dimensions)
+        .map(|_| {
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^= z >> 31;
+            // Top 53 bits as a float in [-1, 1).
+            (z >> 11) as f64 / (1_u64 << 52) as f64 - 1.0
+        })
+        .collect();
+    let norm = vector.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if norm > 0.0 {
+        vector.iter_mut().for_each(|v| *v /= norm);
+    }
+    vector.into_iter().map(|v| v as f32).collect()
+}
+
+/// The smallest instance of `schema`: required properties only, the first enum value, and
+/// minimum lengths, counts, and values. Local `$ref`s (`#/...`) resolve against `root`.
+pub fn minimal_instance(schema: &Value, root: &Value) -> Value {
+    let Value::Object(schema) = schema else {
+        return Value::Null;
+    };
+    if let Some(Value::String(reference)) = schema.get("$ref") {
+        if let Some(target) = reference.strip_prefix('#').and_then(|p| root.pointer(p)) {
+            return minimal_instance(target, root);
+        }
+    }
+    if let Some(value) = schema.get("const") {
+        return value.clone();
+    }
+    if let Some(Value::Array(values)) = schema.get("enum") {
+        if let Some(first) = values.first() {
+            return first.clone();
+        }
+    }
+    for key in ["anyOf", "oneOf", "allOf"] {
+        if let Some(Value::Array(options)) = schema.get(key) {
+            if let Some(first) = options.first() {
+                return minimal_instance(first, root);
+            }
+        }
+    }
+    let kind = match schema.get("type") {
+        Some(Value::String(kind)) => kind.as_str(),
+        Some(Value::Array(kinds)) => kinds
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|k| *k != "null")
+            .unwrap_or("null"),
+        _ if schema.contains_key("properties") => "object",
+        _ => "null",
+    };
+    let min = |key: &str| schema.get(key).and_then(Value::as_u64).unwrap_or(0);
+    match kind {
+        "object" => {
+            let properties = schema.get("properties").and_then(Value::as_object);
+            let mut object = Map::new();
+            for name in schema
+                .get("required")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                let property = properties
+                    .and_then(|p| p.get(name))
+                    .cloned()
+                    .unwrap_or(Value::Bool(true));
+                object.insert(name.to_owned(), minimal_instance(&property, root));
+            }
+            Value::Object(object)
+        }
+        "array" => {
+            let item = schema
+                .get("items")
+                .map_or(Value::Null, |items| minimal_instance(items, root));
+            Value::Array(vec![item; usize::try_from(min("minItems")).unwrap_or(0)])
+        }
+        "string" => Value::String("a".repeat(usize::try_from(min("minLength")).unwrap_or(0))),
+        "integer" => {
+            let value = lower_bound(schema).map_or(0, |(bound, exclusive)| {
+                let floor = bound.ceil();
+                let floor = if exclusive && floor == bound {
+                    floor + 1.0
+                } else {
+                    floor
+                };
+                floor as i64
+            });
+            Value::from(value)
+        }
+        "number" => {
+            let value =
+                lower_bound(schema).map_or(
+                    0.0,
+                    |(bound, exclusive)| {
+                        if exclusive { bound + 1.0 } else { bound }
+                    },
+                );
+            Value::from(value)
+        }
+        "boolean" => Value::Bool(false),
+        _ => Value::Null,
+    }
+}
+
+/// The lower bound and whether it is exclusive.
+fn lower_bound(schema: &Map<String, Value>) -> Option<(f64, bool)> {
+    if let Some(bound) = schema.get("exclusiveMinimum").and_then(Value::as_f64) {
+        return Some((bound, true));
+    }
+    let bound = schema.get("minimum").and_then(Value::as_f64)?;
+    let exclusive = schema.get("exclusiveMinimum") == Some(&Value::Bool(true));
+    Some((bound, exclusive))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn minimal_instance_is_valid_for_common_schemas() {
+        let schema = json!({
+            "type": "object",
+            "required": ["name", "skills", "level", "years", "score", "remote", "ref", "maybe"],
+            "properties": {
+                "name": {"type": "string", "minLength": 2},
+                "skills": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                "level": {"enum": ["junior", "senior"]},
+                "years": {"type": "integer", "minimum": 1},
+                "score": {"type": "number", "exclusiveMinimum": 0.5},
+                "remote": {"type": "boolean"},
+                "ref": {"$ref": "#/$defs/Place"},
+                "maybe": {"type": ["null", "string"]},
+                "optional": {"type": "string", "minLength": 3}
+            },
+            "$defs": {"Place": {"type": "object", "required": ["city"], "properties": {"city": {"type": "string"}}}}
+        });
+        let instance = minimal_instance(&schema, &schema);
+        assert!(
+            crate::ai::JsonSchema::new(schema)
+                .unwrap()
+                .is_valid(&instance),
+            "{instance}"
+        );
+        assert_eq!(instance["level"], "junior");
+        assert!(instance.get("optional").is_none());
+    }
+
+    #[test]
+    fn embeddings_are_unit_length_and_deterministic() {
+        let a = embedding("rust engineer", 768);
+        assert_eq!(a.len(), 768);
+        let norm: f32 = a.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-4, "{norm}");
+        assert_eq!(a, embedding("rust engineer", 768));
+        assert_ne!(a, embedding("rust engineers", 768));
+    }
+}

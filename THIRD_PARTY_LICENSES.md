@@ -6,6 +6,7 @@ Talvoro incorporates or adapts open-source components licensed under permissive 
 - **shadcn/ui** — MIT License (https://github.com/shadcn-ui/ui)
 - **TanStack (Router, Query, Table)** — MIT License (https://github.com/TanStack)
 - **Axum / Tokio / SQLx / Underway** — MIT / Apache-2.0 Licenses
+- **jsonschema** — MIT; **unicode-normalization** — MIT OR Apache-2.0; **jiff** — Unlicense OR MIT (LLM gateway)
 
 ## Frontend dependencies (`frontend/package.json`)
 

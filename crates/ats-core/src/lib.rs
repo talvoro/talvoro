@@ -1,5 +1,6 @@
 //! Talvoro Community Edition core domain crate (AGPL-3.0).
 
+pub mod ai;
 pub mod config;
 pub mod db;
 pub mod secret;
