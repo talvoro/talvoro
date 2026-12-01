@@ -495,6 +495,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/llm-credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The LLM provider configuration.
+         * @description The organization's bring-your-own-key provider, model, and whether a key is stored. Needs
+         *     `llm_credentials.manage`.
+         */
+        get: operations["getLlmCredentials"];
+        /**
+         * Save the LLM provider configuration.
+         * @description Replaces the whole configuration. `api_key` is encrypted for this organization before it is
+         *     stored; omit it to keep the stored key. Without `SECRETS_ENCRYPTION_KEYS` on the server, a
+         *     request with a key fails with `503 encryption-not-configured` and stores nothing. Needs
+         *     `llm_credentials.manage`.
+         */
+        put: operations["putLlmCredentials"];
+        post?: never;
+        /**
+         * Remove the LLM provider configuration.
+         * @description Deletes the configuration and its key; the organization's next LLM call fails as not
+         *     configured. Idempotent. Needs `llm_credentials.manage`.
+         */
+        delete: operations["deleteLlmCredentials"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me": {
         parameters: {
             query?: never;
@@ -980,6 +1013,29 @@ export interface components {
         Liveness: {
             status: components["schemas"]["LiveStatus"];
         };
+        /** @description The organization's LLM provider configuration. Never the key. */
+        LlmCredentials: {
+            /** @description Whether a key is stored. The key itself is never returned. */
+            api_key_set: boolean;
+            /** @description `null` for the provider's default endpoint. */
+            base_url?: string | null;
+            /** @description `null` when the organization has no embedding model. */
+            embedding_model?: string | null;
+            model: string;
+            provider: components["schemas"]["LlmProviderName"];
+            /** Format: date-time */
+            updated_at: string;
+            /**
+             * Format: uuid
+             * @description The user who saved it.
+             */
+            updated_by: string;
+        };
+        /**
+         * @description An LLM provider an organization can use.
+         * @enum {string}
+         */
+        LlmProviderName: "openai-compatible" | "anthropic" | "gemini" | "ollama";
         /**
          * @description The signed-in user, their organization, the business units they can read, and their
          *     permissions.
@@ -1190,6 +1246,24 @@ export interface components {
             trace_id?: string;
             /** @description A stable URI that identifies the problem type, such as `urn:talvoro:problem:not-found`. */
             type: string;
+        };
+        /** @description A complete LLM provider configuration. */
+        PutLlmCredentials: {
+            /**
+             * @description The provider key, 1 to 4096 characters. Write-only: omit it (or send `null`) to keep the
+             *     stored key. Storing one needs `SECRETS_ENCRYPTION_KEYS` on the server.
+             */
+            api_key?: string | null;
+            /**
+             * @description An `http` or `https` URL without credentials, a query, or a fragment; `null` or absent
+             *     for the provider's default endpoint.
+             */
+            base_url?: string | null;
+            /** @description 1 to 200 characters; `null` or absent for none. */
+            embedding_model?: string | null;
+            /** @description 1 to 200 characters. */
+            model: string;
+            provider: components["schemas"]["LlmProviderName"];
         };
         /** @description The `/readyz` body when every check passes. */
         Readiness: {
@@ -2953,6 +3027,176 @@ export interface operations {
             };
             /** @description Service Unavailable: email sending is not configured. The previous link still works. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getLlmCredentials: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The configuration, without the key. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LlmCredentials"];
+                };
+            };
+            /** @description Unauthenticated: no session, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the role lacks `llm_credentials.manage`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: the organization has no LLM configuration. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    putLlmCredentials: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutLlmCredentials"];
+            };
+        };
+        responses: {
+            /** @description The configuration after the change, without the key. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LlmCredentials"];
+                };
+            };
+            /** @description Unauthenticated: no session, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the role lacks `llm_credentials.manage`; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed. Codes: `base_url.invalid`, `model.invalid_length`, `api_key.invalid_length`, `api_key.required` (the provider needs a key and none is submitted or stored); or a field is missing, unknown, or of the wrong type. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Encryption Not Configured: a key was submitted and the server has no `SECRETS_ENCRYPTION_KEYS`. Nothing was stored. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    deleteLlmCredentials: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No configuration is stored any more. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthenticated: no session, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the role lacks `llm_credentials.manage`; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

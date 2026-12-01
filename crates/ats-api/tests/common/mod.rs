@@ -298,7 +298,18 @@ fn router_with(
         });
     state.email = email;
     state.background = background;
+    state.secrets = Some(test_secret_keys());
     ats_api::app::router(state, LayerConfig::default())
+}
+
+/// The `SECRETS_ENCRYPTION_KEYS` every [`AuthApp`] router has: one test key, version 1.
+pub fn test_secret_keys() -> Arc<ats_core::secrets::SecretKeys> {
+    Arc::new(
+        ats_core::secrets::SecretKeys::parse(&Secret::new(ats_core::secrets::test_key_entry(
+            1, 0x5a,
+        )))
+        .expect("a valid test key"),
+    )
 }
 
 /// A request from `peer` (the socket address the server sees).

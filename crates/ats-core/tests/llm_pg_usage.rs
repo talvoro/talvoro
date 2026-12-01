@@ -522,7 +522,7 @@ async fn purging_removes_only_expired_rate_windows() {
     pool.close().await;
 }
 
-/// AC 16 and AC 17: no vector column and no stored provider keys.
+/// AC 16 and AC 17: no vector column, and no provider key stored in clear.
 #[tokio::test]
 async fn no_migration_adds_a_vector_column_or_stores_provider_keys() {
     let test_db = TestDatabase::create().await;
@@ -553,10 +553,24 @@ async fn no_migration_adds_a_vector_column_or_stores_provider_keys() {
         "sessions.token_hash",
         "users.password_hash",
     ];
+    // ATS-001 S9a stores each organization's provider key only as AES-256-GCM ciphertext, bound
+    // to its organization, table, and column (ADR 0003 §6): one binary column, never text.
+    let encrypted = ["llm_credentials.api_key_ciphertext"];
     let key_columns: Vec<&String> = key_columns
         .iter()
-        .filter(|column| !hashes.contains(&column.as_str()))
+        .filter(|column| {
+            !hashes.contains(&column.as_str()) && !encrypted.contains(&column.as_str())
+        })
         .collect();
     assert!(key_columns.is_empty(), "{key_columns:?}");
+    let ciphertext_type: String = sqlx::query_scalar(
+        "SELECT data_type FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'llm_credentials'
+           AND column_name = 'api_key_ciphertext'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(ciphertext_type, "bytea");
     pool.close().await;
 }

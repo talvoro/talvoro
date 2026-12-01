@@ -25,8 +25,8 @@ use crate::app::AppState;
 use crate::error::{PROBLEM_JSON, ProblemDetails};
 use crate::health;
 use crate::routes::{
-    auth, business_units, candidates, countries, files, invitations, organization, password_reset,
-    roles, users,
+    auth, business_units, candidates, countries, files, invitations, llm_credentials, organization,
+    password_reset, roles, users,
 };
 
 /// The fixed parts of the document. The version is the API contract's version, written here by
@@ -52,6 +52,7 @@ use crate::routes::{
         (name = "candidates", description = "Candidate records of a business unit, with retention dates from the effective privacy profile."),
         (name = "roles", description = "The built-in roles and the role matrix."),
         (name = "team", description = "Invitations, users, roles, and business unit memberships."),
+        (name = "llm-credentials", description = "The organization's own LLM provider configuration and key (bring your own key)."),
     ),
 )]
 struct ApiDoc;
@@ -108,6 +109,11 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(users::replace_user_memberships))
         .routes(routes!(users::deactivate_user))
         .routes(routes!(users::reactivate_user))
+        .routes(routes!(
+            llm_credentials::get_llm_credentials,
+            llm_credentials::put_llm_credentials,
+            llm_credentials::delete_llm_credentials
+        ))
 }
 
 /// The API's routes, before state and the cross-cutting layers.

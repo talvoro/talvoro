@@ -1,0 +1,377 @@
+//! ATS-001 S9a: `GET`, `PUT`, and `DELETE /v1/llm-credentials` (spec §7.9).
+//!
+//! - AC 1: owners and admins manage the configuration; the key is stored encrypted and no
+//!   response ever carries it.
+//! - AC 5: without `SECRETS_ENCRYPTION_KEYS`, a `PUT` with an `api_key` answers
+//!   `503 encryption-not-configured` and the table holds no row with the key in any form.
+//! - ADR 0003 §6: the API refuses to start when a stored key names an unconfigured key version.
+
+mod common;
+
+use std::sync::Arc;
+
+use ats_api::app::{ApiConfig, AppState, AuthConfig, LayerConfig, PreparedApi, StartupError};
+use ats_core::ai::ManualClock;
+use ats_core::auth::{OrgRole, SessionSettings};
+use ats_core::ids::{OrganizationId, UserId};
+use ats_core::llm_credentials::MissingKeyVersion;
+use ats_core::secrets::test_key_entry;
+use ats_core::testing::{self, TestDatabase};
+use axum::Router;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use common::{AuthApp, ORIGIN, TestResponse, call, session_for};
+
+const KEY: &str = "sk-live-PLANTED-3f9a7c";
+const PATH: &str = "/v1/llm-credentials";
+
+struct Org {
+    id: OrganizationId,
+    owner: UserId,
+    admin: UserId,
+    member: UserId,
+}
+
+async fn org(pool: &PgPool, slug: &str) -> Org {
+    let (id, _) = testing::create_organization(pool, slug).await;
+    let user = |role, name: &str| {
+        let email = format!("{name}.{slug}@example.com");
+        async move { testing::insert_user(pool, id, &email, role, None).await }
+    };
+    Org {
+        id,
+        owner: user(OrgRole::Owner, "owner").await,
+        admin: user(OrgRole::Admin, "admin").await,
+        member: user(OrgRole::Member, "member").await,
+    }
+}
+
+fn full(provider: &str, key: Option<&str>) -> Value {
+    let mut body = json!({
+        "provider": provider,
+        "base_url": "https://llm.example.com/v1/",
+        "model": " gpt-x ",
+        "embedding_model": "embed-x",
+    });
+    if let Some(key) = key {
+        body["api_key"] = json!(key);
+    }
+    body
+}
+
+/// The stored rows, read in system scope, as JSON text (the key column in hex).
+async fn rows(pool: &PgPool) -> String {
+    testing::snapshot(pool, "llm_credentials").await.join("\n")
+}
+
+fn assert_no_key(response: &TestResponse) {
+    assert!(!response.text.contains(KEY), "{}", response.text);
+    assert!(!response.text.contains("api_key\""), "{}", response.text);
+}
+
+#[tokio::test]
+async fn owners_and_admins_manage_the_configuration_and_never_see_the_key() {
+    let app = AuthApp::new().await;
+    let org = org(&app.pool, "llm-a").await;
+    let other = org_with_config(&app).await;
+    let owner = session_for(&app.pool, org.id, org.owner).await;
+    let admin = session_for(&app.pool, org.id, org.admin).await;
+    let member = session_for(&app.pool, org.id, org.member).await;
+
+    let none = call(&app.router, "GET", PATH, &owner, None).await;
+    none.assert_problem("urn:talvoro:problem:not-found", "Not Found", 404, PATH);
+
+    let saved = call(
+        &app.router,
+        "PUT",
+        PATH,
+        &owner,
+        Some(full("openai-compatible", Some(KEY))),
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", saved.text);
+    assert_no_key(&saved);
+    let body = saved.json();
+    assert_eq!(body["provider"], "openai-compatible");
+    assert_eq!(body["base_url"], "https://llm.example.com/v1");
+    assert_eq!(body["model"], "gpt-x");
+    assert_eq!(body["embedding_model"], "embed-x");
+    assert_eq!(body["api_key_set"], true);
+    assert_eq!(body["updated_by"], org.owner.to_string());
+    assert_eq!(body["updated_at"], common::start_time().to_string());
+
+    let stored = rows(&app.pool).await;
+    assert!(!stored.contains(KEY), "{stored}");
+    assert!(!stored.contains(&hex(KEY)), "{stored}");
+
+    // Admins read and save too; the key stays when it is left out.
+    let read = call(&app.router, "GET", PATH, &admin, None).await;
+    assert_eq!(read.status, 200, "{}", read.text);
+    assert_no_key(&read);
+    assert_eq!(read.json(), body);
+    let before = rows(&app.pool).await;
+    let kept = call(
+        &app.router,
+        "PUT",
+        PATH,
+        &admin,
+        Some(json!({ "provider": "openai-compatible", "model": "gpt-y" })),
+    )
+    .await;
+    assert_eq!(kept.status, 200, "{}", kept.text);
+    assert_eq!(kept.json()["api_key_set"], true);
+    assert_eq!(kept.json()["base_url"], Value::Null);
+    assert_eq!(kept.json()["embedding_model"], Value::Null);
+    assert_eq!(kept.json()["updated_by"], org.admin.to_string());
+    let after = rows(&app.pool).await;
+    assert_eq!(
+        ciphertext(&before),
+        ciphertext(&after),
+        "the stored key changed"
+    );
+
+    // Members cannot even read it.
+    for (method, body) in [
+        ("GET", None),
+        ("PUT", Some(full("ollama", None))),
+        ("DELETE", None),
+    ] {
+        let response = call(&app.router, method, PATH, &member, body).await;
+        response.assert_problem("urn:talvoro:problem:forbidden", "Forbidden", 403, PATH);
+    }
+    assert_eq!(rows(&app.pool).await, after);
+
+    // Delete, then nothing; deleting again is still `204`.
+    for _ in 0..2 {
+        let deleted = call(&app.router, "DELETE", PATH, &owner, None).await;
+        assert_eq!(deleted.status, 204, "{}", deleted.text);
+    }
+    assert_eq!(
+        call(&app.router, "GET", PATH, &owner, None).await.status,
+        404
+    );
+    // The other organization's configuration is untouched throughout.
+    assert_eq!(rows(&app.pool).await, other);
+}
+
+/// Stores a configuration for a second organization and returns the table's rows.
+async fn org_with_config(app: &AuthApp) -> String {
+    let other = org(&app.pool, "llm-other").await;
+    let token = session_for(&app.pool, other.id, other.owner).await;
+    let response = call(
+        &app.router,
+        "PUT",
+        PATH,
+        &token,
+        Some(full("anthropic", Some("sk-other-org"))),
+    )
+    .await;
+    assert_eq!(response.status, 200, "{}", response.text);
+    rows(&app.pool).await
+}
+
+fn hex(text: &str) -> String {
+    text.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn ciphertext(rows: &str) -> Vec<String> {
+    rows.lines()
+        .map(|row| {
+            let value: Value = serde_json::from_str(row).unwrap();
+            value["api_key_ciphertext"].to_string()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn invalid_configurations_are_rejected_with_codes() {
+    let app = AuthApp::new().await;
+    let org = org(&app.pool, "llm-invalid").await;
+    let owner = session_for(&app.pool, org.id, org.owner).await;
+    let cases = [
+        (json!({ "provider": "fake", "model": "m" }), None),
+        (json!({ "provider": "openai", "model": "m" }), None),
+        (json!({ "provider": "ollama" }), None),
+        (
+            json!({ "provider": "ollama", "model": "m", "api_key_hint": "x" }),
+            None,
+        ),
+        (
+            json!({ "provider": "ollama", "model": "m", "base_url": "ftp://host" }),
+            Some("base_url.invalid"),
+        ),
+        (
+            json!({ "provider": "ollama", "model": "   " }),
+            Some("model.invalid_length"),
+        ),
+        (
+            json!({ "provider": "ollama", "model": "m", "api_key": " " }),
+            Some("api_key.invalid_length"),
+        ),
+        (
+            json!({ "provider": "gemini", "model": "m" }),
+            Some("api_key.required"),
+        ),
+    ];
+    for (body, code) in cases {
+        let response = call(&app.router, "PUT", PATH, &owner, Some(body.clone())).await;
+        assert_eq!(response.status, 422, "{body}: {}", response.text);
+        assert_eq!(
+            response.json()["type"],
+            "urn:talvoro:problem:validation-failed"
+        );
+        if let Some(code) = code {
+            assert_eq!(response.json()["errors"][0]["code"], code, "{body}");
+        }
+    }
+    assert_eq!(rows(&app.pool).await, "");
+}
+
+/// AC 5.
+#[tokio::test]
+async fn without_encryption_keys_a_key_is_refused_and_nothing_is_stored() {
+    let app = AuthApp::new().await;
+    let org = org(&app.pool, "llm-unkeyed").await;
+    let owner = session_for(&app.pool, org.id, org.owner).await;
+    let unkeyed = unkeyed_router(&app);
+
+    let response = call(
+        &unkeyed,
+        "PUT",
+        PATH,
+        &owner,
+        Some(full("anthropic", Some(KEY))),
+    )
+    .await;
+    response.assert_problem(
+        "urn:talvoro:problem:encryption-not-configured",
+        "Encryption Not Configured",
+        503,
+        PATH,
+    );
+    assert_no_key(&response);
+    let stored = rows(&app.pool).await;
+    assert_eq!(stored, "", "a row was written");
+    assert!(!stored.contains(KEY) && !stored.contains(&hex(KEY)));
+
+    // A provider without a key needs no encryption.
+    let local = call(&unkeyed, "PUT", PATH, &owner, Some(full("ollama", None))).await;
+    assert_eq!(local.status, 200, "{}", local.text);
+    assert_eq!(local.json()["api_key_set"], false);
+    // And a key is still refused for it, leaving the stored row as it was.
+    let before = rows(&app.pool).await;
+    let refused = call(
+        &unkeyed,
+        "PUT",
+        PATH,
+        &owner,
+        Some(full("ollama", Some(KEY))),
+    )
+    .await;
+    assert_eq!(refused.status, 503, "{}", refused.text);
+    let after = rows(&app.pool).await;
+    assert_eq!(after, before);
+    assert!(!after.contains(KEY) && !after.contains(&hex(KEY)));
+}
+
+/// The same database and clock as `app`, without `SECRETS_ENCRYPTION_KEYS`.
+fn unkeyed_router(app: &AuthApp) -> Router {
+    let state = AppState::new(app.pool.clone())
+        .with_clock(Arc::new(ManualClock::new(common::start_time())))
+        .with_auth(AuthConfig {
+            public_origin: Some(ORIGIN.to_owned()),
+            sessions: SessionSettings::default(),
+            trusted_proxies: Vec::new(),
+        });
+    assert!(state.secrets.is_none());
+    ats_api::app::router(state, LayerConfig::default())
+}
+
+fn config_for(test_db: &TestDatabase, keys: Option<String>) -> ApiConfig {
+    let mut config = ApiConfig::from_lookup(|name| match name {
+        "DATABASE_URL" => Some(test_db.url()),
+        "SECRETS_ENCRYPTION_KEYS" => keys.clone(),
+        _ => None,
+    })
+    .expect("config");
+    config.database = test_db.settings();
+    config
+}
+
+/// ADR 0003 §6: a stored key under a version that is not configured stops startup.
+#[tokio::test]
+async fn startup_refuses_a_stored_key_whose_version_is_not_configured() {
+    let test_db = TestDatabase::create().await;
+    let api = PreparedApi::prepare(&config_for(&test_db, None))
+        .await
+        .expect("no stored key: starts without keys");
+    drop(api);
+
+    let pool = ats_core::db::connect(&test_db.settings()).await.unwrap();
+    let org = org(&pool, "llm-startup").await;
+    let keys =
+        ats_core::secrets::SecretKeys::parse(&ats_core::secret::Secret::new(test_key_entry(5, 9)))
+            .unwrap();
+    let mut tx = testing::tenant_tx(&pool, org.id).await;
+    let valid = ats_core::llm_credentials::validate(ats_core::llm_credentials::CredentialsInput {
+        provider: "anthropic".to_owned(),
+        model: "m".to_owned(),
+        api_key: Some(ats_core::secret::Secret::new(KEY.to_owned())),
+        ..Default::default()
+    })
+    .unwrap();
+    ats_core::llm_credentials::save(&mut tx, Some(&keys), valid, org.owner, common::start_time())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    pool.close().await;
+
+    for keys in [None, Some(test_key_entry(6, 9))] {
+        match PreparedApi::prepare(&config_for(&test_db, keys)).await {
+            Err(err @ StartupError::SecretKeyMissing(MissingKeyVersion { version: 5 })) => {
+                let text = err.to_string();
+                assert!(text.contains("key version 5"), "{text}");
+                assert!(!text.contains(KEY), "{text}");
+            }
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+    }
+    let rotated = format!("{},{}", test_key_entry(6, 1), test_key_entry(5, 9));
+    PreparedApi::prepare(&config_for(&test_db, Some(rotated)))
+        .await
+        .expect("every stored version configured: starts");
+}
+
+#[test]
+fn invalid_encryption_settings_fail_without_printing_them() {
+    let lookup = |keys: &'static str, fallback: &'static str| {
+        move |name: &str| match name {
+            "DATABASE_URL" => Some("postgres://u:p@127.0.0.1:1/db".to_owned()),
+            "SECRETS_ENCRYPTION_KEYS" => Some(keys.to_owned()),
+            "LLM_CREDENTIALS_FALLBACK" => Some(fallback.to_owned()),
+            _ => None,
+        }
+    };
+    let err = ApiConfig::from_lookup(lookup("1:c2VjcmV0LXRvby1zaG9ydA==", "none")).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "SECRETS_ENCRYPTION_KEYS has an invalid value"
+    );
+    let good = Box::leak(test_key_entry(1, 3).into_boxed_str());
+    let err = ApiConfig::from_lookup(lookup(good, "always")).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "LLM_CREDENTIALS_FALLBACK has an invalid value"
+    );
+    let config = ApiConfig::from_lookup(lookup(good, "env")).unwrap();
+    assert_eq!(
+        config.llm_credentials_fallback,
+        ats_core::llm_credentials::CredentialsFallback::Env
+    );
+    assert_eq!(
+        config.secrets.as_ref().map(|keys| keys.current_version()),
+        Some(1)
+    );
+    assert!(!format!("{config:?}").contains(&good[2..]));
+}

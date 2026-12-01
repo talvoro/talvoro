@@ -14,6 +14,7 @@ use jiff::Timestamp;
 pub mod business_units;
 pub mod candidates;
 pub mod invitations;
+pub mod llm_credentials;
 pub mod memberships;
 pub mod organizations;
 pub mod password_resets;

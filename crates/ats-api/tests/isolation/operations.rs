@@ -26,6 +26,11 @@
 //! rows of `candidates`, and every candidate operation is called with the other organization's
 //! unit and candidate IDs in the path, and with its candidate IDs (and a candidate of another of
 //! the caller's own units) under a unit the caller can read.
+//!
+//! Since ATS-001 S9a (AC 6) every generated organization also stores an LLM configuration with
+//! an encrypted key, whose model name carries the organization's ID, so the digest compares
+//! `llm_credentials` rows too, and a response that leaked another organization's configuration
+//! would carry one of its IDs.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -387,6 +392,28 @@ fn plans(
         ("post", "/v1/users/{user_id}/reactivate") => {
             under("/v1/users", "POST", "/reactivate", None)
         }
+        // The caller's own organization's configuration: these operations take no ID.
+        ("get", "/v1/llm-credentials") => vec![Plan::own("GET", "/v1/llm-credentials", None)],
+        ("put", "/v1/llm-credentials") => vec![
+            Plan::own(
+                "PUT",
+                "/v1/llm-credentials",
+                Some(json!({
+                    "provider": "anthropic",
+                    "model": format!("model-{n}"),
+                    "api_key": format!("sk-isolation-{n}"),
+                })),
+            ),
+            // Keeps the stored key.
+            Plan::own(
+                "PUT",
+                "/v1/llm-credentials",
+                Some(json!({ "provider": "openai-compatible", "model": format!("kept-{n}") })),
+            ),
+        ],
+        ("delete", "/v1/llm-credentials") => {
+            vec![Plan::own("DELETE", "/v1/llm-credentials", None)]
+        }
         _ => return None,
     };
     Some(plans)
@@ -428,6 +455,9 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
     let mut tenants = Vec::new();
     for spec in &case.tenants {
         tenants.push(world::create(&app.pool, spec).await);
+    }
+    for tenant in &tenants {
+        store_llm_credentials(&app.pool, tenant).await;
     }
     let own_index = case.caller.0 % tenants.len();
     let target_index = (own_index + 1 + case.target % (tenants.len() - 1)) % tenants.len();
@@ -507,6 +537,30 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
     }
 }
 
+/// Stores an LLM configuration for `tenant` with an encrypted key, under the test key of every
+/// [`AuthApp`] router. Its model name and base URL carry the organization's ID.
+async fn store_llm_credentials(pool: &sqlx::PgPool, tenant: &Tenant) {
+    let valid = ats_core::llm_credentials::validate(ats_core::llm_credentials::CredentialsInput {
+        provider: "gemini".to_owned(),
+        base_url: Some(format!("https://llm.example.com/{}", tenant.id)),
+        model: format!("model-{}", tenant.id),
+        embedding_model: None,
+        api_key: Some(ats_core::secret::Secret::new(format!("sk-{}", tenant.id))),
+    })
+    .expect("a valid configuration");
+    let mut tx = ats_core::testing::tenant_tx(pool, tenant.id).await;
+    ats_core::llm_credentials::save(
+        &mut tx,
+        Some(&common::test_secret_keys()),
+        valid,
+        tenant.users[0].id,
+        common::start_time(),
+    )
+    .await
+    .expect("store LLM credentials");
+    tx.commit().await.expect("commit");
+}
+
 /// Runs the property: `cases` generated cases on one database, as a role that cannot bypass
 /// row-level security.
 pub fn check(cases: u32) {
@@ -523,6 +577,7 @@ pub fn check(cases: u32) {
         "password_reset_tokens",
         "business_unit_memberships",
         "sessions",
+        "llm_credentials",
     ] {
         assert!(tables.contains(&table.to_owned()), "{table} in {tables:?}");
     }
