@@ -46,6 +46,8 @@ pub enum KeyChange {
     Keep,
     /// Store this ciphertext instead.
     Replace(Vec<u8>),
+    /// Remove the stored key.
+    Remove,
 }
 
 /// A complete configuration to store, already validated.
@@ -126,6 +128,7 @@ pub async fn save(
     let (replace, ciphertext) = match &credentials.api_key {
         KeyChange::Keep => (false, None),
         KeyChange::Replace(ciphertext) => (true, Some(ciphertext.as_slice())),
+        KeyChange::Remove => (true, None),
     };
     let row = sqlx::query(&tenant_sql(UPSERT))
         .bind(organization_id.as_uuid())

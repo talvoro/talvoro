@@ -511,9 +511,14 @@ export interface paths {
         /**
          * Save the LLM provider configuration.
          * @description Replaces the whole configuration. `api_key` is encrypted for this organization before it is
-         *     stored; omit it to keep the stored key. Without `SECRETS_ENCRYPTION_KEYS` on the server, a
-         *     request with a key fails with `503 encryption-not-configured` and stores nothing. Needs
-         *     `llm_credentials.manage`.
+         *     stored. A stored key is only ever sent to the endpoint it was saved for: omit `api_key` to
+         *     keep the stored key only when `provider` and `base_url` both stay the same (`base_url` is
+         *     compared after trimming spaces and a trailing slash; adding, removing, or changing it counts as
+         *     a change). When either changes and `api_key` is omitted, a provider that needs a key fails with
+         *     `422 validation-failed` (pointer `/api_key`, code `api_key.required`) and nothing is stored,
+         *     and `ollama`, which needs no key, is saved with the stored key removed. Without
+         *     `SECRETS_ENCRYPTION_KEYS` on the server, a request with a key fails with
+         *     `503 encryption-not-configured` and stores nothing. Needs `llm_credentials.manage`.
          */
         put: operations["putLlmCredentials"];
         post?: never;
@@ -1251,7 +1256,9 @@ export interface components {
         PutLlmCredentials: {
             /**
              * @description The provider key, 1 to 4096 characters. Write-only: omit it (or send `null`) to keep the
-             *     stored key. Storing one needs `SECRETS_ENCRYPTION_KEYS` on the server.
+             *     stored key while `provider` and `base_url` stay the same. When either changes, a provider
+             *     that needs a key needs it again, and for `ollama` the stored key is removed. Storing one
+             *     needs `SECRETS_ENCRYPTION_KEYS` on the server.
              */
             api_key?: string | null;
             /**
@@ -3132,7 +3139,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Validation Failed. Codes: `base_url.invalid`, `model.invalid_length`, `api_key.invalid_length`, `api_key.required` (the provider needs a key and none is submitted or stored); or a field is missing, unknown, or of the wrong type. */
+            /** @description Validation Failed. Codes: `base_url.invalid`, `model.invalid_length`, `api_key.invalid_length`, `api_key.required` (the provider needs a key and none is submitted, and none is stored for the same `provider` and `base_url`); or a field is missing, unknown, or of the wrong type. */
             422: {
                 headers: {
                     [name: string]: unknown;

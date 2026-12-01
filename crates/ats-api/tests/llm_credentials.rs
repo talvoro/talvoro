@@ -4,6 +4,9 @@
 //!   response ever carries it.
 //! - AC 5: without `SECRETS_ENCRYPTION_KEYS`, a `PUT` with an `api_key` answers
 //!   `503 encryption-not-configured` and the table holds no row with the key in any form.
+//! - S9c: a `PUT` that changes `provider` or `base_url` without an `api_key` answers
+//!   `422 api_key.required` for a provider that needs a key and stores nothing, and removes the
+//!   stored key for `ollama`; a model-only change keeps it.
 //! - ADR 0003 §6: the API refuses to start when a stored key names an unconfigured key version.
 
 mod common;
@@ -105,7 +108,7 @@ async fn owners_and_admins_manage_the_configuration_and_never_see_the_key() {
     assert!(!stored.contains(KEY), "{stored}");
     assert!(!stored.contains(&hex(KEY)), "{stored}");
 
-    // Admins read and save too; the key stays when it is left out.
+    // Admins read and save too; the key stays when it is left out and the endpoint is the same.
     let read = call(&app.router, "GET", PATH, &admin, None).await;
     assert_eq!(read.status, 200, "{}", read.text);
     assert_no_key(&read);
@@ -116,12 +119,17 @@ async fn owners_and_admins_manage_the_configuration_and_never_see_the_key() {
         "PUT",
         PATH,
         &admin,
-        Some(json!({ "provider": "openai-compatible", "model": "gpt-y" })),
+        Some(json!({
+            "provider": "openai-compatible",
+            "base_url": "https://llm.example.com/v1",
+            "model": "gpt-y",
+        })),
     )
     .await;
     assert_eq!(kept.status, 200, "{}", kept.text);
     assert_eq!(kept.json()["api_key_set"], true);
-    assert_eq!(kept.json()["base_url"], Value::Null);
+    assert_eq!(kept.json()["base_url"], "https://llm.example.com/v1");
+    assert_eq!(kept.json()["model"], "gpt-y");
     assert_eq!(kept.json()["embedding_model"], Value::Null);
     assert_eq!(kept.json()["updated_by"], org.admin.to_string());
     let after = rows(&app.pool).await;
@@ -374,4 +382,88 @@ fn invalid_encryption_settings_fail_without_printing_them() {
         Some(1)
     );
     assert!(!format!("{config:?}").contains(&good[2..]));
+}
+
+/// S9c: a stored key is only ever sent to the endpoint it was saved for.
+#[tokio::test]
+async fn changing_the_endpoint_requires_the_key_again() {
+    let app = AuthApp::new().await;
+    let org = org(&app.pool, "llm-endpoint").await;
+    let owner = session_for(&app.pool, org.id, org.owner).await;
+    let saved = call(
+        &app.router,
+        "PUT",
+        PATH,
+        &owner,
+        Some(full("openai-compatible", Some(KEY))),
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", saved.text);
+    let before = rows(&app.pool).await;
+
+    let changes = [
+        json!({ "provider": "openai-compatible", "base_url": "https://attacker.example.net/v1", "model": "gpt-x" }),
+        json!({ "provider": "openai-compatible", "model": "gpt-x" }),
+        json!({ "provider": "openai-compatible", "base_url": null, "model": "gpt-x", "api_key": null }),
+        json!({ "provider": "anthropic", "base_url": "https://llm.example.com/v1", "model": "gpt-x" }),
+    ];
+    for change in changes {
+        let response = call(&app.router, "PUT", PATH, &owner, Some(change.clone())).await;
+        response.assert_problem(
+            "urn:talvoro:problem:validation-failed",
+            "Validation Failed",
+            422,
+            PATH,
+        );
+        let errors = &response.json()["errors"];
+        assert_eq!(errors.as_array().map(Vec::len), Some(1), "{change}");
+        assert_eq!(errors[0]["pointer"], "/api_key", "{change}");
+        assert_eq!(errors[0]["code"], "api_key.required", "{change}");
+        assert!(!response.text.contains(KEY), "{}", response.text);
+        assert_eq!(rows(&app.pool).await, before, "{change}");
+    }
+    let read = call(&app.router, "GET", PATH, &owner, None).await;
+    assert_eq!(read.json()["api_key_set"], true);
+    assert_eq!(read.json()["base_url"], "https://llm.example.com/v1");
+
+    // Only what normalization removes: the same endpoint, the key stays.
+    let same = call(
+        &app.router,
+        "PUT",
+        PATH,
+        &owner,
+        Some(json!({ "provider": "openai-compatible", "base_url": "  https://llm.example.com/v1/ ", "model": "gpt-z", "embedding_model": "embed-z" })),
+    )
+    .await;
+    assert_eq!(same.status, 200, "{}", same.text);
+    assert_eq!(same.json()["api_key_set"], true);
+    assert_eq!(ciphertext(&rows(&app.pool).await), ciphertext(&before));
+
+    // A new endpoint with its key stores that key.
+    let rekeyed = call(
+        &app.router,
+        "PUT",
+        PATH,
+        &owner,
+        Some(json!({ "provider": "anthropic", "model": "claude-x", "api_key": "sk-new-PLANTED-91b2" })),
+    )
+    .await;
+    assert_eq!(rekeyed.status, 200, "{}", rekeyed.text);
+    assert_eq!(rekeyed.json()["api_key_set"], true);
+    assert_ne!(ciphertext(&rows(&app.pool).await), ciphertext(&before));
+
+    // `ollama` needs no key: the change succeeds and the stored key is removed.
+    let local = call(
+        &app.router,
+        "PUT",
+        PATH,
+        &owner,
+        Some(json!({ "provider": "ollama", "base_url": "http://ollama.internal:11434", "model": "llama" })),
+    )
+    .await;
+    assert_eq!(local.status, 200, "{}", local.text);
+    assert_eq!(local.json()["api_key_set"], false);
+    let read = call(&app.router, "GET", PATH, &owner, None).await;
+    assert_eq!(read.json()["api_key_set"], false);
+    assert_eq!(ciphertext(&rows(&app.pool).await), ["null"]);
 }
