@@ -19,9 +19,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use ats_api::openapi;
+use ats_core::candidates::effective_profile;
+use ats_core::country_packs::{CountryCode, NoticeKind, NoticeLocale};
 use ats_core::email::{
     BoxFuture, EmailError, EmailSender, OutboundEmail, RecordingEmailSender, SentEmail,
 };
+use ats_core::ids::PortalLinkId;
+use ats_core::portal::emails::{self, PortalEmail, PortalEmailKind};
 use ats_core::portal::throttle::address_counter_key;
 use ats_core::testing;
 use axum::body::Body;
@@ -156,6 +160,39 @@ async fn a_link_arrives_by_its_message_id_and_opens_one_session_once() {
     common::team::assert_problem(&gone, 401, "unauthenticated");
 }
 
+/// The subject of the privacy notice email for `organization_name` in `locale`, from the email
+/// template itself, so the test holds no candidate-facing text.
+fn notice_email_subject(organization_name: &str, locale: NoticeLocale) -> String {
+    emails::build(&PortalEmail {
+        kind: PortalEmailKind::PrivacyNotice,
+        link_id: PortalLinkId::new(),
+        to: "candidate@example.com",
+        locale,
+        organization_name,
+        business_unit_name: "unit",
+        link: "https://ats.example.com/privacy/acme/open#token=x",
+        expires_at: jiff::Timestamp::UNIX_EPOCH,
+        notice: Some("notice"),
+        message_id: "notice@ats.example.com",
+    })
+    .expect("a valid privacy notice email")
+    .subject()
+    .to_owned()
+}
+
+/// The first heading of the `br` pack's privacy notice in `locale`.
+fn br_privacy_notice_heading(locale: NoticeLocale) -> String {
+    let unit = CountryCode::parse("BR").expect("BR is a country code");
+    effective_profile(unit, None)
+        .notices
+        .get(NoticeKind::Privacy, locale)
+        .template()
+        .lines()
+        .find(|line| line.starts_with("# "))
+        .expect("the privacy notice has a heading")
+        .to_owned()
+}
+
 #[tokio::test]
 async fn creating_a_candidate_emails_the_privacy_notice_with_a_working_link() {
     let sender = MailpitSender::new();
@@ -178,16 +215,19 @@ async fn creating_a_candidate_emails_the_privacy_notice_with_a_working_link() {
         .mailpit
         .find_by_message_id(&message_id, MAIL_WAIT)
         .await;
+    // The subject and the notice are the candidate's locale, `pt-BR`, never the default.
     assert_eq!(
         message.subject,
-        "Como acme Inc. trata os seus dados pessoais"
+        notice_email_subject("acme Inc.", NoticeLocale::PtBr)
+    );
+    assert_ne!(
+        message.subject,
+        notice_email_subject("acme Inc.", NoticeLocale::EnUs)
     );
     // The `br` pack's privacy notice in the candidate's locale, filled for this controller.
-    assert!(
-        message.text.contains("Aviso de privacidade"),
-        "{}",
-        message.text
-    );
+    let heading = br_privacy_notice_heading(NoticeLocale::PtBr);
+    assert_ne!(heading, br_privacy_notice_heading(NoticeLocale::EnUs));
+    assert!(message.text.contains(&heading), "{}", message.text);
     let token = link_token(&message.text, &open_path("acme"));
     let opened = redeem(&app.router, &token).await;
     assert_eq!(opened.status, 200, "{}", opened.text);

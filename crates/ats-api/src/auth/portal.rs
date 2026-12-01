@@ -50,8 +50,10 @@ pub fn portal_token(headers: &HeaderMap) -> Option<SessionToken> {
         .and_then(|(_, value)| SessionToken::from_cookie_value(value.trim()))
 }
 
-/// The signed-in candidate of a portal request. The only way a portal handler opens a
-/// [`TenantTx`].
+/// The signed-in candidate of a portal request, read from the portal cookie. Every portal
+/// handler that serves a signed-in candidate opens its [`TenantTx`] through it. The one
+/// exception is sign-in, `POST /v1/portal/sessions`: the request carries no cookie yet, so it
+/// opens the transaction for the session it has just created.
 #[derive(Debug, Clone)]
 pub struct PortalContext {
     pub principal: PortalPrincipal,

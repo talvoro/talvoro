@@ -589,6 +589,8 @@ pub async fn create_portal_session(
         trace_id = trace,
         "security event"
     );
+    // No `PortalContext` here: the request carries no portal cookie yet, so the transaction is
+    // bound to the session `links::redeem` has just created.
     let mut tx = ats_core::tenancy::TenantTx::begin(&state.pool, principal.scope()).await?;
     let me = overview::overview(&mut tx, principal, now, public_origin(&state))
         .await?
@@ -625,6 +627,8 @@ pub async fn delete_current_portal_session(
     request_id: Option<Extension<RequestId>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    // Not the `PortalContext` extractor: sign-out answers `204` and clears the cookie even
+    // without a valid portal session, where the extractor would answer `401`.
     if let Some(ctx) = optional_portal_session(&headers, &state).await? {
         ats_core::portal::sessions::end(&state.pool, &ctx.principal).await?;
         tracing::info!(
