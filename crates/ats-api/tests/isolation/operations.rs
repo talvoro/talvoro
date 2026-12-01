@@ -14,10 +14,16 @@
 //! after each request. Operations are enumerated from the document, and [`plans`] must have a
 //! request builder for each one: the property fails for an operation without one, so a later
 //! slice cannot add a route without extending it. Builders put foreign IDs wherever an operation
-//! takes one, in the path and in the body (membership units, invitation memberships, and key
-//! grants, as those operations arrive).
+//! takes one, in the path and in the body (membership units and invitation memberships since
+//! ATS-001 S6; key grants when API keys arrive).
+//!
+//! Since ATS-001 S6 (AC 10) the generated organizations also hold pending invitations with
+//! memberships and password reset tokens, so the digest compares rows of `invitations`,
+//! `invitation_memberships`, and `password_reset_tokens` too, and the team, invitation, password,
+//! and member directory operations are called with the other organization's IDs.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use ats_api::openapi;
@@ -82,7 +88,8 @@ impl Plan {
 }
 
 /// Every ID of the target organization a request could name: its units (archived ones too),
-/// and, as IDs of the wrong kind, the organization and its users.
+/// its first user, and its invitations; each also stands in as an ID of the wrong kind, with the
+/// organization's own ID.
 fn foreign_ids(target: &Tenant) -> Vec<String> {
     let mut ids: Vec<String> = target
         .units
@@ -91,23 +98,34 @@ fn foreign_ids(target: &Tenant) -> Vec<String> {
         .collect();
     ids.push(target.id.to_string());
     ids.extend(target.users.iter().take(1).map(|user| user.id.to_string()));
+    ids.extend(target.invitations.iter().map(|i| i.id.to_string()));
     ids
 }
 
-/// The requests for one documented operation, or `None` when it has no builder.
-fn plans(method: &str, path: &str, target: &Tenant, n: u32) -> Option<Vec<Plan>> {
-    let per_foreign = |method: &'static str, suffix: &str, body: Option<Value>| {
+/// A token that names nothing.
+const UNKNOWN_TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+/// The requests for one documented operation, or `None` when it has no builder. `own` is the
+/// caller's organization, for operations that take a foreign ID in the body next to an own ID in
+/// the path.
+fn plans(method: &str, path: &str, own: &Tenant, target: &Tenant, n: u32) -> Option<Vec<Plan>> {
+    let under = |prefix: &str, method: &'static str, suffix: &str, body: Option<Value>| {
         foreign_ids(target)
             .into_iter()
-            .map(|id| {
-                Plan::foreign(
-                    method,
-                    format!("/v1/business-units/{id}{suffix}"),
-                    body.clone(),
-                )
-            })
+            .map(|id| Plan::foreign(method, format!("{prefix}/{id}{suffix}"), body.clone()))
             .collect::<Vec<_>>()
     };
+    let per_foreign = |method: &'static str, suffix: &str, body: Option<Value>| {
+        under("/v1/business-units", method, suffix, body)
+    };
+    // Every foreign ID as the unit of a membership in a body.
+    let foreign_memberships = || {
+        foreign_ids(target)
+            .into_iter()
+            .map(|id| json!([{ "business_unit_id": id, "role": "recruiter" }]))
+            .collect::<Vec<_>>()
+    };
+    let email = format!("invitee-{n}-{}@example.com", uuid::Uuid::new_v4().simple());
     let plans = match (method, path) {
         ("get", "/healthz") => vec![Plan::own("GET", "/healthz", None)],
         ("get", "/readyz") => vec![Plan::own("GET", "/readyz", None)],
@@ -158,6 +176,114 @@ fn plans(method: &str, path: &str, target: &Tenant, n: u32) -> Option<Vec<Plan>>
         }
         ("post", "/v1/business-units/{business_unit_id}/unarchive") => {
             per_foreign("POST", "/unarchive", None)
+        }
+        ("get", "/v1/business-units/{business_unit_id}/members") => {
+            per_foreign("GET", "/members", None)
+        }
+        // A wrong current password: `401`; only the login throttle (no tenant table) changes.
+        ("post", "/v1/me/password") => vec![Plan::own(
+            "POST",
+            "/v1/me/password",
+            Some(json!({
+                "current_password": "not the password at all",
+                "new_password": "a long new password",
+            })),
+        )],
+        // A reset for an address the other organization does not have: `202`, nothing of it
+        // changes. (A reset for one of its users would rightly store a token there.)
+        ("post", "/v1/auth/password-reset") => vec![Plan::own(
+            "POST",
+            "/v1/auth/password-reset",
+            Some(json!({ "organization_slug": target.slug, "email": email })),
+        )],
+        ("post", "/v1/auth/password-reset/confirm") => vec![Plan::own(
+            "POST",
+            "/v1/auth/password-reset/confirm",
+            Some(json!({ "token": UNKNOWN_TOKEN, "new_password": "a long new password" })),
+        )],
+        ("get", "/v1/invitations") => vec![Plan::own("GET", "/v1/invitations", None)],
+        ("post", "/v1/invitations") => {
+            let mut plans: Vec<Plan> = foreign_memberships()
+                .into_iter()
+                .map(|memberships| {
+                    Plan::foreign(
+                        "POST",
+                        "/v1/invitations",
+                        Some(json!({
+                            "email": email,
+                            "org_role": "member",
+                            "memberships": memberships,
+                        })),
+                    )
+                })
+                .collect();
+            plans.push(Plan::own(
+                "POST",
+                "/v1/invitations",
+                Some(json!({ "email": email, "org_role": "member" })),
+            ));
+            plans
+        }
+        ("post", "/v1/invitations/{invitation_id}/resend") => {
+            under("/v1/invitations", "POST", "/resend", None)
+        }
+        ("delete", "/v1/invitations/{invitation_id}") => {
+            under("/v1/invitations", "DELETE", "", None)
+        }
+        // Looking up the other organization's real token is read-only; an unknown one is `400`.
+        ("post", "/v1/invitations/lookup") => {
+            let mut plans = vec![Plan::own(
+                "POST",
+                "/v1/invitations/lookup",
+                Some(json!({ "token": UNKNOWN_TOKEN })),
+            )];
+            plans.extend(target.invitations.iter().take(1).map(|invitation| {
+                Plan::own(
+                    "POST",
+                    "/v1/invitations/lookup",
+                    Some(json!({ "token": invitation.token })),
+                )
+            }));
+            plans
+        }
+        // Accepting an unknown token: `400`, and no user appears anywhere.
+        ("post", "/v1/invitations/accept") => vec![Plan::own(
+            "POST",
+            "/v1/invitations/accept",
+            Some(json!({
+                "token": UNKNOWN_TOKEN,
+                "display_name": "Someone",
+                "password": "a long new password",
+            })),
+        )],
+        ("get", "/v1/users") => vec![
+            Plan::own("GET", "/v1/users", None),
+            Plan::own("GET", "/v1/users?status=deactivated", None),
+        ],
+        ("patch", "/v1/users/{user_id}") => under(
+            "/v1/users",
+            "PATCH",
+            "",
+            Some(json!({ "display_name": "Taken over", "org_role": "admin" })),
+        ),
+        ("put", "/v1/users/{user_id}/memberships") => {
+            // A foreign user, and an own user with foreign units in the body.
+            let mut plans = under("/v1/users", "PUT", "/memberships", Some(json!([])));
+            let own_user = own.users[0].id;
+            plans.extend(foreign_memberships().into_iter().map(|memberships| {
+                Plan::foreign(
+                    "PUT",
+                    format!("/v1/users/{own_user}/memberships"),
+                    Some(memberships),
+                )
+            }));
+            plans
+        }
+        ("post", "/v1/users/{user_id}/deactivate") => {
+            under("/v1/users", "POST", "/deactivate", None)
+        }
+        ("post", "/v1/users/{user_id}/reactivate") => {
+            under("/v1/users", "POST", "/reactivate", None)
         }
         _ => return None,
     };
@@ -215,7 +341,7 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
         .collect();
 
     for (method, path) in documented_operations() {
-        let plans = plans(method, &path, target, n)
+        let plans = plans(method, &path, own, target, n)
             .unwrap_or_else(|| panic!("no request builder for {method} {path}"));
         assert!(!plans.is_empty(), "{method} {path}");
         for plan in plans {
@@ -226,6 +352,8 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
                 &next_peer(),
             );
             let response = common::send(&app.router, request).await;
+            // A password reset request finishes in the background.
+            app.background.idle().await;
             let after = ats_core::testing::tenant_digest(&app.pool).await;
             let what = format!(
                 "{} {} as {:?} with {:?}: {} {}",
@@ -281,8 +409,20 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
 /// row-level security.
 pub fn check(cases: u32) {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let app = runtime.block_on(AuthApp::new());
+    let email = Arc::new(ats_core::email::RecordingEmailSender::new());
+    let app = runtime.block_on(AuthApp::with_email(email));
     runtime.block_on(common::assert_rls_applies(&app.pool));
+    // The digest covers the S6 tables: invitations, their memberships, and reset tokens.
+    let tables = runtime.block_on(ats_core::testing::tenant_tables(&app.pool));
+    for table in [
+        "invitations",
+        "invitation_memberships",
+        "password_reset_tokens",
+        "business_unit_memberships",
+        "sessions",
+    ] {
+        assert!(tables.contains(&table.to_owned()), "{table} in {tables:?}");
+    }
     let mut runner = TestRunner::new(Config {
         cases,
         failure_persistence: None,
@@ -301,9 +441,9 @@ pub fn check(cases: u32) {
 
 #[test]
 fn every_documented_operation_has_a_request_builder() {
-    let target = Tenant {
+    let tenant = |slug: &str| Tenant {
         id: ats_core::ids::OrganizationId::new(),
-        slug: "target".to_owned(),
+        slug: slug.to_owned(),
         units: vec![world::Unit {
             id: ats_core::ids::BusinessUnitId::new(),
             archived: false,
@@ -311,14 +451,19 @@ fn every_documented_operation_has_a_request_builder() {
         }],
         users: vec![world::User {
             id: ats_core::ids::UserId::new(),
-            email: "t@example.com".to_owned(),
+            email: format!("{slug}@example.com"),
             role: ats_core::auth::OrgRole::Owner,
             memberships: Default::default(),
         }],
+        invitations: vec![world::Invitation {
+            id: ats_core::ids::InvitationId::new(),
+            token: UNKNOWN_TOKEN.to_owned(),
+        }],
     };
+    let (own, target) = (tenant("own"), tenant("target"));
     let missing: Vec<_> = documented_operations()
         .into_iter()
-        .filter(|(method, path)| plans(method, path, &target, 0).is_none())
+        .filter(|(method, path)| plans(method, path, &own, &target, 0).is_none())
         .collect();
     assert!(
         missing.is_empty(),

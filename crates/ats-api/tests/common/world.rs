@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ats_core::auth::OrgRole;
 use ats_core::auth::permissions::BusinessUnitRole;
-use ats_core::ids::{BusinessUnitId, OrganizationId, UserId};
+use ats_core::ids::{BusinessUnitId, InvitationId, OrganizationId, UserId};
 use ats_core::testing;
 use proptest::prelude::*;
 use sqlx::PgPool;
@@ -24,9 +24,20 @@ pub struct UserSpec {
 }
 
 #[derive(Debug, Clone)]
+pub struct InvitationSpec {
+    pub role: OrgRole,
+    /// (unit index, role), for member invitations only. Indices wrap around the tenant's units.
+    pub memberships: Vec<(usize, BusinessUnitRole)>,
+}
+
+#[derive(Debug, Clone)]
 pub struct TenantSpec {
     pub units: Vec<UnitSpec>,
     pub users: Vec<UserSpec>,
+    /// Pending invitations, sent by the first user.
+    pub invitations: Vec<InvitationSpec>,
+    /// Whether the first user has an unused password reset token.
+    pub reset_token: bool,
 }
 
 pub fn org_role() -> impl Strategy<Value = OrgRole> {
@@ -47,8 +58,16 @@ pub fn tenant() -> impl Strategy<Value = TenantSpec> {
             ),
             1..=4,
         ),
+        prop::collection::vec(
+            (
+                org_role(),
+                prop::collection::vec((0usize..3, unit_role()), 0..=2),
+            ),
+            0..=2,
+        ),
+        any::<bool>(),
     )
-        .prop_map(|(units, users)| TenantSpec {
+        .prop_map(|(units, users, invitations, reset_token)| TenantSpec {
             units: units
                 .into_iter()
                 .enumerate()
@@ -62,6 +81,11 @@ pub fn tenant() -> impl Strategy<Value = TenantSpec> {
                 .into_iter()
                 .map(|(role, memberships)| UserSpec { role, memberships })
                 .collect(),
+            invitations: invitations
+                .into_iter()
+                .map(|(role, memberships)| InvitationSpec { role, memberships })
+                .collect(),
+            reset_token,
         })
 }
 
@@ -81,11 +105,19 @@ pub struct User {
 }
 
 #[derive(Debug, Clone)]
+pub struct Invitation {
+    pub id: InvitationId,
+    /// The link token, as the invited person received it.
+    pub token: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct Tenant {
     pub id: OrganizationId,
     pub slug: String,
     pub units: Vec<Unit>,
     pub users: Vec<User>,
+    pub invitations: Vec<Invitation>,
 }
 
 impl Tenant {
@@ -94,6 +126,7 @@ impl Tenant {
         let mut ids = BTreeSet::from([self.id.to_string()]);
         ids.extend(self.units.iter().map(|unit| unit.id.to_string()));
         ids.extend(self.users.iter().map(|user| user.id.to_string()));
+        ids.extend(self.invitations.iter().map(|i| i.id.to_string()));
         ids
     }
 }
@@ -144,10 +177,44 @@ pub async fn create(pool: &PgPool, spec: &TenantSpec) -> Tenant {
             memberships,
         });
     }
+    let now = super::start_time();
+    let mut invitations = Vec::new();
+    for spec in &spec.invitations {
+        let memberships: Vec<_> = match spec.role {
+            OrgRole::Member => spec
+                .memberships
+                .iter()
+                .map(|&(index, role)| {
+                    let unit = &units[index % units.len()];
+                    let role = if role == BusinessUnitRole::ClientReviewer && !unit.external {
+                        BusinessUnitRole::Recruiter
+                    } else {
+                        role
+                    };
+                    (unit.id, role)
+                })
+                .collect::<BTreeMap<_, _>>()
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
+        let email = format!("{}@example.com", uuid::Uuid::new_v4().simple());
+        let (invitation_id, token) =
+            testing::insert_invitation(pool, id, users[0].id, &email, spec.role, &memberships, now)
+                .await;
+        invitations.push(Invitation {
+            id: invitation_id,
+            token: token.expose().to_owned(),
+        });
+    }
+    if spec.reset_token {
+        testing::insert_password_reset(pool, id, users[0].id, now).await;
+    }
     Tenant {
         id,
         slug,
         units,
         users,
+        invitations,
     }
 }

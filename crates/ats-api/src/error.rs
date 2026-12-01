@@ -107,6 +107,13 @@ pub enum ApiError {
     /// unit (spec §4).
     #[error("forbidden")]
     Forbidden,
+    /// The request needs an Enterprise feature and this is the Community build (ADR 0003 §5).
+    #[error("enterprise feature")]
+    EnterpriseFeature,
+    /// An invitation or password reset token that is unknown, expired, used, or revoked. One
+    /// type for every cause (spec §4).
+    #[error("invalid token")]
+    InvalidToken,
     /// The request breaks an invariant. `detail` says which, in `en-US`, and never echoes a
     /// submitted value.
     #[error("conflict")]
@@ -163,6 +170,8 @@ impl ApiError {
             Self::InvalidCredentials => &INVALID_CREDENTIALS,
             Self::CsrfRejected => &CSRF_REJECTED,
             Self::Forbidden => &FORBIDDEN,
+            Self::EnterpriseFeature => &ENTERPRISE_FEATURE,
+            Self::InvalidToken => &INVALID_TOKEN,
             Self::Conflict { .. } => &CONFLICT,
             Self::RateLimited { .. } => &RATE_LIMITED,
             Self::BudgetExhausted { .. } => &BUDGET_EXHAUSTED,
@@ -305,6 +314,10 @@ kinds! {
         "The request did not come from this application's origin.";
     FORBIDDEN: "forbidden", FORBIDDEN, "Forbidden",
         "Your role does not allow this in this organization or business unit.";
+    ENTERPRISE_FEATURE: "enterprise-feature", FORBIDDEN, "Enterprise Feature",
+        "This feature is available in the Enterprise Edition only.";
+    INVALID_TOKEN: "invalid-token", BAD_REQUEST, "Invalid Token",
+        "The link is not valid. It may have expired, been used, or been replaced by a newer one.";
     CONFLICT: "conflict", CONFLICT, "Conflict",
         "The request conflicts with the current state of the resource.";
     RATE_LIMITED: "rate-limited", TOO_MANY_REQUESTS, "Rate Limited",

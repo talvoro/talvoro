@@ -78,6 +78,23 @@ pub(crate) fn unit_role_name(role: BusinessUnitRole) -> BusinessUnitRoleName {
     }
 }
 
+pub(crate) fn org_role(name: OrgRoleName) -> OrgRole {
+    match name {
+        OrgRoleName::Owner => OrgRole::Owner,
+        OrgRoleName::Admin => OrgRole::Admin,
+        OrgRoleName::Member => OrgRole::Member,
+    }
+}
+
+pub(crate) fn unit_role(name: BusinessUnitRoleName) -> BusinessUnitRole {
+    match name {
+        BusinessUnitRoleName::Recruiter => BusinessUnitRole::Recruiter,
+        BusinessUnitRoleName::HiringManager => BusinessUnitRole::HiringManager,
+        BusinessUnitRoleName::Interviewer => BusinessUnitRole::Interviewer,
+        BusinessUnitRoleName::ClientReviewer => BusinessUnitRole::ClientReviewer,
+    }
+}
+
 pub(crate) fn edition_name(edition: Edition) -> EditionName {
     match edition {
         Edition::Community => EditionName::Community,

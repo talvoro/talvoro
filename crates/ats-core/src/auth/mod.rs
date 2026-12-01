@@ -3,14 +3,19 @@
 //! - [`sign_in`]: organization slug, email, and password sign-in with login throttling.
 //! - [`sessions`]: server-side sessions; looking one up by its cookie token.
 //! - [`bootstrap`]: the operator command that creates an organization and its owner.
-//! - [`cleanup`]: deletes expired sessions and throttling windows.
+//! - [`invitations`]: looking up and accepting an invitation by its token.
+//! - [`password_reset`]: requesting and confirming a password reset by email.
+//! - [`cleanup`]: deletes expired sessions, reset tokens, and throttling windows.
 //!
 //! The functions that run before the tenant is known are the system-scope functions of
 //! ADR 0003 §1; everything after runs in a [`crate::tenancy::TenantTx`].
 
 pub mod bootstrap;
 pub mod cleanup;
+pub mod invitations;
+pub mod link_token;
 pub mod password;
+pub mod password_reset;
 pub mod permissions;
 pub mod sessions;
 pub mod sign_in;

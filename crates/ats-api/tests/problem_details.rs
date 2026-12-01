@@ -48,6 +48,8 @@ async fn variant(Path(name): Path<String>) -> Result<(), ApiError> {
             FieldError::with_code("/tax_id", "tax_id.invalid_checksum", "Wrong check digits."),
         ]),
         "forbidden" => ApiError::Forbidden,
+        "enterprise-feature" => ApiError::EnterpriseFeature,
+        "invalid-token" => ApiError::InvalidToken,
         "conflict" => ApiError::Conflict {
             detail: "Archiving the last active business unit is not allowed.",
         },
@@ -95,6 +97,8 @@ async fn every_api_error_variant_has_its_documented_type_title_and_status() {
         ("payload-too-large", "Payload Too Large", 413),
         ("validation-failed", "Validation Failed", 422),
         ("forbidden", "Forbidden", 403),
+        ("enterprise-feature", "Enterprise Feature", 403),
+        ("invalid-token", "Invalid Token", 400),
         ("conflict", "Conflict", 409),
         ("rate-limited", "Rate Limited", 429),
         ("budget-exhausted", "Budget Exhausted", 429),

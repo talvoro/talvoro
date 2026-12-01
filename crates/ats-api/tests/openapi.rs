@@ -261,3 +261,63 @@ async fn unknown_routes_and_methods_still_get_problem_details() {
         "/openapi.json",
     );
 }
+
+/// The request body schema of an operation, resolved through `$ref`.
+fn request_schema<'a>(doc: &'a Value, operation: &'a Value) -> &'a Value {
+    let schema = &operation["requestBody"]["content"]["application/json"]["schema"];
+    match schema["$ref"].as_str() {
+        Some(reference) => {
+            let name = reference.trim_start_matches("#/components/schemas/");
+            &doc["components"]["schemas"][name]
+        }
+        None => schema,
+    }
+}
+
+/// ATS-001 S6 AC 7: no operation takes a token in a query string, where it would land in proxy
+/// and access logs. Invitation and reset tokens travel in request bodies.
+#[test]
+fn no_operation_takes_a_token_in_a_query_string() {
+    let doc = document();
+    for (path, method, operation) in operations(&doc) {
+        assert!(!path.contains('?'), "{method} {path}");
+        for parameter in operation["parameters"].as_array().into_iter().flatten() {
+            if parameter["in"] == "query" {
+                let name = parameter["name"].as_str().unwrap().to_lowercase();
+                assert!(
+                    !name.contains("token"),
+                    "{method} {path} takes `{name}` in its query string"
+                );
+            }
+        }
+        if path.starts_with("/v1/invitations") || path.starts_with("/v1/auth/password-reset") {
+            assert!(
+                operation["parameters"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .all(|p| p["in"] != "query"),
+                "{method} {path} has a query parameter"
+            );
+        }
+    }
+    for path in [
+        "/v1/invitations/lookup",
+        "/v1/invitations/accept",
+        "/v1/auth/password-reset/confirm",
+    ] {
+        let operation = &doc["paths"][path]["post"];
+        let schema = request_schema(&doc, operation);
+        assert_eq!(
+            schema["properties"]["token"]["type"], "string",
+            "{path}: {schema}"
+        );
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from("token")),
+            "{path}"
+        );
+    }
+}

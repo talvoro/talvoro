@@ -1,6 +1,30 @@
 {
   "components": {
     "schemas": {
+      "AcceptInvitation": {
+        "additionalProperties": false,
+        "description": "Accepting an invitation.",
+        "properties": {
+          "display_name": {
+            "description": "1 to 120 characters after trimming.",
+            "type": "string"
+          },
+          "password": {
+            "description": "12 to 128 characters, not trimmed, not the email address.",
+            "type": "string"
+          },
+          "token": {
+            "description": "From the link's fragment.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "display_name",
+          "password"
+        ],
+        "type": "object"
+      },
       "BrandingConfigBody": {
         "additionalProperties": false,
         "description": "A business unit's branding. Every member is optional; unknown members are rejected.",
@@ -263,6 +287,32 @@
         ],
         "type": "object"
       },
+      "CreateInvitation": {
+        "additionalProperties": false,
+        "description": "A new invitation.",
+        "properties": {
+          "email": {
+            "description": "Trimmed and compared case-insensitively.",
+            "type": "string"
+          },
+          "memberships": {
+            "description": "For `member` invitations: the business unit roles the person gets. Default none.",
+            "items": {
+              "$ref": "#/components/schemas/MembershipBody"
+            },
+            "type": "array"
+          },
+          "org_role": {
+            "$ref": "#/components/schemas/OrgRoleName",
+            "description": "Inviting an owner needs `owners.manage`."
+          }
+        },
+        "required": [
+          "email",
+          "org_role"
+        ],
+        "type": "object"
+      },
       "DistanceUnitName": {
         "description": "A distance unit.",
         "enum": [
@@ -305,6 +355,111 @@
         "description": "The file's bytes.",
         "format": "binary",
         "type": "string"
+      },
+      "InvitationBody": {
+        "description": "An invitation to join the caller's organization. Never the token.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "expired": {
+            "description": "The link has expired; resending it gives a new one.",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "invited_by": {
+            "description": "The user who sent it.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "memberships": {
+            "description": "The memberships the person gets on acceptance; empty for owners and admins.",
+            "items": {
+              "$ref": "#/components/schemas/MembershipBody"
+            },
+            "type": "array"
+          },
+          "org_role": {
+            "$ref": "#/components/schemas/OrgRoleName"
+          },
+          "sent_at": {
+            "description": "When the current link was sent.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "org_role",
+          "memberships",
+          "invited_by",
+          "created_at",
+          "sent_at",
+          "expires_at",
+          "expired"
+        ],
+        "type": "object"
+      },
+      "InvitationList": {
+        "description": "Pending invitations.",
+        "properties": {
+          "invitations": {
+            "description": "Newest first. Expired ones are included, marked `expired`.",
+            "items": {
+              "$ref": "#/components/schemas/InvitationBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "invitations"
+        ],
+        "type": "object"
+      },
+      "InvitationLookup": {
+        "additionalProperties": false,
+        "description": "An invitation token, from the link's fragment.",
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
+      "InvitationPreviewBody": {
+        "description": "What an invitation link is for.",
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "organization_name": {
+            "type": "string"
+          },
+          "organization_slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "organization_name",
+          "organization_slug",
+          "email"
+        ],
+        "type": "object"
       },
       "LiveStatus": {
         "enum": [
@@ -481,6 +636,91 @@
         ],
         "type": "object"
       },
+      "MemberAccess": {
+        "description": "How a person can act in one business unit.",
+        "enum": [
+          "organization",
+          "recruiter",
+          "hiring_manager",
+          "interviewer",
+          "client_reviewer"
+        ],
+        "type": "string"
+      },
+      "MemberBody": {
+        "description": "A person who can act in the business unit.",
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/MemberAccess"
+          },
+          "display_name": {
+            "description": "`null` when masked for the caller (listed in `masked_fields`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "description": "`null` when masked for the caller (listed in `masked_fields`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "masked_fields": {
+            "description": "The fields masked for the caller. Always empty in the Community Edition.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "user_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "access",
+          "masked_fields"
+        ],
+        "type": "object"
+      },
+      "MemberList": {
+        "description": "The member directory of one business unit.",
+        "properties": {
+          "members": {
+            "description": "By name.",
+            "items": {
+              "$ref": "#/components/schemas/MemberBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "members"
+        ],
+        "type": "object"
+      },
+      "MembershipBody": {
+        "additionalProperties": false,
+        "description": "One business unit role in one unit.",
+        "properties": {
+          "business_unit_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/BusinessUnitRoleName",
+            "description": "`client_reviewer` is Enterprise only, and only in an external-client unit."
+          }
+        },
+        "required": [
+          "business_unit_id",
+          "role"
+        ],
+        "type": "object"
+      },
       "OrgRoleName": {
         "description": "An organization role.",
         "enum": [
@@ -526,6 +766,62 @@
         },
         "required": [
           "id"
+        ],
+        "type": "object"
+      },
+      "PasswordChange": {
+        "additionalProperties": false,
+        "description": "A password change by the signed-in user.",
+        "properties": {
+          "current_password": {
+            "type": "string"
+          },
+          "new_password": {
+            "description": "12 to 128 characters, not trimmed, not the email address.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "type": "object"
+      },
+      "PasswordResetConfirmation": {
+        "additionalProperties": false,
+        "description": "A new password set with a reset link.",
+        "properties": {
+          "new_password": {
+            "description": "12 to 128 characters, not trimmed, not the email address.",
+            "type": "string"
+          },
+          "token": {
+            "description": "From the link's fragment.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "new_password"
+        ],
+        "type": "object"
+      },
+      "PasswordResetRequest": {
+        "additionalProperties": false,
+        "description": "A password reset request.",
+        "properties": {
+          "email": {
+            "description": "Compared case-insensitively after trimming.",
+            "type": "string"
+          },
+          "organization_slug": {
+            "description": "The organization's slug, as the user types it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organization_slug",
+          "email"
         ],
         "type": "object"
       },
@@ -776,6 +1072,94 @@
           "name"
         ],
         "type": "object"
+      },
+      "UpdateUser": {
+        "additionalProperties": false,
+        "description": "Changes to a user. A missing member keeps its value.",
+        "properties": {
+          "display_name": {
+            "description": "1 to 120 characters after trimming.",
+            "type": "string"
+          },
+          "org_role": {
+            "$ref": "#/components/schemas/OrgRoleName",
+            "description": "Making or changing an owner needs `owners.manage`. Promoting a member to `admin` or\n`owner` removes their memberships."
+          }
+        },
+        "type": "object"
+      },
+      "UserBody": {
+        "description": "A user of the caller's organization.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "last_sign_in_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "memberships": {
+            "description": "The user's memberships in the business units the caller can read. Empty for owners and\nadmins, who act in every unit.",
+            "items": {
+              "$ref": "#/components/schemas/MembershipBody"
+            },
+            "type": "array"
+          },
+          "org_role": {
+            "$ref": "#/components/schemas/OrgRoleName"
+          },
+          "status": {
+            "$ref": "#/components/schemas/UserStatusName"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "display_name",
+          "org_role",
+          "status",
+          "memberships",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "UserList": {
+        "description": "Users of the caller's organization.",
+        "properties": {
+          "users": {
+            "description": "By name.",
+            "items": {
+              "$ref": "#/components/schemas/UserBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "users"
+        ],
+        "type": "object"
+      },
+      "UserStatusName": {
+        "description": "A user's status.",
+        "enum": [
+          "active",
+          "deactivated"
+        ],
+        "type": "string"
       }
     }
   },
@@ -893,6 +1277,146 @@
         "summary": "Readiness: the database, the migrations, and the object store are ready.",
         "tags": [
           "health"
+        ]
+      }
+    },
+    "/v1/auth/password-reset": {
+      "post": {
+        "description": "When the organization has an active user with this email, a single-use link to\n`/auth/reset-password` that works for one hour is emailed, and any earlier link stops\nworking. At most 3 links per organization and email per hour. The response is the same\n`202` in every case. The request must carry `Origin` equal to the public origin.",
+        "operationId": "requestPasswordReset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordResetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted. The same empty response whether or not the account exists."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Code: `email.invalid`; or a field is missing, unknown, or of the wrong type."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Rate Limited: too many reset requests from this address (20 per hour).",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the limit resets.",
+                "schema": {
+                  "format": "int64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Request a password reset link.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/password-reset/confirm": {
+      "post": {
+        "description": "The link works once. Every session of the user ends; the user is not signed in. The request\nmust carry `Origin` equal to the public origin.",
+        "operationId": "confirmPasswordReset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordResetConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The password is set and every session of the user has ended."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid Token: the link is unknown, expired, used, or replaced by a newer one."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "CSRF Rejected: `Origin` is missing or not the public origin. Nothing changes and the link still works."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Codes: `new_password.too_short`, `new_password.too_long`, `new_password.equals_email`; or a field is missing, unknown, or of the wrong type. The link still works."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Set a new password with a reset link.",
+        "tags": [
+          "auth"
         ]
       }
     },
@@ -1452,6 +1976,80 @@
         ]
       }
     },
+    "/v1/business-units/{business_unit_id}/members": {
+      "get": {
+        "description": "The active people who can act in the unit: owners and admins (`access: organization`) and\nusers with a membership there (`access` is their role), by name. Needs `business_unit.read`\nin the unit.",
+        "operationId": "listBusinessUnitMembers",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberList"
+                }
+              }
+            },
+            "description": "The unit's members."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller may not read this unit."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such unit in the caller's organization, or it is archived and the caller lacks `business_units.manage`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "List a business unit's members.",
+        "tags": [
+          "business-units"
+        ]
+      }
+    },
     "/v1/business-units/{business_unit_id}/unarchive": {
       "post": {
         "description": "Needs `business_units.manage`. Unarchiving an active unit changes nothing.",
@@ -1659,6 +2257,491 @@
         ]
       }
     },
+    "/v1/invitations": {
+      "get": {
+        "description": "Invitations that are neither accepted nor revoked, newest first, including expired ones.\nNeeds `users.manage`.",
+        "operationId": "listInvitations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationList"
+                }
+              }
+            },
+            "description": "The pending invitations."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `users.manage`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "List pending invitations.",
+        "tags": [
+          "team"
+        ]
+      },
+      "post": {
+        "description": "Sends an email with a link that is valid for 7 days. A pending invitation to the same address\nis replaced. Needs `users.manage`, and `owners.manage` to invite an owner. Every business unit\nis looked up in the caller's organization first: a unit of another organization is `404`.",
+        "operationId": "createInvitation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInvitation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationBody"
+                }
+              }
+            },
+            "description": "The invitation; its email was sent."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: a business unit of a membership is not in the caller's organization."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Conflict: a user of this organization already has this email address."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Codes: `email.invalid`, `memberships.not_member`, `memberships.duplicate_unit`, `memberships.archived_unit`, `memberships.client_reviewer_not_external`; or a field is missing, unknown, or of the wrong type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Upstream Failed: the email service failed. Nothing was stored."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable: email sending is not configured. Nothing was stored."
+          }
+        },
+        "summary": "Invite a person.",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/v1/invitations/accept": {
+      "post": {
+        "description": "Creates the account with the invitation's role and memberships and signs it in: the response\nsets the `__Host-talvoro_session` cookie. Business units archived since the invitation was\nsent are left out. The request must carry `Origin` equal to the public origin.",
+        "operationId": "acceptInvitation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptInvitation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            },
+            "description": "The new account, signed in. The session cookie is set.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "The `__Host-talvoro_session` cookie.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid Token: the link is unknown, expired, accepted, revoked, or replaced by a newer one."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "CSRF Rejected: `Origin` is missing or not the public origin. Nothing changes and the invitation still works."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Conflict: a user of this organization has had this email address since the invitation was sent."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Codes: `display_name.invalid_length`, `display_name.control_characters`, `password.too_short`, `password.too_long`, `password.equals_email`; or a field is missing, unknown, or of the wrong type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Accept an invitation.",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/v1/invitations/lookup": {
+      "post": {
+        "description": "What an invitation link is for, before the person accepts it. The token travels in the body,\nnever in a query string. Changes nothing. The request must carry `Origin` equal to the public\norigin.",
+        "operationId": "lookUpInvitation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationLookup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationPreviewBody"
+                }
+              }
+            },
+            "description": "The organization and the invited address."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid Token: the link is unknown, expired, accepted, revoked, or replaced by a newer one."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed: a field is missing, unknown, or of the wrong type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Look up an invitation.",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/v1/invitations/{invitation_id}": {
+      "delete": {
+        "description": "Its link stops working at once. Needs `users.manage`, and `owners.manage` for an owner\ninvitation.",
+        "operationId": "revokeInvitation",
+        "parameters": [
+          {
+            "description": "The invitation's ID.",
+            "in": "path",
+            "name": "invitation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no pending invitation with this ID in the caller's organization."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Revoke an invitation.",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/v1/invitations/{invitation_id}/resend": {
+      "post": {
+        "description": "Sends a new link, valid for 7 days from now; the previous link stops working. Needs\n`users.manage`, and `owners.manage` for an owner invitation.",
+        "operationId": "resendInvitation",
+        "parameters": [
+          {
+            "description": "The invitation's ID.",
+            "in": "path",
+            "name": "invitation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationBody"
+                }
+              }
+            },
+            "description": "The invitation with its new expiry; the email was sent."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no pending invitation with this ID in the caller's organization."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Upstream Failed: the email service failed. The previous link still works."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable: email sending is not configured. The previous link still works."
+          }
+        },
+        "summary": "Resend an invitation.",
+        "tags": [
+          "team"
+        ]
+      }
+    },
     "/v1/me": {
       "get": {
         "description": "The user, their organization, the business units they can read, their permissions, and the\nbuild's edition.",
@@ -1696,6 +2779,91 @@
           }
         },
         "summary": "The signed-in user.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/me/password": {
+      "post": {
+        "description": "Needs the current password; a wrong one counts toward the sign-in limits of the user's\norganization and email, and of the client address. Every other session of the user ends;\nthis one stays.",
+        "operationId": "changePassword",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The password is changed; every other session of the user has ended."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended; or Invalid Credentials: the current password is wrong."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Codes: `new_password.too_short`, `new_password.too_long`, `new_password.equals_email`; or a field is missing, unknown, or of the wrong type."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Rate Limited: too many failed attempts for this account or from this address. The password was not checked.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the limit resets.",
+                "schema": {
+                  "format": "int64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Change the password.",
         "tags": [
           "auth"
         ]
@@ -1874,6 +3042,438 @@
           "roles"
         ]
       }
+    },
+    "/v1/users": {
+      "get": {
+        "description": "The users of the caller's organization by name, with their organization role, status, and\nthe memberships the caller can see. Needs `users.read`.",
+        "operationId": "listUsers",
+        "parameters": [
+          {
+            "description": "Only users with this status. Default: every user.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UserStatusName"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserList"
+                }
+              }
+            },
+            "description": "The users."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Malformed Request: a query parameter has the wrong value."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `users.read`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "List users.",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/v1/users/{user_id}": {
+      "patch": {
+        "description": "The display name and the organization role. Needs `users.manage`, and `owners.manage` when\nthe user is or becomes an owner. Promoting a member to `admin` or `owner` removes their\nmemberships; demoting to `member` leaves them with none until they are set.",
+        "operationId": "updateUser",
+        "parameters": [
+          {
+            "description": "The user's ID.",
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUser"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserBody"
+                }
+              }
+            },
+            "description": "The user after the change."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such user in the caller's organization."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Conflict: the change would leave the organization without an active owner."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Codes: `display_name.invalid_length`, `display_name.control_characters`; or a field is unknown or of the wrong type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Change a user.",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/v1/users/{user_id}/deactivate": {
+      "post": {
+        "description": "The user can no longer sign in, and every session of theirs ends before the response is\nsent. Needs `users.manage`, and `owners.manage` for an owner. Nobody deactivates themselves,\nand the last active owner stays.",
+        "operationId": "deactivateUser",
+        "parameters": [
+          {
+            "description": "The user's ID.",
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserBody"
+                }
+              }
+            },
+            "description": "The deactivated user; their sessions have ended."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such user in the caller's organization."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Conflict: the caller's own account, or the organization's last active owner."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Deactivate a user.",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/v1/users/{user_id}/memberships": {
+      "put": {
+        "description": "The body is the complete new set: one role per business unit. Only `member` users have\nmemberships. Needs `users.manage`. Every business unit is looked up in the caller's\norganization first: a unit of another organization is `404`.",
+        "operationId": "replaceUserMemberships",
+        "parameters": [
+          {
+            "description": "The user's ID.",
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "items": {
+                  "$ref": "#/components/schemas/MembershipBody"
+                },
+                "type": "array"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserBody"
+                }
+              }
+            },
+            "description": "The user with the new memberships."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: the user or a business unit is not in the caller's organization."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Codes: `memberships.not_member` (an owner or admin), `memberships.duplicate_unit`, `memberships.archived_unit`, `memberships.client_reviewer_not_external`; or the body is not an array of memberships."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Replace a user's memberships.",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/v1/users/{user_id}/reactivate": {
+      "post": {
+        "description": "The user can sign in again with their password. Needs `users.manage`, and `owners.manage`\nfor an owner.",
+        "operationId": "reactivateUser",
+        "parameters": [
+          {
+            "description": "The user's ID.",
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserBody"
+                }
+              }
+            },
+            "description": "The active user."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such user in the caller's organization."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Reactivate a user.",
+        "tags": [
+          "team"
+        ]
+      }
     }
   },
   "tags": [
@@ -1908,6 +3508,10 @@
     {
       "description": "The built-in roles and the role matrix.",
       "name": "roles"
+    },
+    {
+      "description": "Invitations, users, roles, and business unit memberships.",
+      "name": "team"
     }
   ]
 }

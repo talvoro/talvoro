@@ -54,7 +54,7 @@ pub enum EditionName {
 }
 
 /// An organization role.
-#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OrgRoleName {
     Owner,
@@ -63,7 +63,7 @@ pub enum OrgRoleName {
 }
 
 /// A business unit membership role.
-#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BusinessUnitRoleName {
     Recruiter,
@@ -151,7 +151,7 @@ pub struct Me {
     pub permissions: MePermissions,
 }
 
-fn trace_id(request_id: &Option<Extension<RequestId>>) -> &str {
+pub(crate) fn trace_id(request_id: &Option<Extension<RequestId>>) -> &str {
     request_id.as_ref().map_or("-", |Extension(id)| id.as_str())
 }
 
@@ -324,7 +324,7 @@ pub async fn get_me(State(state): State<AppState>, ctx: AuthContext) -> Result<R
 
 /// Reads `Me` in the caller's tenant transaction: the units the caller can read (archived ones
 /// only with `business_units.manage`), with the membership role and the permissions held in each.
-async fn load_me(ctx: &AuthContext, edition: Edition) -> Result<Me, ApiError> {
+pub(crate) async fn load_me(ctx: &AuthContext, edition: Edition) -> Result<Me, ApiError> {
     let session = *ctx.session();
     let mut tx = ctx.tenant_tx().await?;
     let organization = repo::organizations::current(&mut tx)

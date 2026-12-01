@@ -10,6 +10,31 @@ use crate::email::Mailbox;
 #[error("{0}")]
 pub struct Invalid(pub &'static str);
 
+impl Invalid {
+    /// The stable part of a `validation-failed` code after the field name (spec §4), such as
+    /// `too_short` in `password.too_short`, so the frontend can show a translated message.
+    pub fn code(self) -> &'static str {
+        match self.0 {
+            TOO_SHORT => "too_short",
+            TOO_LONG => "too_long",
+            EQUALS_EMAIL => "equals_email",
+            NAME_LENGTH | SLUG_LENGTH => "invalid_length",
+            CONTROL_CHARACTERS => "control_characters",
+            SLUG_CHARACTERS | SLUG_HYPHEN => "invalid_format",
+            _ => "invalid",
+        }
+    }
+}
+
+const TOO_SHORT: &str = "must be at least 12 characters long";
+const TOO_LONG: &str = "must be at most 128 characters long";
+const EQUALS_EMAIL: &str = "must not be the email address";
+const NAME_LENGTH: &str = "must be 1 to 120 characters long";
+const CONTROL_CHARACTERS: &str = "must not contain control characters";
+const SLUG_LENGTH: &str = "must be 3 to 63 characters long";
+const SLUG_CHARACTERS: &str = "may contain only lowercase letters, digits, and hyphens";
+const SLUG_HYPHEN: &str = "must not start or end with a hyphen";
+
 pub const MIN_PASSWORD_CHARS: usize = 12;
 pub const MAX_PASSWORD_CHARS: usize = 128;
 pub const MAX_NAME_CHARS: usize = 120;
@@ -21,15 +46,13 @@ pub fn slug(value: &str) -> Result<String, Invalid> {
         .bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
     if !(3..=63).contains(&value.len()) {
-        return Err(Invalid("must be 3 to 63 characters long"));
+        return Err(Invalid(SLUG_LENGTH));
     }
     if !valid_chars {
-        return Err(Invalid(
-            "may contain only lowercase letters, digits, and hyphens",
-        ));
+        return Err(Invalid(SLUG_CHARACTERS));
     }
     if value.starts_with('-') || value.ends_with('-') {
-        return Err(Invalid("must not start or end with a hyphen"));
+        return Err(Invalid(SLUG_HYPHEN));
     }
     Ok(value.to_owned())
 }
@@ -46,10 +69,10 @@ pub fn name(value: &str) -> Result<String, Invalid> {
     let trimmed = value.trim();
     let chars = trimmed.chars().count();
     if chars == 0 || chars > MAX_NAME_CHARS {
-        return Err(Invalid("must be 1 to 120 characters long"));
+        return Err(Invalid(NAME_LENGTH));
     }
     if trimmed.chars().any(char::is_control) {
-        return Err(Invalid("must not contain control characters"));
+        return Err(Invalid(CONTROL_CHARACTERS));
     }
     Ok(trimmed.to_owned())
 }
@@ -71,13 +94,13 @@ pub fn email(value: &str) -> Result<String, Invalid> {
 pub fn new_password(password: &str, normalized_email: &str) -> Result<(), Invalid> {
     let chars = password.chars().count();
     if chars < MIN_PASSWORD_CHARS {
-        return Err(Invalid("must be at least 12 characters long"));
+        return Err(Invalid(TOO_SHORT));
     }
     if chars > MAX_PASSWORD_CHARS {
-        return Err(Invalid("must be at most 128 characters long"));
+        return Err(Invalid(TOO_LONG));
     }
     if normalize_email(password) == normalized_email {
-        return Err(Invalid("must not be the email address"));
+        return Err(Invalid(EQUALS_EMAIL));
     }
     Ok(())
 }
@@ -136,6 +159,30 @@ mod tests {
         assert!(new_password("Ana@Example.com", "ana@example.com").is_err());
         // Not trimmed: twelve characters including the spaces.
         assert!(new_password("  ten chars ", "a@b.co").is_ok());
+    }
+
+    #[test]
+    fn every_reason_has_a_stable_code() {
+        assert_eq!(
+            new_password("short", "a@b.co").unwrap_err().code(),
+            "too_short"
+        );
+        assert_eq!(
+            new_password(&"x".repeat(129), "a@b.co").unwrap_err().code(),
+            "too_long"
+        );
+        assert_eq!(
+            new_password("ana@example.com", "ana@example.com")
+                .unwrap_err()
+                .code(),
+            "equals_email"
+        );
+        assert_eq!(name("").unwrap_err().code(), "invalid_length");
+        assert_eq!(name("a\nb").unwrap_err().code(), "control_characters");
+        assert_eq!(email("nope").unwrap_err().code(), "invalid");
+        assert_eq!(slug("ab").unwrap_err().code(), "invalid_length");
+        assert_eq!(slug("Acme").unwrap_err().code(), "invalid_format");
+        assert_eq!(slug("-acme").unwrap_err().code(), "invalid_format");
     }
 
     #[test]

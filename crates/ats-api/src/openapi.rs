@@ -24,7 +24,9 @@ use utoipa_axum::routes;
 use crate::app::AppState;
 use crate::error::{PROBLEM_JSON, ProblemDetails};
 use crate::health;
-use crate::routes::{auth, business_units, countries, files, organization, roles};
+use crate::routes::{
+    auth, business_units, countries, files, invitations, organization, password_reset, roles, users,
+};
 
 /// The fixed parts of the document. The version is the API contract's version, written here by
 /// hand, so that a build never changes the document by itself.
@@ -47,6 +49,7 @@ use crate::routes::{auth, business_units, countries, files, organization, roles}
         (name = "organization", description = "The caller's organization."),
         (name = "business-units", description = "Business units: subsidiaries, country offices, and external clients."),
         (name = "roles", description = "The built-in roles and the role matrix."),
+        (name = "team", description = "Invitations, users, roles, and business unit memberships."),
     ),
 )]
 struct ApiDoc;
@@ -61,6 +64,9 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::create_session))
         .routes(routes!(auth::delete_current_session))
         .routes(routes!(auth::get_me))
+        .routes(routes!(password_reset::change_password))
+        .routes(routes!(password_reset::request_password_reset))
+        .routes(routes!(password_reset::confirm_password_reset))
         .routes(routes!(countries::list_countries))
         .routes(routes!(
             organization::get_organization,
@@ -76,7 +82,21 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         ))
         .routes(routes!(business_units::archive_business_unit))
         .routes(routes!(business_units::unarchive_business_unit))
+        .routes(routes!(business_units::list_business_unit_members))
         .routes(routes!(roles::get_roles))
+        .routes(routes!(
+            invitations::list_invitations,
+            invitations::create_invitation
+        ))
+        .routes(routes!(invitations::resend_invitation))
+        .routes(routes!(invitations::revoke_invitation))
+        .routes(routes!(invitations::look_up_invitation))
+        .routes(routes!(invitations::accept_invitation))
+        .routes(routes!(users::list_users))
+        .routes(routes!(users::update_user))
+        .routes(routes!(users::replace_user_memberships))
+        .routes(routes!(users::deactivate_user))
+        .routes(routes!(users::reactivate_user))
 }
 
 /// The API's routes, before state and the cross-cutting layers.

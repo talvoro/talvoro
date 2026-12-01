@@ -1,0 +1,259 @@
+//! ATS-001 S6, REL-01: every repository query the team API added filters explicitly on the
+//! transaction's organization, and the member directory also on the business unit. Proven
+//! through the repository API on a real PostgreSQL 17 database: each function runs in a tenant
+//! transaction where row-level security lets every row through, so only the queries' own
+//! filters keep another organization's rows (and another unit's members) out.
+
+use std::collections::BTreeMap;
+
+use ats_core::auth::permissions::BusinessUnitRole;
+use ats_core::auth::{OrgRole, UserStatus};
+use ats_core::db;
+use ats_core::ids::{InvitationId, OrganizationId, UserId};
+use ats_core::repo;
+use ats_core::repo::invitations::NewInvitation;
+use ats_core::repo::users::UnitAccess;
+use ats_core::testing::{self, TestDatabase};
+use jiff::Timestamp;
+use sqlx::PgPool;
+
+fn now() -> Timestamp {
+    "2026-12-01T10:00:00Z".parse().unwrap()
+}
+
+async fn migrated(test_db: &TestDatabase) -> PgPool {
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    pool
+}
+
+/// Every row of every tenant table that belongs to `organization`, read in system scope.
+async fn rows_of(pool: &PgPool, organization: OrganizationId) -> Vec<String> {
+    let id = organization.to_string();
+    let mut rows = Vec::new();
+    for table in testing::tenant_tables(pool).await {
+        for row in testing::snapshot(pool, &table).await {
+            if row.contains(&id) {
+                rows.push(format!("{table}: {row}"));
+            }
+        }
+    }
+    rows
+}
+
+#[tokio::test]
+async fn the_team_queries_filter_on_the_organization_and_the_unit() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let (a, a1) = testing::create_organization(&pool, "org-a").await;
+    let a2 = testing::create_business_unit(&pool, a, "Second").await;
+    let (b, b1) = testing::create_organization(&pool, "org-b").await;
+    let user =
+        |org, email: &'static str, role| testing::insert_user(&pool, org, email, role, Some("x"));
+    let a_owner = user(a, "owner@example.com", OrgRole::Owner).await;
+    let a_recruiter = user(a, "rec@example.com", OrgRole::Member).await;
+    let a_elsewhere = user(a, "else@example.com", OrgRole::Member).await;
+    let b_owner = user(b, "owner@example.com", OrgRole::Owner).await;
+    let b_member = user(b, "member@example.com", OrgRole::Member).await;
+    testing::insert_membership(&pool, a, a_recruiter, a1, BusinessUnitRole::Recruiter).await;
+    testing::insert_membership(&pool, a, a_elsewhere, a2, BusinessUnitRole::Interviewer).await;
+    testing::insert_membership(&pool, b, b_member, b1, BusinessUnitRole::Recruiter).await;
+    for (org, owner) in [(a, a_owner), (b, b_owner)] {
+        testing::insert_session(&pool, org, owner, now()).await;
+    }
+    let (b_invitation, b_token) = testing::insert_invitation(
+        &pool,
+        b,
+        b_owner,
+        "new@example.com",
+        OrgRole::Member,
+        &[(b1, BusinessUnitRole::Recruiter)],
+        now(),
+    )
+    .await;
+    testing::insert_password_reset(&pool, b, b_owner, now()).await;
+    let b_rows = rows_of(&pool, b).await;
+
+    let mut tx = testing::tenant_tx_without_row_level_security(&pool, a).await;
+
+    // users
+    let listed: Vec<UserId> = repo::users::list(&mut tx, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|u| u.id)
+        .collect();
+    assert_eq!(listed.len(), 3);
+    assert!(!listed.contains(&b_owner) && !listed.contains(&b_member));
+    assert_eq!(
+        repo::users::list(&mut tx, Some(UserStatus::Deactivated))
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+    assert!(
+        !repo::users::email_taken(&mut tx, "member@example.com")
+            .await
+            .unwrap()
+    );
+    assert!(
+        repo::users::email_taken(&mut tx, "rec@example.com")
+            .await
+            .unwrap()
+    );
+    assert_eq!(repo::users::count_active_owners(&mut tx).await.unwrap(), 1);
+    assert!(repo::users::get(&mut tx, b_owner).await.unwrap().is_none());
+    assert!(
+        repo::users::update(&mut tx, b_member, "Taken", OrgRole::Admin)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !repo::users::set_status(&mut tx, b_member, UserStatus::Deactivated)
+            .await
+            .unwrap()
+    );
+    assert!(
+        repo::users::password_hash(&mut tx, b_owner)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !repo::users::set_password_hash(&mut tx, b_owner, "y")
+            .await
+            .unwrap()
+    );
+
+    // The member directory: this unit's members and the organization's owners only.
+    let members: BTreeMap<UserId, UnitAccess> = repo::users::members_of_unit(&mut tx, a1)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(user, access)| (user.id, access))
+        .collect();
+    assert_eq!(
+        members,
+        BTreeMap::from([
+            (a_owner, UnitAccess::Organization),
+            (
+                a_recruiter,
+                UnitAccess::Membership(BusinessUnitRole::Recruiter)
+            ),
+        ])
+    );
+    // Another organization's unit lists nobody: neither its members nor ours.
+    assert!(
+        repo::users::members_of_unit(&mut tx, b1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // memberships
+    let all = repo::memberships::all(&mut tx).await.unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(!all.contains_key(&b_member));
+    assert_eq!(
+        repo::memberships::delete_for_user(&mut tx, b_member)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // sessions
+    assert_eq!(
+        repo::sessions::delete_for_user(&mut tx, b_owner, None)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // invitations: a new invitation to an address with a pending invitation in another
+    // organization leaves that one alone.
+    assert!(
+        repo::invitations::get(&mut tx, b_invitation)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo::invitations::list_pending(&mut tx)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        repo::invitations::resend(&mut tx, b_invitation, [7; 32], now(), now())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !repo::invitations::revoke(&mut tx, b_invitation, now())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo::invitations::mark_accepted(&mut tx, b_invitation, b_token.hash(), now())
+            .await
+            .unwrap()
+    );
+    let memberships = BTreeMap::from([(a1, BusinessUnitRole::Interviewer)]);
+    let created = repo::invitations::create(
+        &mut tx,
+        &NewInvitation {
+            id: InvitationId::new(),
+            email: "new@example.com",
+            org_role: OrgRole::Member,
+            memberships: &memberships,
+            invited_by: a_owner,
+            token_hash: [9; 32],
+            now: now(),
+            expires_at: "2026-12-08T10:00:00Z".parse().unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.memberships, memberships);
+    assert_eq!(
+        repo::invitations::list_pending(&mut tx)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|i| i.id)
+            .collect::<Vec<_>>(),
+        vec![created.id]
+    );
+
+    // password reset tokens: consuming another organization's token by its ID does nothing.
+    let reset_rows = testing::snapshot(&pool, "password_reset_tokens").await;
+    let b_reset: serde_json::Value = serde_json::from_str(&reset_rows[0]).unwrap();
+    let b_token_id: uuid::Uuid = b_reset["id"].as_str().unwrap().parse().unwrap();
+    let b_hash_hex = b_reset["token_hash"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("\\x");
+    let b_hash: Vec<u8> = (0..64)
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&b_hash_hex[i..i + 2], 16).unwrap())
+        .collect();
+    assert!(
+        !repo::password_resets::consume(&mut tx, b_token_id, b_hash.try_into().unwrap(), now())
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+
+    assert_eq!(
+        rows_of(&pool, b).await,
+        b_rows,
+        "another organization's rows changed"
+    );
+    let ran = testing::recorded_queries();
+    for query in repo::users::UNIT_QUERIES {
+        assert!(ran.contains(query), "not exercised by this test:\n{query}");
+    }
+}
