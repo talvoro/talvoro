@@ -14,9 +14,10 @@
 //!   `users.read` and `roles.read` are held by every member except one whose memberships are all
 //!   `client_reviewer`. A member holds a business unit permission only in a unit where their
 //!   membership role is in the row.
-//! - **API keys** never hold `owners.manage`, `api_keys.manage`, or `llm_credentials.manage`. An
-//!   organization-wide `admin` key holds the rest of the admin row. A business unit key holds
-//!   `organization.read` and its role's permissions in its unit, nothing else.
+//! - **API keys** never hold `owners.manage`, `api_keys.manage`, `llm_credentials.manage`, or
+//!   `privacy.manage`. An organization-wide `admin` key holds the rest of the admin row. A
+//!   business unit key holds `organization.read` and its role's permissions in its unit, nothing
+//!   else.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -37,6 +38,11 @@ pub enum OrgPermission {
     RolesRead,
     ApiKeysManage,
     LlmCredentialsManage,
+    /// The compliance audit trail and the privacy registers (consent and privacy spec §7.10).
+    PrivacyRead,
+    /// Irreversible privacy operations: erasure, and AI audit chain verification (consent and
+    /// privacy spec §7.10). Users only, never an API key.
+    PrivacyManage,
 }
 
 /// A permission checked in one business unit.
@@ -52,7 +58,7 @@ pub enum UnitPermission {
 }
 
 impl OrgPermission {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::OrganizationRead,
         Self::OrganizationManage,
         Self::OwnersManage,
@@ -62,6 +68,8 @@ impl OrgPermission {
         Self::RolesRead,
         Self::ApiKeysManage,
         Self::LlmCredentialsManage,
+        Self::PrivacyRead,
+        Self::PrivacyManage,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -75,15 +83,21 @@ impl OrgPermission {
             Self::RolesRead => "roles.read",
             Self::ApiKeysManage => "api_keys.manage",
             Self::LlmCredentialsManage => "llm_credentials.manage",
+            Self::PrivacyRead => "privacy.read",
+            Self::PrivacyManage => "privacy.manage",
         }
     }
 
     /// Whether an API key can ever hold this permission (spec §6.1): a key is never an owner,
-    /// never manages keys, and never manages LLM credentials.
+    /// never manages keys or LLM credentials, and never holds `privacy.manage` (consent and
+    /// privacy spec §7.10: erasure cannot be undone).
     pub fn available_to_api_keys(self) -> bool {
         !matches!(
             self,
-            Self::OwnersManage | Self::ApiKeysManage | Self::LlmCredentialsManage
+            Self::OwnersManage
+                | Self::ApiKeysManage
+                | Self::LlmCredentialsManage
+                | Self::PrivacyManage
         )
     }
 }
@@ -253,7 +267,7 @@ const fn unit(
 }
 
 /// The role matrix of spec §6.2, one row per permission, in the spec's order.
-pub const MATRIX: [MatrixRow; 16] = [
+pub const MATRIX: [MatrixRow; 18] = [
     org(
         OrgPermission::OrganizationRead,
         &[Owner, Admin, Member],
@@ -275,6 +289,8 @@ pub const MATRIX: [MatrixRow; 16] = [
     ),
     org(OrgPermission::ApiKeysManage, &[Owner, Admin], &[]),
     org(OrgPermission::LlmCredentialsManage, &[Owner, Admin], &[]),
+    org(OrgPermission::PrivacyRead, &[Owner, Admin], &[]),
+    org(OrgPermission::PrivacyManage, &[Owner, Admin], &[]),
     unit(
         UnitPermission::BusinessUnitRead,
         &[Recruiter, HiringManager, Interviewer, ClientReviewer],

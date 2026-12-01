@@ -57,6 +57,14 @@ typed_ids! {
     SessionId;
     /// A candidate record, owned by one business unit. Not PII.
     CandidateId;
+    /// One row of the consent ledger (`privacy_consents`): a grant, a withdrawal, or an expiry.
+    ConsentId;
+    /// One row of the compliance audit trail (`audit_logs`).
+    AuditLogId;
+    /// A magic link that opens the privacy portal for one candidate.
+    PortalLinkId;
+    /// A candidate's privacy portal session.
+    PortalSessionId;
 }
 
 #[cfg(test)]

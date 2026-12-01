@@ -1,0 +1,10 @@
+Your privacy portal link for {organization_name}
+---
+Hello,
+
+You asked to open the privacy portal of {organization_name} ({business_unit_name}). There you can see the data held about you, read the privacy notices, and give or withdraw your consent.
+
+Open the privacy portal here:
+{link}
+
+This link works once and expires on {expires} (UTC). If you did not ask for it, you can ignore this email.

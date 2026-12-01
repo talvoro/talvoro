@@ -25,8 +25,8 @@ use crate::app::AppState;
 use crate::error::{PROBLEM_JSON, ProblemDetails};
 use crate::health;
 use crate::routes::{
-    auth, business_units, candidates, countries, files, invitations, organization, password_reset,
-    roles, users,
+    audit_logs, auth, business_units, candidates, countries, files, invitations, organization,
+    password_reset, portal, roles, users,
 };
 
 /// The fixed parts of the document. The version is the API contract's version, written here by
@@ -52,6 +52,8 @@ use crate::routes::{
         (name = "candidates", description = "Candidate records of a business unit, with retention dates from the effective privacy profile."),
         (name = "roles", description = "The built-in roles and the role matrix."),
         (name = "team", description = "Invitations, users, roles, and business unit memberships."),
+        (name = "portal", description = "The candidate privacy portal: sign-in by magic link, the candidate's overview, and consent with receipts."),
+        (name = "privacy", description = "The compliance audit trail and the privacy registers."),
     ),
 )]
 struct ApiDoc;
@@ -108,6 +110,13 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(users::replace_user_memberships))
         .routes(routes!(users::deactivate_user))
         .routes(routes!(users::reactivate_user))
+        .routes(routes!(portal::request_portal_link))
+        .routes(routes!(portal::create_portal_session))
+        .routes(routes!(portal::delete_current_portal_session))
+        .routes(routes!(portal::get_portal_me))
+        .routes(routes!(portal::put_portal_consent))
+        .routes(routes!(portal::get_portal_consent_receipt))
+        .routes(routes!(audit_logs::list_audit_logs))
 }
 
 /// The API's routes, before state and the cross-cutting layers.

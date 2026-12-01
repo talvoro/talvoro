@@ -15,7 +15,7 @@ use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use crate::ai::{Clock, SystemClock};
 use crate::email::mime::{compose, new_boundary};
 use crate::email::{
-    BoxFuture, EmailError, EmailSender, Mailbox, OutboundEmail, SentEmail, log_send, new_message_id,
+    BoxFuture, EmailError, EmailSender, Mailbox, OutboundEmail, SentEmail, log_send, message_id_for,
 };
 use crate::secret::Secret;
 
@@ -145,7 +145,7 @@ impl SmtpSender {
 impl EmailSender for SmtpSender {
     fn send(&self, email: OutboundEmail) -> BoxFuture<'_, Result<SentEmail, EmailError>> {
         Box::pin(async move {
-            let message_id = new_message_id(&self.from);
+            let message_id = message_id_for(&email, &self.from);
             let result = self.deliver(&email, &message_id).await.map(|()| SentEmail {
                 message_id: message_id.clone(),
             });

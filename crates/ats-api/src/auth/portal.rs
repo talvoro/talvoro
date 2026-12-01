@@ -1,0 +1,132 @@
+//! The privacy portal's principal (consent and privacy spec §7.3; ADR 0004 §6).
+//!
+//! [`PortalContext`] reads only the `__Host-talvoro_portal` cookie and refuses a request that
+//! carries `Authorization`, as [`crate::auth::AuthContext`] reads only the staff cookie and the
+//! Bearer key. Every `/v1/portal/*` route that needs a signed-in candidate takes it, and no other
+//! route does, so a portal session never reaches a staff handler and a staff session never
+//! reaches a portal handler, whatever cookies the browser holds.
+
+use ats_core::auth::sessions::SessionToken;
+use ats_core::portal::{self, PortalPrincipal};
+use ats_core::tenancy::TenantTx;
+use axum::extract::FromRequestParts;
+use axum::http::header::{AUTHORIZATION, COOKIE};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue};
+use sqlx::PgPool;
+
+use crate::app::AppState;
+use crate::error::ApiError;
+
+/// The portal session cookie. It has the staff cookie's attributes.
+pub const PORTAL_COOKIE: &str = "__Host-talvoro_portal";
+
+/// The `Set-Cookie` value that stores `token`: `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`,
+/// no `Domain`.
+pub fn portal_cookie(token: &SessionToken) -> HeaderValue {
+    HeaderValue::from_str(&format!(
+        "{PORTAL_COOKIE}={}; HttpOnly; Secure; SameSite=Lax; Path=/",
+        token.cookie_value()
+    ))
+    .expect("a base64url token is a valid header value")
+}
+
+/// The `Set-Cookie` value that clears the portal cookie.
+pub fn cleared_portal_cookie() -> HeaderValue {
+    HeaderValue::from_static(
+        "__Host-talvoro_portal=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0",
+    )
+}
+
+/// The portal token in the request's cookies, if one is present and well-formed.
+pub fn portal_token(headers: &HeaderMap) -> Option<SessionToken> {
+    headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == PORTAL_COOKIE)
+        .and_then(|(_, value)| SessionToken::from_cookie_value(value.trim()))
+}
+
+/// The signed-in candidate of a portal request. The only way a portal handler opens a
+/// [`TenantTx`].
+#[derive(Debug, Clone)]
+pub struct PortalContext {
+    pub principal: PortalPrincipal,
+    pool: PgPool,
+}
+
+impl PortalContext {
+    /// A transaction bound to the session's organization.
+    pub async fn tenant_tx(&self) -> Result<TenantTx, ApiError> {
+        Ok(TenantTx::begin(&self.pool, self.principal.scope()).await?)
+    }
+}
+
+impl FromRequestParts<AppState> for PortalContext {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        optional_portal_session(&parts.headers, state)
+            .await?
+            .ok_or(ApiError::Unauthenticated)
+    }
+}
+
+/// The portal session of a request that may or may not carry one: `None` without the cookie,
+/// with a cookie that no longer authenticates, or with an `Authorization` header (a portal
+/// request never carries a Bearer key). Used by portal sign-out, which succeeds either way.
+pub async fn optional_portal_session(
+    headers: &HeaderMap,
+    state: &AppState,
+) -> Result<Option<PortalContext>, ApiError> {
+    if headers.contains_key(AUTHORIZATION) {
+        return Ok(None);
+    }
+    let Some(token) = portal_token(headers) else {
+        return Ok(None);
+    };
+    let principal = portal::sessions::authenticate(&state.pool, &token, state.clock.now()).await?;
+    Ok(principal.map(|principal| PortalContext {
+        principal,
+        pool: state.pool.clone(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_portal_cookie_is_separate_from_the_staff_cookie() {
+        let token = SessionToken::generate();
+        assert_eq!(
+            portal_cookie(&token).to_str().unwrap(),
+            format!(
+                "__Host-talvoro_portal={}; HttpOnly; Secure; SameSite=Lax; Path=/",
+                token.cookie_value()
+            )
+        );
+        let mut headers = HeaderMap::new();
+        headers.append(
+            COOKIE,
+            HeaderValue::from_str(&format!("__Host-talvoro_session={}", token.cookie_value()))
+                .unwrap(),
+        );
+        assert!(portal_token(&headers).is_none());
+        assert!(crate::auth::session_token(&headers).is_some());
+        let mut headers = HeaderMap::new();
+        headers.append(
+            COOKIE,
+            HeaderValue::from_str(&format!("{PORTAL_COOKIE}={}", token.cookie_value())).unwrap(),
+        );
+        assert_eq!(portal_token(&headers), Some(token));
+        assert!(crate::auth::session_token(&headers).is_none());
+        assert!(!cleared_portal_cookie().to_str().unwrap().contains("Domain"));
+    }
+}

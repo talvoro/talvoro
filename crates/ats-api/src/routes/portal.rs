@@ -1,0 +1,956 @@
+//! The candidate privacy portal (consent and privacy spec §7.3, §7.4): sign-in by magic link, the
+//! signed-in candidate's overview, and consent with receipts.
+//!
+//! - **No candidate enumeration (decision B1).** A link request answers the same `202` with the
+//!   same empty body whatever the organization and the address: the lookup, the links, and the
+//!   emails run after the response, so neither the body nor the response time depends on the
+//!   account. Only the per-IP limit (`429`), `Origin` (`403`), and a malformed body (`422`)
+//!   answer differently, and none of them depends on the account either.
+//! - **Separation.** Every route that needs a signed-in candidate takes [`PortalContext`], which
+//!   reads only the portal cookie; no route here takes `AuthContext`. A request with an
+//!   `Authorization` header is refused on every portal route.
+//!
+//! Security events are logged with IDs only: never an organization slug, an email, or a token.
+
+use std::fmt;
+
+use ats_core::auth::link_token::LinkToken;
+use ats_core::auth::validate;
+use ats_core::country_packs::{NoticeKind, Purpose};
+use ats_core::ids::ConsentId;
+use ats_core::portal::consents::{self, ConsentError, ConsentRequest, Decision, Receipt};
+use ats_core::portal::emails::{self, PortalEmail, PortalEmailKind};
+use ats_core::portal::links::{self, LinkRequest, RedeemError};
+use ats_core::portal::overview::{self, PortalOverview};
+use ats_core::portal::throttle::PortalLinkThrottle;
+use ats_core::portal::{message_domain, open_path};
+use ats_core::privacy::audit::{LinkReason, TraceId};
+use ats_core::privacy::consents::{ConsentState, ConsentStatus};
+use axum::extract::{Path, State};
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, SET_COOKIE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::app::AppState;
+use crate::auth::ClientIp;
+use crate::auth::portal::{
+    PortalContext, cleared_portal_cookie, optional_portal_session, portal_cookie,
+};
+use crate::error::{ApiError, ApiJson, ProblemDetails};
+use crate::request_id::RequestId;
+use crate::routes::auth::trace_id;
+use crate::routes::candidates::CandidateLocale;
+use crate::routes::team::invalid_field;
+
+/// A magic link request.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PortalLinkRequest {
+    /// The organization's slug, from the portal's address.
+    pub organization_slug: String,
+    /// Compared case-insensitively after trimming.
+    pub email: String,
+}
+
+impl fmt::Debug for PortalLinkRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PortalLinkRequest([REDACTED])")
+    }
+}
+
+/// A magic link to redeem.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PortalSessionRequest {
+    /// From the link's fragment.
+    pub token: String,
+}
+
+impl fmt::Debug for PortalSessionRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PortalSessionRequest([REDACTED])")
+    }
+}
+
+/// The state of one consent purpose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsentStatusBody {
+    Active,
+    Withdrawn,
+    Expired,
+    None,
+}
+
+impl From<ConsentStatus> for ConsentStatusBody {
+    fn from(status: ConsentStatus) -> Self {
+        match status {
+            ConsentStatus::Active => Self::Active,
+            ConsentStatus::Withdrawn => Self::Withdrawn,
+            ConsentStatus::Expired => Self::Expired,
+            ConsentStatus::None => Self::None,
+        }
+    }
+}
+
+/// A consent purpose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PurposeBody {
+    AiScoring,
+    InterviewRecording,
+    TalentPool,
+}
+
+impl From<Purpose> for PurposeBody {
+    fn from(purpose: Purpose) -> Self {
+        match purpose {
+            Purpose::AiScoring => Self::AiScoring,
+            Purpose::InterviewRecording => Self::InterviewRecording,
+            Purpose::TalentPool => Self::TalentPool,
+        }
+    }
+}
+
+/// The state of one purpose, as staff see it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ConsentStateBody {
+    pub status: ConsentStatusBody,
+    /// Since when the status holds. `null` for `none`.
+    #[schema(format = "date-time")]
+    pub since: Option<String>,
+    /// When an active grant expires (`talent_pool`). `null` otherwise.
+    #[schema(format = "date-time")]
+    pub expires_at: Option<String>,
+}
+
+impl From<&ConsentState> for ConsentStateBody {
+    fn from(state: &ConsentState) -> Self {
+        Self {
+            status: state.status.into(),
+            since: state.since.map(|at| at.to_string()),
+            expires_at: state.expires_at.map(|at| at.to_string()),
+        }
+    }
+}
+
+/// The state of every purpose, from the consent ledger.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ConsentSummary {
+    pub ai_scoring: ConsentStateBody,
+    pub interview_recording: ConsentStateBody,
+    pub talent_pool: ConsentStateBody,
+}
+
+impl ConsentSummary {
+    /// The summary of `state(purpose)` for each purpose.
+    pub fn from_states(state: impl Fn(Purpose) -> ConsentState) -> Self {
+        Self {
+            ai_scoring: (&state(Purpose::AiScoring)).into(),
+            interview_recording: (&state(Purpose::InterviewRecording)).into(),
+            talent_pool: (&state(Purpose::TalentPool)).into(),
+        }
+    }
+}
+
+/// The state of one purpose, as the candidate sees it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PortalConsentState {
+    pub status: ConsentStatusBody,
+    #[schema(format = "date-time")]
+    pub since: Option<String>,
+    #[schema(format = "date-time")]
+    pub expires_at: Option<String>,
+    /// The latest ledger row, whose receipt `getPortalConsentReceipt` returns. `null` for
+    /// `none`.
+    #[schema(value_type = Option<String>, format = "uuid")]
+    pub receipt_id: Option<Uuid>,
+}
+
+impl From<&ConsentState> for PortalConsentState {
+    fn from(state: &ConsentState) -> Self {
+        Self {
+            status: state.status.into(),
+            since: state.since.map(|at| at.to_string()),
+            expires_at: state.expires_at.map(|at| at.to_string()),
+            receipt_id: state.latest.map(ConsentId::as_uuid),
+        }
+    }
+}
+
+/// The state of every purpose, as the candidate sees it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PortalConsents {
+    pub ai_scoring: PortalConsentState,
+    pub interview_recording: PortalConsentState,
+    pub talent_pool: PortalConsentState,
+}
+
+/// A notice in the candidate's locale.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct NoticeBody {
+    pub version: u32,
+    /// SHA-256 of the notice template, 64 lowercase hex digits. A grant names it.
+    pub sha256: String,
+    /// The notice, filled for this controller (Markdown).
+    pub text: String,
+}
+
+/// The privacy notice and one notice per purpose.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PortalNotices {
+    pub privacy: NoticeBody,
+    pub ai_scoring: NoticeBody,
+    pub interview_recording: NoticeBody,
+    pub talent_pool: NoticeBody,
+}
+
+/// The candidate's own record.
+#[derive(Clone, Serialize, ToSchema)]
+pub struct PortalCandidateBody {
+    pub full_name: String,
+    pub email: String,
+    pub locale: CandidateLocale,
+}
+
+/// The controller: the organization and the business unit that hold the candidate's data.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PortalController {
+    pub organization_name: String,
+    pub business_unit_name: String,
+    /// ISO 3166-1 alpha-2.
+    pub country_code: String,
+    /// `null` when the unit has none; the notices then point to the portal.
+    pub privacy_contact_email: Option<String>,
+}
+
+/// Response deadlines for each right, in calendar days.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ResponseDays {
+    pub export: u32,
+    pub erasure: u32,
+    pub review: u32,
+}
+
+/// The effective privacy profile's deadlines and the candidate's dates.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PortalProfile {
+    pub response_days: ResponseDays,
+    /// When the candidate's data is due for anonymization.
+    #[schema(format = "date-time")]
+    pub retention_until: String,
+    /// The end of the legal hold after the last activity. `null` without a legal hold.
+    #[schema(format = "date-time")]
+    pub legal_hold_until: Option<String>,
+}
+
+/// An AI evaluation of the candidate's data (filled from ATS-002 S5).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PortalAiEvaluation {
+    #[schema(value_type = String, format = "uuid")]
+    pub id: Uuid,
+    #[schema(format = "date-time")]
+    pub occurred_at: String,
+    pub purpose: PurposeBody,
+    pub feature: String,
+    pub provider: String,
+    pub model: String,
+}
+
+/// A privacy request of the candidate (filled from ATS-002 S6).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PortalPrivacyRequest {
+    #[schema(value_type = String, format = "uuid")]
+    pub id: Uuid,
+    /// `export`, `erasure`, `human_review`, or `dispute`.
+    pub kind: String,
+    /// `open`, `scheduled`, `completed`, or `rejected`.
+    pub status: String,
+    #[schema(format = "date-time")]
+    pub created_at: String,
+    #[schema(format = "date-time")]
+    pub due_at: String,
+    #[schema(format = "date-time")]
+    pub completed_at: Option<String>,
+    pub has_response: bool,
+}
+
+/// What the privacy portal shows the signed-in candidate.
+// `Debug` never shows the name or the email (REL-08).
+#[derive(Clone, Serialize, ToSchema)]
+pub struct PortalMe {
+    pub candidate: PortalCandidateBody,
+    pub controller: PortalController,
+    pub profile: PortalProfile,
+    pub notices: PortalNotices,
+    pub consents: PortalConsents,
+    /// Empty until the AI audit log arrives.
+    pub ai_evaluations: Vec<PortalAiEvaluation>,
+    /// Empty until privacy requests arrive.
+    pub requests: Vec<PortalPrivacyRequest>,
+}
+
+impl fmt::Debug for PortalMe {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PortalMe")
+            .field("controller", &self.controller)
+            .field("consents", &self.consents)
+            .finish_non_exhaustive()
+    }
+}
+
+fn portal_me(overview: PortalOverview) -> PortalMe {
+    let notice = |kind: NoticeKind| {
+        let notice = &overview.notices[&kind];
+        NoticeBody {
+            version: notice.version,
+            sha256: notice.sha256.clone(),
+            text: notice.text.clone(),
+        }
+    };
+    let consent = |purpose: Purpose| PortalConsentState::from(&overview.consents[&purpose]);
+    PortalMe {
+        candidate: PortalCandidateBody {
+            full_name: overview.candidate.full_name.clone(),
+            email: overview.candidate.email.clone(),
+            locale: overview.candidate.locale.into(),
+        },
+        controller: PortalController {
+            organization_name: overview.controller.organization_name.clone(),
+            business_unit_name: overview.controller.business_unit_name.clone(),
+            country_code: overview.controller.country_code.clone(),
+            privacy_contact_email: overview.controller.privacy_contact_email.clone(),
+        },
+        profile: PortalProfile {
+            response_days: ResponseDays {
+                export: overview.profile.response_days.export,
+                erasure: overview.profile.response_days.erasure,
+                review: overview.profile.response_days.review,
+            },
+            retention_until: overview.profile.retention_until.to_string(),
+            legal_hold_until: overview.profile.legal_hold_until.map(|at| at.to_string()),
+        },
+        notices: PortalNotices {
+            privacy: notice(NoticeKind::Privacy),
+            ai_scoring: notice(NoticeKind::Purpose(Purpose::AiScoring)),
+            interview_recording: notice(NoticeKind::Purpose(Purpose::InterviewRecording)),
+            talent_pool: notice(NoticeKind::Purpose(Purpose::TalentPool)),
+        },
+        consents: PortalConsents {
+            ai_scoring: consent(Purpose::AiScoring),
+            interview_recording: consent(Purpose::InterviewRecording),
+            talent_pool: consent(Purpose::TalentPool),
+        },
+        ai_evaluations: Vec::new(),
+        requests: Vec::new(),
+    }
+}
+
+/// The public origin notices and links are built from. Without one, no link can be sent.
+fn public_origin(state: &AppState) -> &str {
+    state.auth.public_origin.as_deref().unwrap_or_default()
+}
+
+/// The request ID, when it is one Talvoro generated: the only form `audit_logs` keeps.
+fn audit_trace_id(request_id: &Option<Extension<RequestId>>) -> Option<TraceId> {
+    TraceId::parse(trace_id(request_id))
+}
+
+/// A portal request never carries a Bearer key (ADR 0004 §6).
+fn refuse_authorization(headers: &HeaderMap) -> Result<(), ApiError> {
+    if headers.contains_key(AUTHORIZATION) {
+        return Err(ApiError::Unauthenticated);
+    }
+    Ok(())
+}
+
+/// Request a privacy portal link.
+///
+/// For each candidate with this email in the organization who is not anonymized, in every
+/// business unit, a single-use link to `/privacy/{organization_slug}/open` that works for 24
+/// hours is emailed in the candidate's locale. At most 3 emails per organization and email per
+/// hour. The response is the same `202` with the same empty body in every case: an unknown
+/// organization or email, an anonymized candidate, several candidates, and an address over its
+/// limit. The request must carry `Origin` equal to the public origin.
+#[utoipa::path(
+    post,
+    path = "/v1/portal/links",
+    tag = "portal",
+    operation_id = "requestPortalLink",
+    request_body = PortalLinkRequest,
+    responses(
+        (status = 202, description = "Accepted. The same empty response whether or not a candidate exists."),
+        (status = 401, description = "Unauthenticated: the request carries an `Authorization` header, which no portal request may.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation Failed. Code: `email.invalid`; or a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
+        (
+            status = 429,
+            description = "Rate Limited: too many link requests from this address (20 per hour).",
+            body = ProblemDetails,
+            content_type = "application/problem+json",
+            headers(("Retry-After" = u64, description = "Seconds until the limit resets.")),
+        ),
+    ),
+)]
+pub async fn request_portal_link(
+    State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
+    ClientIp(client_ip): ClientIp,
+    headers: HeaderMap,
+    ApiJson(request): ApiJson<PortalLinkRequest>,
+) -> Result<StatusCode, ApiError> {
+    refuse_authorization(&headers)?;
+    let trace = trace_id(&request_id).to_owned();
+    let email = validate::email(&request.email).map_err(|reason| {
+        ApiError::Validation(vec![invalid_field(
+            "/email",
+            "email",
+            reason,
+            "The email address",
+        )])
+    })?;
+    let now = state.clock.now();
+    if let Err(retry_after) = PortalLinkThrottle::new(state.pool.clone())
+        .take_ip(client_ip, now)
+        .await?
+    {
+        tracing::info!(
+            event = "portal.link.rate_limited",
+            outcome = "rate_limited",
+            limit = "ip",
+            retry_after_secs = retry_after.as_secs(),
+            trace_id = trace,
+            "security event"
+        );
+        return Err(ApiError::RateLimited { retry_after });
+    }
+    let (Some(sender), Some(origin)) = (state.email.clone(), state.auth.public_origin.clone())
+    else {
+        tracing::warn!(
+            event = "portal.link.requested",
+            outcome = "email_not_configured",
+            trace_id = trace,
+            "security event"
+        );
+        return Ok(StatusCode::ACCEPTED);
+    };
+    let pool = state.pool.clone();
+    let slug = request.organization_slug;
+    let audit_trace = audit_trace_id(&request_id);
+    // Everything that depends on the account happens after the response (decision B1).
+    state.background.spawn(async move {
+        let domain = message_domain(&origin);
+        let prepared = match links::request(&pool, &slug, &email, now, &domain).await {
+            Ok(LinkRequest::OverLimit) => {
+                tracing::info!(
+                    event = "portal.link.requested",
+                    outcome = "over_limit",
+                    trace_id = trace,
+                    "security event"
+                );
+                return;
+            }
+            Ok(LinkRequest::Prepared(prepared)) => prepared,
+            Err(err) => {
+                tracing::error!(
+                    event = "portal.link.requested",
+                    outcome = "database_error",
+                    error = %err,
+                    trace_id = trace,
+                    "security event"
+                );
+                return;
+            }
+        };
+        if prepared.is_empty() {
+            tracing::info!(
+                event = "portal.link.requested",
+                outcome = "not_sent",
+                trace_id = trace,
+                "security event"
+            );
+        }
+        for link in prepared {
+            let recipient = &link.recipient;
+            let url = link
+                .token
+                .link(&origin, &open_path(&recipient.organization_slug));
+            let sent = match emails::build(&PortalEmail {
+                kind: PortalEmailKind::Link,
+                link_id: link.link_id,
+                to: &recipient.email,
+                locale: recipient.locale,
+                organization_name: &recipient.organization_name,
+                business_unit_name: &recipient.business_unit_name,
+                link: &url,
+                expires_at: link.expires_at,
+                notice: None,
+                message_id: &link.message_id,
+            }) {
+                Ok(email) => sender.send(email).await.map(|_| ()),
+                Err(err) => Err(err),
+            };
+            if let Err(err) = sent {
+                tracing::warn!(
+                    event = "portal.link.requested",
+                    outcome = err.kind(),
+                    organization_id = %recipient.organization_id,
+                    candidate_id = %recipient.candidate_id,
+                    trace_id = trace,
+                    "security event"
+                );
+                continue;
+            }
+            let recorded = links::record_sent(
+                &pool,
+                recipient.organization_id,
+                recipient.business_unit_id,
+                recipient.candidate_id,
+                link.link_id,
+                LinkReason::SignIn,
+                now,
+                audit_trace.clone(),
+            )
+            .await;
+            tracing::info!(
+                event = "portal.link.requested",
+                outcome = if recorded.is_ok() { "sent" } else { "sent_not_recorded" },
+                organization_id = %recipient.organization_id,
+                candidate_id = %recipient.candidate_id,
+                trace_id = trace,
+                "security event"
+            );
+        }
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Open a privacy portal session with a link.
+///
+/// The link works once. On success the response sets the `__Host-talvoro_portal` cookie
+/// (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain`). The session belongs to the
+/// link's candidate, lasts at most 2 hours, and ends after 30 minutes without activity. The
+/// request must carry `Origin` equal to the public origin.
+#[utoipa::path(
+    post,
+    path = "/v1/portal/sessions",
+    tag = "portal",
+    operation_id = "createPortalSession",
+    request_body = PortalSessionRequest,
+    responses(
+        (
+            status = 200,
+            description = "Signed in to the portal.",
+            body = PortalMe,
+            headers(("Set-Cookie" = String, description = "The `__Host-talvoro_portal` session cookie.")),
+        ),
+        (status = 400, description = "Invalid Token: the link is unknown, expired, or used.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Unauthenticated: the request carries an `Authorization` header, which no portal request may.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin. The link still works.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 410, description = "Candidate Anonymized: the candidate's personal data was erased.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation Failed: a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn create_portal_session(
+    State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
+    headers: HeaderMap,
+    ApiJson(request): ApiJson<PortalSessionRequest>,
+) -> Result<Response, ApiError> {
+    refuse_authorization(&headers)?;
+    let trace = trace_id(&request_id).to_owned();
+    let token = LinkToken::parse(&request.token).ok_or(ApiError::InvalidToken)?;
+    let now = state.clock.now();
+    let redeemed = links::redeem(&state.pool, &token, now, audit_trace_id(&request_id))
+        .await
+        .map_err(|err| match err {
+            RedeemError::InvalidToken => ApiError::InvalidToken,
+            RedeemError::CandidateAnonymized { .. } => ApiError::CandidateAnonymized,
+            RedeemError::Database(err) => err.into(),
+        })?;
+    let principal = &redeemed.principal;
+    tracing::info!(
+        event = "portal.signed_in",
+        outcome = "success",
+        organization_id = %principal.organization_id(),
+        candidate_id = %principal.candidate_id,
+        portal_session_id = %principal.session_id,
+        trace_id = trace,
+        "security event"
+    );
+    let mut tx = ats_core::tenancy::TenantTx::begin(&state.pool, principal.scope()).await?;
+    let me = overview::overview(&mut tx, principal, now, public_origin(&state))
+        .await?
+        .ok_or(ApiError::Unauthenticated)?;
+    tx.commit().await?;
+    let mut response = (StatusCode::OK, Json(portal_me(me))).into_response();
+    let response_headers = response.headers_mut();
+    response_headers.insert(SET_COOKIE, portal_cookie(&redeemed.token));
+    response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+/// Sign out of the privacy portal.
+///
+/// Ends the current portal session and clears the cookie. Without a valid portal session it
+/// still returns `204` and clears the cookie; a staff session is never touched. The request must
+/// carry `Origin` equal to the public origin.
+#[utoipa::path(
+    delete,
+    path = "/v1/portal/sessions/current",
+    tag = "portal",
+    operation_id = "deleteCurrentPortalSession",
+    responses(
+        (
+            status = 204,
+            description = "Signed out, or there was no portal session. The cookie is cleared.",
+            headers(("Set-Cookie" = String, description = "Clears the `__Host-talvoro_portal` cookie.")),
+        ),
+        (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin. The session is kept.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn delete_current_portal_session(
+    State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    if let Some(ctx) = optional_portal_session(&headers, &state).await? {
+        ats_core::portal::sessions::end(&state.pool, &ctx.principal).await?;
+        tracing::info!(
+            event = "portal.signed_out",
+            outcome = "success",
+            organization_id = %ctx.principal.organization_id(),
+            candidate_id = %ctx.principal.candidate_id,
+            portal_session_id = %ctx.principal.session_id,
+            trace_id = trace_id(&request_id),
+            "security event"
+        );
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response
+        .headers_mut()
+        .insert(SET_COOKIE, cleared_portal_cookie());
+    Ok(response)
+}
+
+/// The signed-in candidate's privacy overview.
+///
+/// Their record, the controller, the effective privacy profile's deadlines and dates, every
+/// notice in their locale, and the state of each consent.
+#[utoipa::path(
+    get,
+    path = "/v1/portal/me",
+    tag = "portal",
+    operation_id = "getPortalMe",
+    responses(
+        (status = 200, description = "The signed-in candidate's overview.", body = PortalMe),
+        (status = 401, description = "Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn get_portal_me(
+    State(state): State<AppState>,
+    ctx: PortalContext,
+) -> Result<Json<PortalMe>, ApiError> {
+    let mut tx = ctx.tenant_tx().await?;
+    let me = overview::overview(
+        &mut tx,
+        &ctx.principal,
+        state.clock.now(),
+        public_origin(&state),
+    )
+    .await?
+    .ok_or(ApiError::Unauthenticated)?;
+    tx.commit().await?;
+    Ok(Json(portal_me(me)))
+}
+
+/// Grant or withdraw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsentDecisionAction {
+    Grant,
+    Withdraw,
+}
+
+/// A consent decision, with the notice the candidate saw.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConsentDecision {
+    pub action: ConsentDecisionAction,
+    /// The `version` of the purpose's notice the candidate read.
+    pub notice_version: u32,
+    /// The `sha256` of the purpose's notice the candidate read.
+    pub notice_sha256: String,
+}
+
+/// The notice a receipt proves.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ReceiptNoticeBody {
+    /// `us`, `eu`, `br`, or `generic`.
+    pub pack: String,
+    pub version: u32,
+    pub locale: CandidateLocale,
+    pub sha256: String,
+    /// The notice as shown, filled for this controller. `null` when this build no longer has
+    /// that version.
+    pub text: Option<String>,
+}
+
+/// What the candidate did, as the ledger recorded it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsentActionBody {
+    Granted,
+    Withdrawn,
+    Expired,
+}
+
+/// A consent receipt: everything the candidate needs to prove what they agreed to.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ConsentReceipt {
+    #[schema(value_type = String, format = "uuid")]
+    pub consent_id: Uuid,
+    pub purpose: PurposeBody,
+    pub action: ConsentActionBody,
+    #[schema(format = "date-time")]
+    pub occurred_at: String,
+    #[schema(format = "date-time")]
+    pub expires_at: Option<String>,
+    pub organization_name: String,
+    pub business_unit_name: String,
+    pub notice: ReceiptNoticeBody,
+}
+
+fn receipt_body(receipt: Receipt) -> ConsentReceipt {
+    use ats_core::privacy::consents::ConsentAction;
+    let record = receipt.record;
+    ConsentReceipt {
+        consent_id: record.id.as_uuid(),
+        purpose: record.purpose.into(),
+        action: match record.action {
+            ConsentAction::Granted => ConsentActionBody::Granted,
+            ConsentAction::Withdrawn => ConsentActionBody::Withdrawn,
+            ConsentAction::Expired => ConsentActionBody::Expired,
+        },
+        occurred_at: record.occurred_at.to_string(),
+        expires_at: record.expires_at.map(|at| at.to_string()),
+        organization_name: receipt.organization_name,
+        business_unit_name: receipt.business_unit_name,
+        notice: ReceiptNoticeBody {
+            pack: receipt.notice.pack,
+            version: receipt.notice.version,
+            locale: receipt.notice.locale.into(),
+            sha256: receipt.notice.sha256,
+            text: receipt.notice.text,
+        },
+    }
+}
+
+/// A purpose's state after a decision, with the receipt of its latest ledger row.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ConsentDecisionResult {
+    pub purpose: PurposeBody,
+    pub status: ConsentStatusBody,
+    #[schema(format = "date-time")]
+    pub since: Option<String>,
+    #[schema(format = "date-time")]
+    pub expires_at: Option<String>,
+    /// `null` when the candidate never decided (a withdrawal of a purpose never granted).
+    pub receipt: Option<ConsentReceipt>,
+}
+
+/// A path purpose that is not one of the three names nothing: `404`.
+fn purpose(raw: &str) -> Result<Purpose, ApiError> {
+    Purpose::parse(raw).ok_or(ApiError::NotFound)
+}
+
+/// Grant or withdraw consent.
+///
+/// `grant` records the purpose's notice the candidate saw, which must be the current one
+/// (`409 notice-changed` otherwise); a `talent_pool` grant expires after the pack's talent pool
+/// validity. Granting a purpose that is already active under the same notice changes nothing and
+/// returns the existing receipt. `withdraw` takes effect at once; withdrawing a purpose that is
+/// not active changes nothing. Only the candidate can do this: no staff route writes consent.
+/// The request must carry `Origin` equal to the public origin.
+#[utoipa::path(
+    put,
+    path = "/v1/portal/consents/{purpose}",
+    tag = "portal",
+    operation_id = "putPortalConsent",
+    params(("purpose" = PurposeBody, Path, description = "The consent purpose.")),
+    request_body = ConsentDecision,
+    responses(
+        (status = 200, description = "The purpose's state and the receipt of its latest ledger row.", body = ConsentDecisionResult),
+        (status = 401, description = "Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Not Found: no such purpose.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Notice Changed: the grant names a notice version or hash that is not the current one.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 410, description = "Candidate Anonymized: the candidate's personal data was erased.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation Failed: a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn put_portal_consent(
+    State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
+    ctx: PortalContext,
+    Path(raw_purpose): Path<String>,
+    ApiJson(request): ApiJson<ConsentDecision>,
+) -> Result<Json<ConsentDecisionResult>, ApiError> {
+    let purpose = purpose(&raw_purpose)?;
+    let request = ConsentRequest {
+        decision: match request.action {
+            ConsentDecisionAction::Grant => Decision::Grant,
+            ConsentDecisionAction::Withdraw => Decision::Withdraw,
+        },
+        notice_version: request.notice_version,
+        notice_sha256: request.notice_sha256,
+    };
+    let mut tx = ctx.tenant_tx().await?;
+    let outcome = consents::decide(
+        &mut tx,
+        &ctx.principal,
+        purpose,
+        &request,
+        state.clock.now(),
+        audit_trace_id(&request_id),
+    )
+    .await
+    .map_err(|err| match err {
+        ConsentError::NotFound => ApiError::Unauthenticated,
+        ConsentError::CandidateAnonymized => ApiError::CandidateAnonymized,
+        ConsentError::NoticeChanged => ApiError::NoticeChanged,
+        ConsentError::Database(err) => err.into(),
+    })?;
+    let receipt = match outcome.record.clone() {
+        Some(record) => {
+            consents::receipt_for(&mut tx, &ctx.principal, record, public_origin(&state)).await?
+        }
+        None => None,
+    };
+    tx.commit().await?;
+    if outcome.written {
+        tracing::info!(
+            event = "portal.consent.changed",
+            purpose = purpose.as_str(),
+            status = outcome.state.status.as_str(),
+            organization_id = %ctx.principal.organization_id(),
+            candidate_id = %ctx.principal.candidate_id,
+            trace_id = trace_id(&request_id),
+            "consent recorded"
+        );
+    }
+    Ok(Json(ConsentDecisionResult {
+        purpose: purpose.into(),
+        status: outcome.state.status.into(),
+        since: outcome.state.since.map(|at| at.to_string()),
+        expires_at: outcome.state.expires_at.map(|at| at.to_string()),
+        receipt: receipt.map(receipt_body),
+    }))
+}
+
+/// A consent receipt.
+///
+/// One ledger row of the signed-in candidate, with the notice it records.
+#[utoipa::path(
+    get,
+    path = "/v1/portal/consents/receipts/{consent_id}",
+    tag = "portal",
+    operation_id = "getPortalConsentReceipt",
+    params(("consent_id" = String, Path, format = "uuid", description = "The ledger row's ID.")),
+    responses(
+        (status = 200, description = "The receipt.", body = ConsentReceipt),
+        (status = 401, description = "Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Not Found: no such ledger row of the signed-in candidate.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn get_portal_consent_receipt(
+    State(state): State<AppState>,
+    ctx: PortalContext,
+    Path(raw_id): Path<String>,
+) -> Result<Json<ConsentReceipt>, ApiError> {
+    let id = Uuid::parse_str(&raw_id)
+        .map(ConsentId::from_uuid)
+        .map_err(|_| ApiError::NotFound)?;
+    let mut tx = ctx.tenant_tx().await?;
+    let receipt = consents::receipt(&mut tx, &ctx.principal, id, public_origin(&state)).await?;
+    tx.commit().await?;
+    Ok(Json(receipt_body(receipt.ok_or(ApiError::NotFound)?)))
+}
+
+/// Sends the privacy notice email of a candidate staff just created (spec §7.3), with the link
+/// stored in the creating transaction, after the response. Writes `portal.link_sent` once the
+/// email is accepted.
+pub(crate) struct PrivacyNoticeEmail {
+    pub organization_id: ats_core::ids::OrganizationId,
+    pub business_unit_id: ats_core::ids::BusinessUnitId,
+    pub candidate_id: ats_core::ids::CandidateId,
+    pub organization_slug: String,
+    pub organization_name: String,
+    pub business_unit_name: String,
+    /// Personal data: never log it.
+    pub to: String,
+    pub locale: ats_core::country_packs::NoticeLocale,
+    pub notice: String,
+    pub link: links::CandidateLink,
+    pub trace_id: String,
+}
+
+pub(crate) fn send_privacy_notice(state: &AppState, email: PrivacyNoticeEmail) {
+    let (Some(sender), Some(origin)) = (state.email.clone(), state.auth.public_origin.clone())
+    else {
+        return;
+    };
+    let pool = state.pool.clone();
+    let now = state.clock.now();
+    state.background.spawn(async move {
+        let url = email
+            .link
+            .token
+            .link(&origin, &open_path(&email.organization_slug));
+        let sent = match emails::build(&PortalEmail {
+            kind: PortalEmailKind::PrivacyNotice,
+            link_id: email.link.link_id,
+            to: &email.to,
+            locale: email.locale,
+            organization_name: &email.organization_name,
+            business_unit_name: &email.business_unit_name,
+            link: &url,
+            expires_at: email.link.expires_at,
+            notice: Some(&email.notice),
+            message_id: &email.link.message_id,
+        }) {
+            Ok(built) => sender.send(built).await.map(|_| ()),
+            Err(err) => Err(err),
+        };
+        let outcome = match sent {
+            Ok(()) => match links::record_sent(
+                &pool,
+                email.organization_id,
+                email.business_unit_id,
+                email.candidate_id,
+                email.link.link_id,
+                LinkReason::PrivacyNotice,
+                now,
+                TraceId::parse(&email.trace_id),
+            )
+            .await
+            {
+                Ok(()) => "sent",
+                Err(_) => "sent_not_recorded",
+            },
+            Err(err) => err.kind(),
+        };
+        tracing::info!(
+            event = "candidate.privacy_notice",
+            outcome,
+            organization_id = %email.organization_id,
+            candidate_id = %email.candidate_id,
+            trace_id = email.trace_id,
+            "privacy notice email"
+        );
+    });
+}

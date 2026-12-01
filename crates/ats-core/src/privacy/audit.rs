@@ -1,0 +1,471 @@
+//! The compliance audit trail (`audit_logs`, consent and privacy spec §5.5, §7.7).
+//!
+//! One append-only row per privacy-relevant action by staff, candidates, and the system. A row
+//! is built from an [`AuditEvent`], whose variants carry only IDs and closed-set values, so the
+//! `details` column can never hold a name, an email, a phone number, an IP address, a user
+//! agent, or free text (decision B2). The trace ID is kept only when it is a UUID, the form
+//! Talvoro generates: a client may send its own request ID, which is free text.
+
+use std::fmt;
+
+use jiff::Timestamp;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::country_packs::Purpose;
+use crate::ids::{
+    ApiKeyId, AuditLogId, BusinessUnitId, CandidateId, ConsentId, PortalLinkId, PortalSessionId,
+    UserId,
+};
+
+/// Every action the trail records (spec §7.7). Later slices write the ones this slice does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AuditAction {
+    CandidateCreated,
+    CandidateUpdated,
+    ConsentGranted,
+    ConsentWithdrawn,
+    ConsentExpired,
+    PortalLinkSent,
+    PortalSignedIn,
+    ExportGenerated,
+    PrivacyRequestCreated,
+    PrivacyRequestResolved,
+    ErasureScheduled,
+    ErasureCompleted,
+    RetentionAnonymized,
+    AiSkippedNoConsent,
+    AiDiscardedConsentChanged,
+    AiAuditChainVerified,
+    BusinessUnitRetentionChanged,
+}
+
+impl AuditAction {
+    pub const ALL: [Self; 17] = [
+        Self::CandidateCreated,
+        Self::CandidateUpdated,
+        Self::ConsentGranted,
+        Self::ConsentWithdrawn,
+        Self::ConsentExpired,
+        Self::PortalLinkSent,
+        Self::PortalSignedIn,
+        Self::ExportGenerated,
+        Self::PrivacyRequestCreated,
+        Self::PrivacyRequestResolved,
+        Self::ErasureScheduled,
+        Self::ErasureCompleted,
+        Self::RetentionAnonymized,
+        Self::AiSkippedNoConsent,
+        Self::AiDiscardedConsentChanged,
+        Self::AiAuditChainVerified,
+        Self::BusinessUnitRetentionChanged,
+    ];
+
+    /// The stable name, such as `consent.granted`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CandidateCreated => "candidate.created",
+            Self::CandidateUpdated => "candidate.updated",
+            Self::ConsentGranted => "consent.granted",
+            Self::ConsentWithdrawn => "consent.withdrawn",
+            Self::ConsentExpired => "consent.expired",
+            Self::PortalLinkSent => "portal.link_sent",
+            Self::PortalSignedIn => "portal.signed_in",
+            Self::ExportGenerated => "export.generated",
+            Self::PrivacyRequestCreated => "privacy_request.created",
+            Self::PrivacyRequestResolved => "privacy_request.resolved",
+            Self::ErasureScheduled => "erasure.scheduled",
+            Self::ErasureCompleted => "erasure.completed",
+            Self::RetentionAnonymized => "retention.anonymized",
+            Self::AiSkippedNoConsent => "ai.skipped_no_consent",
+            Self::AiDiscardedConsentChanged => "ai.discarded_consent_changed",
+            Self::AiAuditChainVerified => "ai_audit.chain_verified",
+            Self::BusinessUnitRetentionChanged => "business_unit.retention_changed",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|action| action.as_str() == value)
+    }
+}
+
+impl fmt::Display for AuditAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Who acted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Actor {
+    User(UserId),
+    ApiKey(ApiKeyId),
+    /// A candidate, through the privacy portal.
+    Candidate(CandidateId),
+    /// Talvoro itself, such as a request nobody signed in to make, or a job.
+    System,
+}
+
+impl Actor {
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::User(_) => "user",
+            Self::ApiKey(_) => "api_key",
+            Self::Candidate(_) => "candidate",
+            Self::System => "system",
+        }
+    }
+
+    pub fn id(self) -> Option<Uuid> {
+        match self {
+            Self::User(id) => Some(id.as_uuid()),
+            Self::ApiKey(id) => Some(id.as_uuid()),
+            Self::Candidate(id) => Some(id.as_uuid()),
+            Self::System => None,
+        }
+    }
+
+    pub fn to_json(self) -> Value {
+        json!({ "kind": self.kind(), "id": self.id() })
+    }
+
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let id = || {
+            value
+                .get("id")?
+                .as_str()
+                .and_then(|id| Uuid::try_parse(id).ok())
+        };
+        match value.get("kind")?.as_str()? {
+            "user" => Some(Self::User(UserId::from_uuid(id()?))),
+            "api_key" => Some(Self::ApiKey(ApiKeyId::from_uuid(id()?))),
+            "candidate" => Some(Self::Candidate(CandidateId::from_uuid(id()?))),
+            "system" => Some(Self::System),
+            _ => None,
+        }
+    }
+}
+
+/// What an action was about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subject {
+    Candidate(CandidateId),
+}
+
+impl Subject {
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::Candidate(_) => "candidate",
+        }
+    }
+
+    pub fn id(self) -> Uuid {
+        match self {
+            Self::Candidate(id) => id.as_uuid(),
+        }
+    }
+
+    pub fn to_json(self) -> Value {
+        json!({ "kind": self.kind(), "id": self.id() })
+    }
+}
+
+/// Why a magic link was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkReason {
+    /// The candidate asked for one on the portal's sign-in page.
+    SignIn,
+    /// The privacy notice email sent when staff created the candidate (GDPR art. 14).
+    PrivacyNotice,
+}
+
+impl LinkReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SignIn => "sign_in",
+            Self::PrivacyNotice => "privacy_notice",
+        }
+    }
+}
+
+/// A field of a candidate record, named in `candidate.updated` without its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CandidateField {
+    FullName,
+    Email,
+    Phone,
+    CountryCode,
+    Locale,
+}
+
+impl CandidateField {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FullName => "full_name",
+            Self::Email => "email",
+            Self::Phone => "phone",
+            Self::CountryCode => "country_code",
+            Self::Locale => "locale",
+        }
+    }
+}
+
+/// One action and its details. Every value is an ID or a closed-set value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuditEvent {
+    CandidateCreated,
+    /// The names of the fields that changed, never their values.
+    CandidateUpdated {
+        fields: Vec<CandidateField>,
+    },
+    ConsentGranted {
+        purpose: Purpose,
+        consent_id: ConsentId,
+        notice_version: u32,
+        portal_session_id: PortalSessionId,
+    },
+    ConsentWithdrawn {
+        purpose: Purpose,
+        consent_id: ConsentId,
+        notice_version: u32,
+        portal_session_id: PortalSessionId,
+    },
+    PortalLinkSent {
+        link_id: PortalLinkId,
+        reason: LinkReason,
+    },
+    PortalSignedIn {
+        portal_session_id: PortalSessionId,
+        link_id: PortalLinkId,
+    },
+}
+
+impl AuditEvent {
+    pub fn action(&self) -> AuditAction {
+        match self {
+            Self::CandidateCreated => AuditAction::CandidateCreated,
+            Self::CandidateUpdated { .. } => AuditAction::CandidateUpdated,
+            Self::ConsentGranted { .. } => AuditAction::ConsentGranted,
+            Self::ConsentWithdrawn { .. } => AuditAction::ConsentWithdrawn,
+            Self::PortalLinkSent { .. } => AuditAction::PortalLinkSent,
+            Self::PortalSignedIn { .. } => AuditAction::PortalSignedIn,
+        }
+    }
+
+    /// The `details` column.
+    pub fn details(&self) -> Value {
+        match self {
+            Self::CandidateCreated => json!({}),
+            Self::CandidateUpdated { fields } => {
+                json!({ "fields": fields.iter().map(|f| f.as_str()).collect::<Vec<_>>() })
+            }
+            Self::ConsentGranted {
+                purpose,
+                consent_id,
+                notice_version,
+                portal_session_id,
+            }
+            | Self::ConsentWithdrawn {
+                purpose,
+                consent_id,
+                notice_version,
+                portal_session_id,
+            } => json!({
+                "purpose": purpose.as_str(),
+                "consent_id": consent_id,
+                "notice_version": notice_version,
+                "portal_session_id": portal_session_id,
+            }),
+            Self::PortalLinkSent { link_id, reason } => {
+                json!({ "link_id": link_id, "reason": reason.as_str() })
+            }
+            Self::PortalSignedIn {
+                portal_session_id,
+                link_id,
+            } => json!({ "portal_session_id": portal_session_id, "link_id": link_id }),
+        }
+    }
+}
+
+/// A request ID that Talvoro generated: a lowercase, hyphenated UUID. Anything else may be text
+/// a client chose, so it is never stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceId(String);
+
+impl TraceId {
+    /// `Some` only for a lowercase, hyphenated UUID.
+    pub fn parse(value: &str) -> Option<Self> {
+        let uuid = Uuid::try_parse(value).ok()?;
+        let canonical = uuid.hyphenated().to_string();
+        (canonical == value).then_some(Self(canonical))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A row to append.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAuditEntry {
+    pub business_unit_id: Option<BusinessUnitId>,
+    pub actor: Actor,
+    pub subject: Subject,
+    pub event: AuditEvent,
+    pub trace_id: Option<TraceId>,
+    pub occurred_at: Timestamp,
+}
+
+/// A stored row, as the trail's read API returns it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditEntry {
+    pub id: AuditLogId,
+    pub business_unit_id: Option<BusinessUnitId>,
+    pub actor: Value,
+    pub action: String,
+    pub subject: Value,
+    pub details: Value,
+    pub trace_id: Option<String>,
+    pub occurred_at: Timestamp,
+}
+
+/// The position after which the next page of the trail starts: newest first, by time and ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditCursor {
+    pub occurred_at: Timestamp,
+    pub id: AuditLogId,
+}
+
+impl AuditCursor {
+    /// URL-safe Base64 of the position.
+    pub fn encode(self) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!(
+            "{}:{}",
+            self.occurred_at.as_microsecond(),
+            self.id.as_uuid()
+        ))
+    }
+
+    /// The cursor `text` names, or `None` when it is not one [`AuditCursor::encode`] wrote.
+    pub fn decode(text: &str) -> Option<Self> {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(text)
+            .ok()?;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        let (micros, id) = text.split_once(':')?;
+        Some(Self {
+            occurred_at: Timestamp::from_microsecond(micros.parse().ok()?).ok()?,
+            id: AuditLogId::from_uuid(Uuid::try_parse(id).ok()?),
+        })
+    }
+}
+
+/// The filters of the trail's read API.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditFilter {
+    pub subject_kind: Option<String>,
+    pub subject_id: Option<Uuid>,
+    pub action: Option<AuditAction>,
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    #[test]
+    fn actions_have_unique_dotted_names_that_parse_back() {
+        let mut names = std::collections::BTreeSet::new();
+        for action in AuditAction::ALL {
+            assert!(names.insert(action.as_str()), "{action}");
+            assert!(action.as_str().contains('.'), "{action}");
+            assert_eq!(AuditAction::parse(action.as_str()), Some(action));
+        }
+        assert_eq!(AuditAction::parse("consent.revoked"), None);
+    }
+
+    #[test]
+    fn actors_round_trip_through_json() {
+        for actor in [
+            Actor::User(UserId::new()),
+            Actor::ApiKey(ApiKeyId::new()),
+            Actor::Candidate(CandidateId::new()),
+            Actor::System,
+        ] {
+            assert_eq!(Actor::from_json(&actor.to_json()), Some(actor));
+        }
+        assert_eq!(
+            Actor::System.to_json(),
+            json!({ "kind": "system", "id": null })
+        );
+    }
+
+    #[test]
+    fn only_a_canonical_uuid_is_a_trace_id() {
+        let id = Uuid::new_v4().to_string();
+        assert_eq!(TraceId::parse(&id).unwrap().as_str(), id);
+        for other in [
+            "ana@example.com",
+            "-",
+            "",
+            &id.to_uppercase(),
+            &Uuid::new_v4().simple().to_string(),
+        ] {
+            assert_eq!(TraceId::parse(other), None, "{other}");
+        }
+    }
+
+    proptest! {
+        /// Whatever the IDs, details hold only the keys of their action and values that are IDs,
+        /// purposes, versions, field names, or reasons.
+        #[test]
+        fn details_hold_ids_and_closed_values_only(
+            version in 1u32..1000,
+            purpose in prop::sample::select(Purpose::ALL.to_vec()),
+        ) {
+            let events = [
+                AuditEvent::CandidateCreated,
+                AuditEvent::CandidateUpdated { fields: vec![CandidateField::Email, CandidateField::Phone] },
+                AuditEvent::ConsentGranted { purpose, consent_id: ConsentId::new(), notice_version: version, portal_session_id: PortalSessionId::new() },
+                AuditEvent::ConsentWithdrawn { purpose, consent_id: ConsentId::new(), notice_version: version, portal_session_id: PortalSessionId::new() },
+                AuditEvent::PortalLinkSent { link_id: PortalLinkId::new(), reason: LinkReason::SignIn },
+                AuditEvent::PortalSignedIn { portal_session_id: PortalSessionId::new(), link_id: PortalLinkId::new() },
+            ];
+            let allowed = |text: &str| {
+                Uuid::try_parse(text).is_ok()
+                    || Purpose::parse(text).is_some()
+                    || ["full_name", "email", "phone", "country_code", "locale", "sign_in", "privacy_notice"].contains(&text)
+            };
+            for event in events {
+                let details = event.details();
+                prop_assert!(details.is_object());
+                for value in details.as_object().unwrap().values() {
+                    match value {
+                        Value::String(text) => prop_assert!(allowed(text), "{text}"),
+                        Value::Number(n) => prop_assert_eq!(n.as_u64(), Some(u64::from(version))),
+                        Value::Array(items) => {
+                            for item in items {
+                                prop_assert!(allowed(item.as_str().unwrap()));
+                            }
+                        }
+                        other => prop_assert!(false, "{other}"),
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn cursors_round_trip(micros in 0i64..4_000_000_000_000_000, id in any::<u128>()) {
+            let cursor = AuditCursor {
+                occurred_at: Timestamp::from_microsecond(micros).unwrap(),
+                id: AuditLogId::from_uuid(Uuid::from_u128(id)),
+            };
+            prop_assert_eq!(AuditCursor::decode(&cursor.encode()), Some(cursor));
+        }
+    }
+}

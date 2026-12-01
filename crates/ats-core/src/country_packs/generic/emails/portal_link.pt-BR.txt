@@ -1,0 +1,10 @@
+Seu link para o portal de privacidade de {organization_name}
+---
+Olá,
+
+Você pediu para abrir o portal de privacidade de {organization_name} ({business_unit_name}). Nele você pode ver os dados mantidos sobre você, ler os avisos de privacidade e dar ou retirar o seu consentimento.
+
+Abra o portal de privacidade aqui:
+{link}
+
+Este link funciona uma vez e expira em {expires} (UTC). Se você não pediu este link, pode ignorar este e-mail.

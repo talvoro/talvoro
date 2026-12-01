@@ -235,6 +235,42 @@ fn requirement(
             "/v1/users/{target}/reactivate",
             None,
         ),
+        // The privacy portal (consent and privacy spec §7.3, §7.4): public, or for a portal
+        // session only. A staff session is never `403` there: it is not a portal session (`401`).
+        ("post", "/v1/portal/links") => (
+            Nothing,
+            "POST",
+            "/v1/portal/links",
+            Some(json!({ "organization_slug": "nobody", "email": "x@example.com" })),
+        ),
+        ("post", "/v1/portal/sessions") => (
+            Nothing,
+            "POST",
+            "/v1/portal/sessions",
+            Some(json!({ "token": "unknown" })),
+        ),
+        ("delete", "/v1/portal/sessions/current") => {
+            (Nothing, "DELETE", "/v1/portal/sessions/current", None)
+        }
+        ("get", "/v1/portal/me") => (Nothing, "GET", "/v1/portal/me", None),
+        ("put", "/v1/portal/consents/{purpose}") => (
+            Nothing,
+            "PUT",
+            "/v1/portal/consents/ai_scoring",
+            Some(json!({ "action": "withdraw", "notice_version": 1, "notice_sha256": "x" })),
+        ),
+        ("get", "/v1/portal/consents/receipts/{consent_id}") => (
+            Nothing,
+            "GET",
+            "/v1/portal/consents/receipts/00000000-0000-4000-8000-000000000000",
+            None,
+        ),
+        ("get", "/v1/audit-logs") => (
+            Organization(OrgPermission::PrivacyRead),
+            "GET",
+            "/v1/audit-logs",
+            None,
+        ),
         _ => return None,
     })
 }

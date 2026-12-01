@@ -387,6 +387,44 @@ fn plans(
         ("post", "/v1/users/{user_id}/reactivate") => {
             under("/v1/users", "POST", "/reactivate", None)
         }
+        // A portal link for an address the other organization does not have: `202`, nothing of
+        // it changes. (A link for one of its candidates would rightly be stored there.)
+        ("post", "/v1/portal/links") => vec![Plan::own(
+            "POST",
+            "/v1/portal/links",
+            Some(json!({ "organization_slug": target.slug, "email": email })),
+        )],
+        ("post", "/v1/portal/sessions") => vec![Plan::own(
+            "POST",
+            "/v1/portal/sessions",
+            Some(json!({ "token": UNKNOWN_TOKEN })),
+        )],
+        ("delete", "/v1/portal/sessions/current") => {
+            vec![Plan::own("DELETE", "/v1/portal/sessions/current", None)]
+        }
+        // A staff session is not a portal session: `401`, whatever the IDs.
+        ("get", "/v1/portal/me") => vec![Plan::own("GET", "/v1/portal/me", None)],
+        ("put", "/v1/portal/consents/{purpose}") => vec![Plan::own(
+            "PUT",
+            "/v1/portal/consents/ai_scoring",
+            Some(json!({ "action": "grant", "notice_version": 1, "notice_sha256": "x" })),
+        )],
+        ("get", "/v1/portal/consents/receipts/{consent_id}") => foreign_ids(target)
+            .into_iter()
+            .map(|id| Plan::own("GET", format!("/v1/portal/consents/receipts/{id}"), None))
+            .collect(),
+        // The trail of the caller's organization only, also when filtered on another's IDs.
+        ("get", "/v1/audit-logs") => {
+            let mut plans = vec![Plan::own("GET", "/v1/audit-logs", None)];
+            plans.extend(target.candidates.iter().take(1).map(|c| {
+                Plan::own(
+                    "GET",
+                    format!("/v1/audit-logs?subject_kind=candidate&subject_id={}", c.id),
+                    None,
+                )
+            }));
+            plans
+        }
         _ => return None,
     };
     Some(plans)
@@ -517,11 +555,15 @@ pub fn check(cases: u32) {
     // The digest covers the S6 tables: invitations, their memberships, and reset tokens.
     let tables = runtime.block_on(ats_core::testing::tenant_tables(&app.pool));
     for table in [
+        "audit_logs",
         "candidates",
         "invitations",
         "invitation_memberships",
         "password_reset_tokens",
         "business_unit_memberships",
+        "portal_links",
+        "portal_sessions",
+        "privacy_consents",
         "sessions",
     ] {
         assert!(tables.contains(&table.to_owned()), "{table} in {tables:?}");
