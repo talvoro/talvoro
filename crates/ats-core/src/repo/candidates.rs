@@ -71,6 +71,9 @@ impl Candidate {
 
     /// The candidate's fields as stored, `None` once anonymized.
     pub fn fields(&self) -> Option<ValidCandidate> {
+        if self.is_anonymized() {
+            return None;
+        }
         Some(ValidCandidate {
             full_name: self.full_name.clone()?,
             email: self.email.clone()?,
@@ -78,7 +81,6 @@ impl Candidate {
             country: self.country,
             locale: self.locale,
         })
-        .filter(|_| !self.is_anonymized())
     }
 
     /// Where the next page of a list that ends with this candidate starts.
