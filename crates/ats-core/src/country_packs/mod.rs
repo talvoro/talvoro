@@ -9,17 +9,24 @@
 //! - The [`CountryPack`] trait and the [`CountryPackRegistry`], which resolves every country to
 //!   exactly one pack, the generic pack being the fallback.
 //! - [`TaxId`], [`TaxIdKind`], and [`TaxIdError`], the result of validating a tax ID.
+//! - [`privacy`]: consent purposes, notices, and the [`PrivacyProfile`] each pack states, with
+//!   the rule that combines two of them.
 //!
 //! Adding a pack is adding a directory and one line in [`PACKS`].
 
 mod br;
 mod eu;
 mod generic;
+pub mod privacy;
 mod tax_id;
 #[cfg(test)]
 mod test_support;
 mod us;
 
+pub use privacy::{
+    Notice, NoticeKind, NoticeLocale, NoticeValues, Notices, PrivacyProfile, Purpose,
+    RetentionRule, RightsDeadlines,
+};
 pub use tax_id::{TaxId, TaxIdError, TaxIdKind, TaxIdSubject, normalize_tax_id};
 
 use std::collections::BTreeMap;
@@ -137,6 +144,12 @@ pub trait CountryPack: Send + Sync {
         input: &str,
     ) -> Result<TaxId, TaxIdError>;
 
+    /// The privacy profile of `country` (consent and privacy spec §6.2): consent notices,
+    /// rights deadlines, retention, legal hold, and talent pool validity. The values live in the
+    /// pack's directory (REL-06). The packs of this release use one profile for all their
+    /// countries.
+    fn privacy_profile(&self, country: CountryCode) -> PrivacyProfile;
+
     /// The kind of tax ID an organization (a business unit) has in `country`, if any.
     fn organization_tax_id_kind(&self, country: CountryCode) -> Option<TaxIdKind> {
         self.tax_id_kinds(country)
@@ -166,6 +179,11 @@ impl CountryPackRegistry {
             .copied()
             .find(|pack| pack.countries().contains(&country))
             .unwrap_or(&generic::GenericPack)
+    }
+
+    /// The privacy profile of `country`, from its pack.
+    pub fn privacy_profile(country: CountryCode) -> PrivacyProfile {
+        Self::for_country(country).privacy_profile(country)
     }
 
     /// Validates a tax ID with the pack of `country`.

@@ -45,7 +45,7 @@ use crate::routes::{
         (name = "meta", description = "The API's own description."),
         (name = "files", description = "File downloads through signed URLs."),
         (name = "auth", description = "Sign-in, sign-out, and the signed-in user."),
-        (name = "countries", description = "Country reference data: packs, regional defaults, and tax ID kinds."),
+        (name = "countries", description = "Country reference data: packs, regional defaults, tax ID kinds, and privacy profiles."),
         (name = "organization", description = "The caller's organization."),
         (name = "business-units", description = "Business units: subsidiaries, country offices, and external clients."),
         (name = "roles", description = "The built-in roles and the role matrix."),
@@ -68,6 +68,7 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(password_reset::request_password_reset))
         .routes(routes!(password_reset::confirm_password_reset))
         .routes(routes!(countries::list_countries))
+        .routes(routes!(countries::get_country_privacy_profile))
         .routes(routes!(
             organization::get_organization,
             organization::update_organization

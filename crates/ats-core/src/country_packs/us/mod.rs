@@ -5,8 +5,11 @@
 //! - SSN (person): 9 digits, `XXX-XX-XXXX`. The area is not `000`, `666`, or `900`–`999`, the
 //!   group is not `00`, and the serial is not `0000`. SSN has no check digit.
 
+mod privacy;
+
 use std::sync::LazyLock;
 
+use super::privacy::PrivacyProfile;
 use super::{CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject};
 
 #[cfg(test)]
@@ -47,6 +50,10 @@ impl CountryPack for UsPack {
 
     fn countries(&self) -> &'static [CountryCode] {
         &COUNTRIES
+    }
+
+    fn privacy_profile(&self, _country: CountryCode) -> PrivacyProfile {
+        privacy::privacy_profile()
     }
 
     fn tax_id_kinds(&self, country: CountryCode) -> &'static [TaxIdKind] {

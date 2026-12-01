@@ -1,0 +1,687 @@
+# Consent-First Privacy Engine, Candidate Privacy Portal, and Immutable AI Audit Log
+
+- **Status:** Final (revision 6: the CTO's check of B1, B4, and B5 against ADR 0004 is folded into S3 and S5). Every slice is filed (§9). The Board answered Q1 and Q2 and reviewed ADR 0004 (§11.1, B1 to B5). The CTO answered the architecture decisions A1 to A8 in ADR 0004 (`docs/adr/0004-consent-erasure-and-ai-audit.md`, merged), and this spec follows it (§11.2).
+- **Edition:** Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`) for everything except the compliance export packs, which are Enterprise (**EE**, `crates/ats-ee`, composed only by the `talvoro-ee` binary, ADR 0003 §5). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
+- **Epic:** ATS-002 + ATS-017. Depends on ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003) and ATS-000 (`docs/specs/shared-core-infrastructure.md`).
+
+## 1. Why
+
+Talvoro promises to hire anywhere and comply everywhere. A candidate must be able to see what a company holds about them, what AI did with it, and to say no. Three laws set the floor:
+
+- **EU:** GDPR (consent, access, portability, erasure, the right to human intervention in automated decisions) and the AI Act, which classes AI used to select or evaluate candidates as high-risk and requires deployers to inform the people it is used on, keep its logs, and let a human oversee it.
+- **Brazil:** LGPD (consent, access within 15 days, deletion, review of automated decisions).
+- **US:** federal record-keeping rules that oblige employers to keep applicant records for one year, state privacy laws such as the CCPA, and the FCRA for consumer reports.
+
+Talvoro goes beyond the floor in every country: no AI touches a candidate's data for scoring, interview recording, or talent pooling without that candidate's own opt-in, and every AI evaluation leaves a tamper-evident record the candidate can ask a human to review. This is **consent-first scoring**, one of the product's differentiators.
+
+This epic builds the engine every later AI feature must pass through. It ships no AI scoring feature itself.
+
+## 2. Scope
+
+1. **Candidate record (CE).** A minimal `candidates` table, the data subject of every privacy operation, owned by one business unit, with a staff API. Later epics (applications, career site, sourcing) extend this record; they do not create another one.
+2. **Country Pack privacy profiles (CE).** Each Country Pack states, per country: the consent purposes and their notices, response deadlines for each right, retention defaults and bounds, and any legal hold. The profiles of the business unit and of the candidate's country combine into one effective profile.
+3. **Consent ledger (CE).** `privacy_consents`, an append-only record of every grant, withdrawal, and expiry, versioned against the Country Pack notice the candidate saw.
+4. **Consent guard (CE).** `require_active_consent(candidate_id, purpose)`, which every AI scoring and recording path must pass before it reads candidate data or calls the LLM gateway.
+5. **AI audit log (CE).** `ai_scoring_audit_logs`, append-only and hash-chained: model, provider, weights, salted digests of the inputs and the outcome, and the consent that authorized it; the outcome itself in an erasable payload.
+6. **Compliance audit trail (CE).** `audit_logs`, an append-only record of every privacy-relevant action by staff, candidates, and the system.
+7. **Candidate privacy portal (CE).** Magic-link sign-in by email, the consent receipt, granting and withdrawing consent, a JSON export, review requests (human review of an AI evaluation, or a dispute of inaccurate data), and right-to-erasure anonymization that keeps funnel counts.
+8. **Staff privacy operations (CE).** Resolving review requests, the privacy request register, the audit trail and AI audit log reads with chain verification, staff-initiated export and erasure, and per-unit retention settings.
+9. **Retention sweeper (CE).** A daily Underway job that expires consents, runs scheduled erasures, and anonymizes candidates whose retention has ended.
+10. **Compliance export packs (EE).** Packaged exports for a data protection officer and for the EU AI Act; the FCRA pack moves to the background check epic (decision Q2, §11.1).
+
+## 3. Out of scope
+
+- Any AI scoring, matching, interview recording, or screening feature. Later epics build them on the guard and the audit log of this epic.
+- Applications, jobs, pipeline stages, and funnel reports. This epic keeps candidate rows after erasure so that the funnel counts those epics build stay correct (§5.8).
+- Collecting consent in an application form or on a career site (ATS-005). Here, consent is given only in the privacy portal.
+- Recording consent on a candidate's behalf. Staff can never grant consent; only the candidate can (decision P2).
+- Background checks and consumer reports, and with them FCRA disclosure, authorization, and adverse action notices.
+- The FCRA compliance export pack. It moves to the background check epic, because Talvoro holds no consumer reports before then (decision Q2). That epic adds `fcra` to the `pack` values of §7.9 behind the same extension trait.
+- City- and state-level AI hiring rules (for example New York City's automated employment decision tool notice). A later Country Pack change adds them.
+- The per-job toggle that shows candidates a summary of the scoring criteria (ATS-006). Here the candidate sees that an AI evaluation happened and can request a human review; the evaluation's outcome is in their JSON export (decision P7).
+- Custom consent purposes, custom notice texts per organization, and a consent text editor.
+- Deleting organizations or business units, and erasing staff users' personal data.
+- Data subject requests that arrive outside Talvoro (email, letter) beyond staff-initiated export and erasure.
+- Legal advice. The Country Pack values in §6 are product defaults that an operator's counsel should review.
+
+## 4. Conventions for every slice
+
+Everything in §4 of the shared core spec and §4 of the multi-tenant spec applies: typed configuration, `Secret` types, no PII in logs, the injectable clock, no `sleep`, tenant-owned tables under forced row-level security with the schema test, `TenantTx` only through `AuthContext` (or the portal context, §7.3), the cross-tenant proptest extended in every slice that adds a tenant table or an operation, `404` for another organization's IDs, and `403` inside the caller's organization. In addition:
+
+- **Typed IDs.** `CandidateId`, `ConsentId`, `PrivacyRequestId`, `AiAuditEntryId`, `AuditLogId`, and `PortalSessionId` are distinct newtypes over UUID.
+- **Candidate PII** is the candidate's name, email, phone, free text the candidate writes, free text staff write about the candidate, and every stored file about the candidate. It never appears in logs, metrics labels, Problem Details, audit trail details, job payloads, or object keys. `CandidateId` is not PII.
+- **Business-unit-owned.** Candidates and everything about them belong to one business unit and live under `/v1/business-units/{business_unit_id}/…` (multi-tenant spec P3). Repository functions take `(&mut TenantTx, BusinessUnitId, …)` and filter on both columns (REL-01).
+- **Masking.** Every candidate PII field in a staff response passes through `PiiMasker` (multi-tenant spec §9.1). A `client_reviewer` (EE) sees the masked view.
+- **Candidate-facing legal texts.** Notices and the portal's email texts live in `crates/ats-core/src/country_packs/<id>/notices/` in `en-US` and `pt-BR` (the only place outside `frontend/src/locales/` where non-English text is allowed, `CLAUDE.md` §1). The `en-US` file is the fallback. Portal UI strings live in the locale bundles as usual.
+- **Append-only tables.** `privacy_consents`, `audit_logs`, and `ai_scoring_audit_logs` accept `INSERT` and `SELECT` only. No API, job, or migration after creation changes or deletes a row, and erasure needs no exception, because none of the three holds candidate PII (ADR 0004 §3, §5). Enforcement: a row trigger for `UPDATE` and `DELETE` and a statement trigger for `TRUNCATE` on each table, revoked privileges, `SELECT` and `INSERT` only for the API role where it is not the table owner, and a startup warning naming the tables while the API's role can still change them (ADR 0004 §3).
+- **Production database role.** A production deployment runs the API as a separate database role that does not own the tables and holds only `SELECT` and `INSERT` on the three append-only tables, as the staging environment already does. Without it, the consent ledger and the compliance audit trail are protected by triggers only, which the table owner can disable (ADR 0004 §3). A single-role install stays supported for development and CI, with the startup warning. The deployment documentation (`docs/deployment/database.md`, created by S3) states this rule with the exact `GRANT` and `REVOKE` statements (decision B5). Independently of the deployment, the migration that creates each append-only table revokes `UPDATE`, `DELETE`, and `TRUNCATE` from `PUBLIC` and from every role other than the owner that holds a grant on it (including grants from `ALTER DEFAULT PRIVILEGES`), through a `DO` block over `information_schema.role_table_grants` that names no role. This is stricter than ADR 0004 §3 and compatible with it, and it means an install whose API role got default privileges needs no extra step.
+- **No PII in append-only tables.** `privacy_consents`, `audit_logs`, and `ai_scoring_audit_logs` never store a candidate's name, email, phone, IP address, user agent, or any text the candidate or staff wrote. They hold only IDs, closed-set values (purposes, actions, versions, outcomes), timestamps, hashes, and values Talvoro generates (the Message-ID, the trace ID). A test proves it per table (S3, S5): a scenario whose requests carry a unique canary in every PII field, in `User-Agent`, and in the client IP (through `X-Forwarded-For` from a trusted proxy) finds none of them in any row of these tables. This is why erasure needs no exception for them (decision B2).
+- **Lock order.** Every consent write, AI result commit, erasure, and sweeper batch locks the candidate's row first, so the database orders racing actions on one candidate (ADR 0004 §1).
+- **No PII in job payloads.** Jobs carry IDs only; object keys contain no PII.
+- **Problem types added by this epic** (RFC 7807, as in shared core §5.3):
+
+| Type slug | Status | When |
+| :--- | :--- | :--- |
+| `consent-required` | 409 | An AI operation needs a purpose the candidate has not actively consented to. The body names the `purpose`, never the candidate's data. |
+| `notice-changed` | 409 | A consent grant names a notice version or hash that is no longer current. |
+| `recent-sign-in-required` | 403 | A portal erasure request comes from a portal session created more than 15 minutes ago. |
+| `candidate-anonymized` | 410 | A write or a portal sign-in targets an anonymized candidate. |
+
+- **Existing types reused:** `unauthenticated` (portal session missing or expired), `invalid-token` (magic link unknown, expired, or used), `csrf-rejected` (every unsafe portal request without a matching `Origin`), `rate-limited`, `conflict`, `forbidden`, `not-found`, `enterprise-feature`.
+
+## 5. Data model
+
+Column lists are the product contract. Columns that depend on an open architecture decision say so; the ADR may add technical columns.
+
+### 5.1 `candidates` (CE, S2)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id` | uuid | Foreign key; row-level security. |
+| `business_unit_id` | uuid | Composite foreign key `(organization_id, business_unit_id)`. The unit is fixed after creation. |
+| `full_name` | text, nullable | 1 to 200 characters after trimming. Null only after anonymization. |
+| `email` | text, nullable | Valid address, lowercased. Unique per business unit among non-anonymized candidates. Null only after anonymization. |
+| `phone` | text, nullable | E.164 when set. |
+| `country_code` | text, nullable | Country of residence, ISO 3166-1 alpha-2. Selects the second privacy profile (§6.3). |
+| `locale` | text | `en-US` or `pt-BR`; the language of the candidate's emails and notices. Default `en-US`. |
+| `created_by` | jsonb | The principal that created it: `{ kind: "user" \| "api_key", id }`. |
+| `last_activity_at` | timestamptz | Set at creation; updated by staff changes to the record and by later epics' hiring events. Portal actions do not update it, so a candidate checking their data never extends its retention. |
+| `retention_until` | timestamptz | Derived (§6.4), recomputed whenever an input changes. |
+| `anonymized_at` | timestamptz, nullable | Set once by erasure; never cleared. |
+| `created_at` | timestamptz | |
+
+A person who applies to two business units has two candidate records: each unit may be a different controller (for example two external clients of an RPO agency).
+
+### 5.2 Business unit additions (CE)
+
+- `privacy_contact_email` (text, nullable, S2): the address shown in notices as the controller's privacy contact. When unset, notices point to the portal's review request instead.
+- `retention_days` (integer, nullable, S7): this unit's retention after last activity, inside the effective bounds of its Country Pack (§6.4). Null means the pack default.
+
+Both are added to `PATCH /v1/business-units/{id}` and the business unit response, additively (multi-tenant spec §7.6).
+
+### 5.3 `privacy_consents` (CE, append-only, S3)
+
+One row per event. The current state of a (candidate, purpose) pair is its latest row.
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `candidate_id` | uuid | Foreign keys. |
+| `purpose` | text | `ai_scoring`, `interview_recording`, or `talent_pool` (§6.1). |
+| `action` | text | `granted`, `withdrawn`, or `expired`. |
+| `notice_pack_id` | text | The pack whose notice was shown (`us`, `eu`, `br`, `generic`). |
+| `notice_version` | integer | The notice's version. |
+| `notice_sha256` | text | SHA-256 of the notice text as shown, in the shown locale. |
+| `locale` | text | The locale the notice was shown in. |
+| `source` | text | `portal` in this epic; later epics add `application_form`. |
+| `evidence_message_id` | text, nullable | The Message-ID of the magic link email that opened the portal session (proof of control of the address). Null for `expired`. |
+| `expires_at` | timestamptz, nullable | For `granted` rows of purposes with a validity period. |
+| `occurred_at` | timestamptz | |
+
+No PII: the candidate is referenced by ID only, so rows survive erasure unchanged as proof that past processing was lawful. The evidence of a consent is the notice identity, the time, and `evidence_message_id`, which proves the session was opened from a link sent to the candidate's address. Talvoro does not keep the IP address or the user agent of a consent action, in this table or anywhere else, so it claims no retention exception for them after erasure (GDPR Art. 17(3)(e)). A later change that wants to keep either one must first justify that retention in this spec (decision B2).
+
+### 5.4 `ai_scoring_audit_logs` (CE, append-only, hash-chained, S5)
+
+One row per AI operation on a candidate's data, written in the same transaction that stores the operation's result (§7.2). It holds no candidate PII; the evaluation itself is in the erasable payload (§5.4.1). Decided by ADR 0004 §4 and §5.
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `candidate_id` | uuid | Foreign keys. |
+| `purpose` | text | `ai_scoring` or `interview_recording`. |
+| `consent_id` | uuid | The `granted` ledger row that authorized it. A composite foreign key `(organization_id, candidate_id, purpose, consent_id)` to `privacy_consents`, and an insert trigger that refuses the row unless that grant is the latest ledger row for the pair. |
+| `feature` | text | Stable name of the feature, for example `resume.score` (set by later epics; this epic uses test features only). |
+| `llm_purpose` | text | The gateway purpose of the call (shared core §5.6). |
+| `provider`, `model` | text | As reported by the gateway. |
+| `prompt_version` | text | Version of the trusted instructions. |
+| `weights` | text | The criteria and weights the evaluation used (they describe the job, not the person), stored as the exact JSON bytes that were hashed, not as `jsonb`. Parsed into a typed value with `#[serde(default)]` (REL-02). |
+| `input_digest` | bytea (32) | `HMAC-SHA-256(salt, canonical inputs)`, under the payload's salt. Not verifiable: see below. |
+| `payload_digest` | bytea (32) | `HMAC-SHA-256(salt, outcome bytes)`. |
+| `usage_record_id` | uuid | The gateway usage record of the call. |
+| `request_id` | text | The trace ID. |
+| `occurred_at` | timestamptz | |
+| `chain_version` | integer | The canonical encoding version (`1` = `talvoro.ai-audit.v1`). |
+| `chain_seq` | bigint | `UNIQUE (organization_id, chain_seq)`; one more than the previous row of the organization. |
+| `prev_hash`, `row_hash` | bytea (32) | `row_hash = SHA-256(prev_hash ‖ encoding(row))` over every other column in the versioned binary encoding of ADR 0004 §4. |
+
+**What `input_digest` proves, and what it does not (decision B3).** The inputs sent to the provider are never stored: the payload keeps only the outcome and the salt. So nobody, Talvoro included, can recompute `input_digest` from stored data, and it is not proof of what was sent. Chain verification never checks it. Its only use is forensic comparison: while the payload's salt exists, someone who holds a copy of the claimed inputs can check whether they match. After erasure, with the salt gone, it can no longer be compared with anything. The API, the export, the portal, and the compliance export packs never describe it as proof of the inputs; they label it "input digest (comparison only)".
+
+**`ai_audit_chain_heads`** (row-level security, not append-only): `organization_id` (primary key), `chain_seq`, `row_hash`. One chain per organization; each append locks the head, links to it, and moves it forward in the same transaction.
+
+#### 5.4.1 `ai_audit_payloads` (CE, erasable, S5)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `entry_id` | uuid | Primary key; the `ai_scoring_audit_logs` row. |
+| `organization_id`, `business_unit_id`, `candidate_id` | uuid | Foreign keys; row-level security. |
+| `outcome` | text | The evaluation (per-criterion scores and the citations that back them), as the exact JSON bytes that were hashed. Contains candidate PII (quotes). |
+| `salt` | bytea (32) | Random per entry; the key of both digests. |
+
+Erasure deletes the candidate's payloads. The chained rows stay unchanged and still verify; without the salt, their digests can never be linked to the person again.
+
+### 5.5 `audit_logs` (CE, append-only, S3)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id` | uuid | Foreign key. |
+| `business_unit_id` | uuid, nullable | |
+| `actor` | jsonb | `{ kind: "user" \| "api_key" \| "candidate" \| "system", id }`. |
+| `action` | text | One of the actions in §7.7. |
+| `subject` | jsonb | `{ kind, id }`, for example `{ kind: "candidate", id }`. |
+| `details` | jsonb | Typed per action, never PII: no name, email, phone, IP address, user agent, or free text (§4). |
+| `trace_id` | text | |
+| `occurred_at` | timestamptz | |
+
+### 5.6 `privacy_requests` (CE, S6)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `candidate_id` | uuid | Foreign keys. |
+| `kind` | text | `export`, `erasure`, `human_review`, or `dispute`. |
+| `status` | text | `open`, `scheduled` (erasure under legal hold), `completed`, or `rejected` (review requests only, with a reason). |
+| `ai_audit_entry_id` | uuid, nullable | For `human_review` about one AI evaluation. |
+| `message` | text, nullable | The candidate's words, 1 to 2,000 characters. Erased by anonymization. |
+| `resolution` | text, nullable | `confirmed`, `changed`, or `not_applicable` for review requests. |
+| `response` | text, nullable | Staff's answer to the candidate, 1 to 4,000 characters. Erased by anonymization. |
+| `resolved_by` | uuid, nullable | The user who resolved it. |
+| `requested_by` | text | `candidate` or `staff`. |
+| `due_at` | timestamptz | Creation time plus the effective profile's deadline for that right (§6.2). |
+| `execute_after` | timestamptz, nullable | For `scheduled` erasures: the end of the legal hold. |
+| `created_at`, `completed_at` | timestamptz | |
+
+### 5.7 Portal sign-in (CE, S3)
+
+Tokens are stored as ADR 0003 stores invitation and session tokens (32 random bytes, SHA-256 only, looked up by indexed equality). Both tables are under row-level security; expired rows are deleted by the existing purge job (ADR 0004 §6). Product rules are in §7.3.
+
+- **`portal_links`**: `id`, `organization_id`, `business_unit_id`, `candidate_id`, `token_sha256` (unique), `message_id` (the Message-ID Talvoro generated for the email), `created_at`, `expires_at` (24 hours), `used_at`.
+- **`portal_sessions`**: `id`, `organization_id`, `business_unit_id`, `candidate_id`, `token_sha256` (unique), `evidence_message_id` (copied from the link), `created_at`, `idle_expires_at`, `absolute_expires_at`. The idle expiry is extended at most once per minute, as for staff sessions.
+
+### 5.7.1 `object_deletions` (CE, S7)
+
+The erasure outbox: `id`, `organization_id`, `erasure_request_id`, `object_key`, `created_at`. One row per stored object an erasure must delete, written in the erasure transaction and deleted once the object is gone (§7.6).
+
+### 5.8 What erasure keeps
+
+Anonymization keeps every row that a count depends on: the candidate row (with `business_unit_id`, `created_at`, `anonymized_at`), the consent ledger, the privacy requests (without `message` and `response`), the compliance audit trail, and the AI audit log rows (which hold no PII). The AI audit payloads are deleted (§5.4.1). Later epics' tables that reference `candidates` (applications, stage transitions) never cascade a delete from it and keep their rows. Everything else about the candidate is gone: PII columns, free text, and stored objects.
+
+## 6. Country Pack privacy profiles (CE)
+
+### 6.1 Purposes
+
+A closed set in `ats-core`. Each needs the candidate's own opt-in in every pack: this is stricter than the law in some countries, by design (decision P1).
+
+| Purpose | Covers | Validity of a grant |
+| :--- | :--- | :--- |
+| `ai_scoring` | Any AI evaluation, ranking, matching, or summary of the candidate's data. | Until withdrawn or the candidate is anonymized. |
+| `interview_recording` | Recording, transcribing, or analysing an interview with AI. | Until withdrawn or the candidate is anonymized. |
+| `talent_pool` | Keeping the candidate's data after the hiring process ends, for future roles. | The pack's talent pool validity; the candidate can renew it. |
+
+Processing needed for the application itself (storing the record, human review by recruiters) is not a consent purpose; the privacy notice covers it.
+
+### 6.2 The profile
+
+`CountryPack::privacy_profile(country) -> PrivacyProfile`, in each pack's directory (REL-06):
+
+```rust
+pub struct PrivacyProfile {
+    pub pack: PackId,
+    pub notices: Notices,                    // the privacy notice and one notice per purpose, versioned, per locale
+    pub response_days: RightsDeadlines,      // export, erasure, review: calendar days
+    pub retention: RetentionRule,            // default, min, max days after last activity
+    pub legal_hold_days: u32,                // records that must be kept after last activity
+    pub talent_pool_validity_months: u32,
+    pub min_valid_notice_version: BTreeMap<Purpose, u32>, // a grant for an older notice version is not active
+}
+```
+
+Defaults (decision P5; counsel should review before production use):
+
+| Pack | Export, erasure, and review response | Retention default (min–max) | Legal hold | Talent pool validity | Why |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `eu` | 30 days | 180 days (30–730) | 0 | 24 months | GDPR's one-month response; common guidance for unsuccessful applicants. Notices state that AI evaluation in hiring is high-risk under the AI Act and that the candidate may ask for a human review and an explanation. |
+| `br` | 15 days | 180 days (30–730) | 0 | 24 months | LGPD's 15-day access response, applied to every right. Notices name the right to review of automated decisions. |
+| `us` | 45 days | 365 days (365–1095) | 365 days | 24 months | State privacy law response times; federal rules keep applicant records for one year, so erasure during the hold is scheduled, not refused. |
+| `generic` | 30 days | 180 days (30–730) | 0 | 24 months | The strictest common deadline, for countries without a pack. |
+
+- **Notices.** One privacy notice (what is processed, why, by whom, for how long, the rights, the portal address) and one notice per purpose. Each has an integer version and a text per locale; its identity is `(pack, purpose, version, locale, sha256)`. Placeholders (organization name, unit display name, privacy contact, retention) are filled at display time; the hash covers the template, so it is stable across organizations.
+- **Changing a notice** is a new version in the pack. Raising `min_valid_notice_version` for a purpose makes older grants inactive (the guard refuses them) until the candidate grants again; the release note says so.
+
+### 6.3 The effective profile
+
+A candidate is governed by the profile of their business unit's country and, when `country_code` is set and maps to a different pack, also by that pack. `PrivacyProfile::combine(a, b)` is a pure function:
+
+- response days: the smaller per right;
+- legal hold: the larger;
+- retention: min is the larger min, max is the smaller max but never below that min, default is the smaller default clamped into those bounds;
+- talent pool validity: the smaller;
+- notices: the business unit's pack's notices (the controller's);
+- minimum valid notice versions: from the business unit's pack.
+
+It is commutative in every field except notices, idempotent, and never weaker than either input in deadlines, holds, and bounds (proptest, S1).
+
+### 6.4 Retention
+
+`retention_until = max(last_activity_at + retention_days, last_activity_at + legal_hold_days, latest active talent_pool expires_at)`, where `retention_days` is the unit's `retention_days` or the effective default, clamped into the effective bounds. Changing any input recomputes it. The sweeper (§7.8) anonymizes the candidate after `retention_until`.
+
+## 7. Contracts
+
+### 7.1 Candidates (CE, S2)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST /v1/business-units/{bu}/candidates` | `candidates.manage` | `{ full_name, email, phone?, country_code?, locale? }` | `201` candidate | `409 conflict` (email already used by a non-anonymized candidate in this unit), `422` |
+| `GET /v1/business-units/{bu}/candidates` | `candidates.read` | `?cursor&limit` (max 100, default 50), `?include_anonymized=true` | `200 { items, next_cursor }` | |
+| `GET /v1/business-units/{bu}/candidates/{id}` | `candidates.read` | — | `200` candidate | `404` |
+| `PATCH /v1/business-units/{bu}/candidates/{id}` | `candidates.manage` | any field of `POST` | `200` | `409`, `410 candidate-anonymized`, `422` |
+
+The candidate response is `{ id, business_unit_id, full_name, email, phone, country_code, locale, created_at, last_activity_at, retention_until, anonymized_at, consents, masked_fields }`. `consents` (from S3) is `{ ai_scoring, interview_recording, talent_pool }`, each `{ status: "active" | "withdrawn" | "expired" | "none", since, expires_at }`. An anonymized candidate has every PII field `null`. PII fields pass through `PiiMasker`. There is no `DELETE`: removing a candidate's data is erasure (§7.6).
+
+From S3, creating a candidate sends the privacy notice email (§7.3), because the candidate's data was not collected from them (GDPR Art. 14).
+
+### 7.2 Consent guard (CE, S5)
+
+Decided by ADR 0004 §1 and §2.
+
+```rust
+pub async fn require_active_consent(
+    tx: &mut TenantTx,
+    business_unit: BusinessUnitId,
+    candidate: CandidateId,
+    purpose: Purpose,
+) -> Result<ConsentProof, ConsentError>;
+
+pub enum ConsentError { NoActiveConsent { purpose: Purpose }, CandidateAnonymized, NotFound, ProofFromAnotherTransaction }
+```
+
+- **Active** means: the latest ledger row for (candidate, purpose) is `granted`, its `expires_at` is null or in the future (on the injectable clock), its notice version is at least the pack's minimum, and the candidate is not anonymized. The guard locks the candidate row first.
+- **`ConsentProof`** cannot be built outside `ats-core`, is neither `Clone` nor `Copy`, and is bound to the transaction that produced it: every function that takes one refuses a proof from another transaction. It names the organization, unit, candidate, purpose, and `consent_id`.
+- **`ConsentTicket`** (`proof.ticket()`) is an owned value that carries the same identity between transactions. It authorizes the AI call only, never a database write.
+- **Where it is required:**
+  1. reading candidate data for AI (`ats_core::privacy::ai_inputs::*`) takes `&ConsentProof` and returns `CandidateAiInput`, whose text has no public accessor;
+  2. `LlmGateway::complete_for_candidate(ctx, &ConsentTicket, request)` is the only way candidate data reaches a provider; it checks that the ticket's organization and candidate match the call and its inputs. `LlmGateway::complete` stays for text that is not candidate data, and feature code never passes candidate text to it;
+  3. storing an AI result and its audit row (`ats_core::privacy::ai_audit::append`) takes a `ConsentProof` produced in the committing transaction;
+  4. every AI job calls the guard before anything else (REL-03);
+  5. in the database, the insert trigger and composite foreign key of §5.4.
+- **Three steps, never one transaction around the AI call:** (1) a transaction runs the guard, reads the inputs, takes a ticket, and commits; (2) the gateway call runs with the ticket, outside any transaction; (3) a new transaction runs the guard again. If its `consent_id` equals the ticket's, the result and its audit row are committed. Otherwise (the consent was withdrawn, or withdrawn and granted again, during the call) the result is discarded: nothing is stored, no audit row is written, and `ai.discarded_consent_changed` is written to `audit_logs` with the purpose and both consent IDs.
+- **The product rule:** no LLM call carries a candidate's data unless an active consent covered it when the call began, and no AI result or audit row is stored unless the same consent is still active at the moment it is committed.
+- An API request refused by the guard gets `409 consent-required` with the purpose. A job refused by the guard ends without calling the gateway, records the skip in `audit_logs` (`ai.skipped_no_consent`), and completes instead of retrying.
+
+### 7.3 Privacy portal sign-in (CE, S3)
+
+The portal is public, at `/privacy/{organization_slug}`, outside the app shell. A candidate is not a `users` row and never gets an `AuthContext`.
+
+| Operation | Request | Success | Errors |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/portal/links` | `{ organization_slug, email }` | `202`, always the same body | `403 csrf-rejected`, `422`, `429 rate-limited` (per IP) |
+| `POST /v1/portal/sessions` | `{ token }` | `200 PortalMe`, `Set-Cookie: __Host-talvoro_portal` | `400 invalid-token`, `403 csrf-rejected`, `410 candidate-anonymized` |
+| `DELETE /v1/portal/sessions/current` | — | `204`, cookie cleared | `403 csrf-rejected` |
+| `GET /v1/portal/me` | — | `200 PortalMe` | `401 unauthenticated` |
+
+- **Links.** For each non-anonymized candidate with that email in that organization (every business unit), one email in the candidate's locale, naming the organization and the unit's display name, with a link to `/privacy/{organization_slug}/open#token=…`. A link is single-use and valid for 24 hours. At most 3 emails per (organization, email) per hour and 20 requests per IP per hour (the password reset limits, multi-tenant spec P9). Sending uses the shared `EmailSender` with an idempotency key per link.
+- **No candidate enumeration (decision B1).** The response does not show whether the organization exists, whether a candidate with that email exists, how many candidates have it, or whether they are anonymized. Throttling alone is not enough:
+  - the response is the same `202` with the same empty body in every case, including an unknown organization, an unknown or anonymized email, and a (organization, email) pair over its hourly limit, which sends nothing more but still answers `202`;
+  - the response time does not depend on the account: the handler validates the body, checks the per-IP limit and `Origin`, and answers; the lookup (`candidates_for_link`), the link creation, and the emails run after the response, as `POST /v1/auth/password-reset` does (ATS-001 S6);
+  - only the per-IP limit (`429`), `Origin` (`403`), and a malformed body (`422`) answer differently, and none depends on the account;
+  - no log line, metric label, or `audit_logs` row written on this path names the email; a `portal.link_sent` row is written per candidate actually emailed, with the candidate ID only.
+- **Privacy notice email.** Creating a candidate sends the privacy notice with a link, the same way.
+- **Single use.** Redeeming a link marks it used in one statement, so two requests with the same token at the same moment open at most one session (ADR 0004 §6).
+- **Principal.** A portal request is authenticated by `PortalContext`, which reads only the `__Host-talvoro_portal` cookie and refuses a request that carries a Bearer key; `ats-core` mints its tenant scope from the session, as for staff. Every `/v1/portal/*` route takes `PortalContext`, and no other route does. Portal repository functions filter on the organization, the business unit, and the candidate.
+- **Evidence.** Each link email has a Message-ID that Talvoro generates and stores on the link; the session copies it, and each consent the session writes stores it as `evidence_message_id`.
+- **Session.** The cookie `__Host-talvoro_portal` has the same attributes as the staff session cookie. A portal session belongs to exactly one candidate, lasts at most 2 hours, and ends after 30 minutes without activity. It gives access only to `/v1/portal/*`. A staff session never opens the portal, and a portal session never opens a staff route.
+- **CSRF.** Every unsafe portal request needs `Origin` equal to `PUBLIC_ORIGIN`, as for staff requests.
+- `PortalMe` = `{ candidate: { full_name, email, locale }, controller: { organization_name, business_unit_name, country_code, privacy_contact_email }, profile: { response_days, retention_until, legal_hold_until }, notices: { privacy, ai_scoring, interview_recording, talent_pool } (each `{ version, sha256, text }` in the candidate's locale), consents: { <purpose>: { status, since, expires_at, receipt_id } }, ai_evaluations: [ { id, occurred_at, purpose, feature, provider, model } ], requests: [ { id, kind, status, created_at, due_at, completed_at, has_response } ] }`.
+
+### 7.4 Consent in the portal (CE, S3)
+
+| Operation | Request | Success | Errors |
+| :--- | :--- | :--- | :--- |
+| `PUT /v1/portal/consents/{purpose}` | `{ action: "grant" \| "withdraw", notice_version, notice_sha256 }` | `200` the consent state and receipt | `409 notice-changed`, `403 csrf-rejected`, `401` |
+| `GET /v1/portal/consents/receipts/{consent_id}` | — | `200` receipt | `404` |
+
+- **Grant** writes a `granted` row with the notice the candidate saw and the session's evidence; for `talent_pool` it sets `expires_at`. Granting an already active purpose with the current notice is idempotent (no new row) and returns the existing receipt.
+- **Withdraw** writes a `withdrawn` row and takes effect at once for every new guard check. Withdrawing is as easy as granting (one action, no reason asked). Withdrawing a purpose that is not active is idempotent.
+- **Receipt** = `{ consent_id, purpose, action, occurred_at, expires_at, organization_name, business_unit_name, notice: { pack, version, locale, sha256, text } }`: everything the candidate needs to prove what they agreed to.
+- Staff cannot call these operations; there is no staff route that writes the ledger (decision P2).
+
+### 7.5 Export and review requests (CE, S6)
+
+| Operation | Who | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET /v1/portal/export` | portal session | — | `200 application/json`, `Content-Disposition: attachment` | `401` |
+| `POST /v1/portal/requests` | portal session | `{ kind: "human_review" \| "dispute", ai_audit_entry_id?, message }` | `201` request | `404` (entry of another candidate), `422` |
+| `GET /v1/portal/requests/{id}` | portal session | — | `200` with `response` when resolved | `404` |
+| `POST /v1/business-units/{bu}/candidates/{id}/export` | `privacy.manage` | — | `200` the same JSON | `404`, `410` |
+| `GET /v1/business-units/{bu}/privacy-requests` | `candidates.manage` | `?status&kind` | `200` the unit's requests, overdue first | |
+| `POST /v1/business-units/{bu}/privacy-requests/{id}/resolve` | `candidates.manage` | `{ resolution: "confirmed" \| "changed" \| "not_applicable", response }` | `200` | `409 conflict` (already resolved), `422` |
+| `GET /v1/privacy-requests` | `privacy.read` | `?status&kind&business_unit_id&overdue=true` | `200` the register | |
+
+- **Export** is synchronous and versioned: `{ format: "talvoro.candidate-export", version: 1, generated_at, controller, candidate, consents (full ledger), ai_evaluations (with weights and outcome), requests, files: [ { kind, size_bytes, url, expires_at } ] }`. Each section comes from a registered `CandidateDataProvider` (§7.6). `ai_evaluations` includes each entry's payload while it exists. `files` carries 1-hour signed URLs for every stored object about the candidate (none in this epic; later epics register theirs). Each export writes `export.generated` to `audit_logs` and a completed `export` privacy request.
+- **Review requests.** `human_review` asks a person to review an AI evaluation (GDPR Art. 22, LGPD Art. 20, the AI Act's human oversight); `dispute` says the data is wrong. Creating one emails the candidate a confirmation with a portal link. Resolving it stores the outcome, emails the candidate a portal link (never the answer itself, which stays behind the sign-in), and writes `audit_logs`. A request past `due_at` is flagged as overdue in both lists.
+- **Integrity signals never auto-reject.** A review request never changes anything automatically; only the resolving person acts.
+
+### 7.6 Erasure (CE, S7)
+
+| Operation | Who | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST /v1/portal/erasure` | portal session created in the last 15 minutes | `{ confirm: true }` | `200 { request_id, status: "completed" \| "scheduled", erased_at?, execute_after? }` | `403 recent-sign-in-required`, `401` |
+| `POST /v1/business-units/{bu}/candidates/{id}/erasure` | `privacy.manage` (users only, never an API key) | `{ confirm: true }` | same | `404`, `410` |
+
+- **Without a legal hold**, erasure is one atomic operation: every PII column of the candidate becomes null, free text in their requests is removed, the candidate's AI audit payloads are deleted (the chained rows stay), the candidate's stored objects are queued for hard deletion in the same transaction (the `object_deletions` outbox; the job deletes them with `ObjectStore::delete_permanently` after the commit, see below), active consents are withdrawn, and every portal session and link of the candidate is deleted. The response carries the erasure receipt (`request_id`, `erased_at`), which the portal shows so the candidate can keep it; no email is sent afterwards, because the address is gone.
+- **Under a legal hold** (`last_activity_at + legal_hold_days` is in the future), the request is `scheduled` with `execute_after` set to the end of the hold. Every consent is withdrawn at once, so no AI processing happens during the hold; the sweeper erases on the date (§7.8). The portal shows the date.
+- **Idempotent.** Erasing an anonymized candidate returns the original receipt. A portal erasure and the sweeper racing on one candidate produce one anonymization.
+- **How (ADR 0004 §7).** A `CandidateDataProvider` registry in `ats-core` lists, per module, the tables that hold candidate data and how to export and erase them; a schema test fails when a table with a `candidate_id` column is not claimed (only `privacy_consents` is exempt). Erasure is one transaction: lock the candidate row (an anonymized candidate returns the original receipt), call every provider's erase, write the withdrawals, insert one `object_deletions` row per object, enqueue `privacy.delete_objects` in the same transaction, complete the request, write `erasure.completed`, commit. The job payload is `{ organization_id, erasure_request_id }`; it deletes each object (a missing object counts as done) and then its row, and Underway retries failures.
+- Stored objects may exist for the seconds until that job runs; the receipt is issued at the commit, because Talvoro no longer reads the data from then on.
+
+### 7.7 Compliance audit trail and AI audit log reads (CE)
+
+- `GET /v1/audit-logs` (`privacy.read`, S3): newest first, `?subject_kind&subject_id&action&cursor`.
+- `GET /v1/ai-audit-logs` (`privacy.read`, S5): `?candidate_id&business_unit_id&cursor`.
+- `POST /v1/ai-audit-logs/verify` (`privacy.manage`, S5): recomputes the organization's hash chain in `chain_seq` order and returns `{ verified: bool, entries, erased_entries, head: { chain_seq, row_hash }, first_broken_entry_id?, broken_reason? }`; writes `ai_audit.chain_verified`. `broken_reason` is one of `sequence_gap` (reported at the first row after the gap), `prev_hash_mismatch`, `row_hash_mismatch`, `payload_mismatch`, `payload_missing` (an entry without a payload whose candidate is not anonymized), or `head_mismatch` (the last row is not the head; `first_broken_entry_id` is absent). An entry without a payload whose candidate is anonymized counts in `erased_entries`, not as broken (ADR 0004 §4, §5).
+- **Restricted, because it reads a whole organization chain (decision B4).** Verification needs `privacy.manage` (owner and admin users, never an API key), not `privacy.read`. It is limited to 5 runs per organization per hour, counted with the PostgreSQL fixed-window counters of ADR 0003 §2 under their own key prefix, on the injectable clock; the next run gets `429 rate-limited` with `Retry-After` until the window ends, and writes no `ai_audit.chain_verified` row. An `eu_ai_act` compliance export (§7.9) runs a verification and counts toward the same limit. `GET /v1/ai-audit-logs` stays on `privacy.read`, because it is paginated.
+- Actions written to `audit_logs`: `candidate.created`, `candidate.updated`, `consent.granted`, `consent.withdrawn`, `consent.expired`, `portal.link_sent`, `portal.signed_in`, `export.generated`, `privacy_request.created`, `privacy_request.resolved`, `erasure.scheduled`, `erasure.completed`, `retention.anonymized`, `ai.skipped_no_consent`, `ai.discarded_consent_changed`, `ai_audit.chain_verified`, `business_unit.retention_changed`. Details are IDs, purposes, versions, and outcomes; never PII.
+
+### 7.8 Retention sweeper (CE, S7)
+
+A daily Underway job, `privacy.retention_sweep` (cron `RETENTION_SWEEP_SCHEDULE`, default `0 3 * * *` UTC). It lists the organizations with due work through the system-scope function `privacy::sweep::organizations_due(now)` and enqueues one `privacy.sweep_organization` job per organization, with the organization ID only. Each of those works in its own tenant scope, under row-level security (ADR 0004 §7):
+
+1. writes an `expired` row for every grant whose `expires_at` has passed **and that is still the latest ledger row for its (candidate, purpose) pair**. A grant already followed by an `expired` or `withdrawn` row is skipped. Like every consent ledger writer, it locks the candidate row first (ADR 0004 §1), so it is ordered against a concurrent withdrawal or AI commit;
+2. runs every `scheduled` erasure whose `execute_after` has passed;
+3. anonymizes every non-anonymized candidate whose `retention_until` has passed (`retention.anonymized`), through the same erasure function as a request;
+4. re-enqueues `privacy.delete_objects` for the organization when its `object_deletions` rows are older than one day.
+
+Each step works in batches of at most 100 rows, each its own transaction, selected by state with `FOR UPDATE SKIP LOCKED`, until a batch comes back empty. So it is idempotent (running it twice changes nothing the second time), safe against a concurrent portal erasure or a second sweeper run (one anonymization, one receipt), resumes after a crash without skipping or repeating work, takes `now` from the injectable clock, and never polls (REL-03). One organization's failure is retried on its own and never blocks another.
+
+### 7.9 Compliance export packs (EE, S10)
+
+`POST /v1/compliance-exports` (`privacy.read`; `privacy.manage` for `eu_ai_act`) `{ pack: "dpo" | "eu_ai_act", from, to, business_unit_id? }` returns a JSON document. The route exists in both builds; the Community build answers `403 enterprise-feature` (ADR 0003 §5).
+
+- **`dpo`:** the register of privacy requests with deadline adherence, the consent ledger totals per purpose and notice version, erasures and retention anonymizations, and retention settings per unit.
+- **`eu_ai_act`:** needs `privacy.manage` and counts toward the verification limit of §7.7, because it verifies the whole chain; over the limit it answers `429 rate-limited`. It returns the AI audit log for the period with its chain verification and the chain head (`chain_seq`, `row_hash`), so a data protection officer who keeps each export holds an outside copy of the head, the inventory of features, providers, and models used, the share of AI evaluations with a human review request and their outcomes, and the AI notice versions shown.
+- **`fcra`:** not in this epic (decision Q2; §3). An unknown `pack` value answers `422 validation-failed`.
+
+**Seam (ADR 0004 §8).** `ats-core` adds a `ComplianceExporter` trait to `Extensions`; the Community implementation returns `EnterpriseFeature`, which the route maps to `403 enterprise-feature`. The route, its permission checks, the verification limit, and the `TenantTx` are in `ats-api` for both builds. The data comes from public `ats-core` read functions (`privacy::reports::*`), tested in the Community workspace; the Enterprise implementation in `ats-ee` only assembles the document and runs no SQL of its own.
+
+### 7.10 Permissions (amends the multi-tenant spec §6.2)
+
+| Permission | Scope | Granted to |
+| :--- | :--- | :--- |
+| `privacy.read` | org | owner, admin, organization-wide admin API keys |
+| `privacy.manage` | org | owner, admin (users only, never an API key: erasure cannot be undone, and AI audit chain verification reads a whole organization chain) |
+
+Resolving review requests uses the existing `candidates.manage` in the candidate's unit (owner, admin, recruiter): the people who make the hiring decision review it. The slice that adds these permissions updates the multi-tenant spec's matrix, `GET /v1/roles`, and its snapshot test.
+
+## 8. Edition split
+
+| Requirement | Edition | Crate |
+| :--- | :--- | :--- |
+| Candidate record, privacy profiles, consent ledger, guard, AI audit log, compliance audit trail, portal, export, review requests, erasure, sweeper, staff privacy pages | CE | `ats-core`, `ats-api`, `ats-workers`, `frontend/` |
+| Masked candidate fields for `client_reviewer` | EE (the `PiiMasker` of ATS-001) | `ats-ee` |
+| Compliance export packs (`dpo`, `eu_ai_act`) | EE | `ats-ee`, behind an extension trait |
+
+The edition parity transcript (multi-tenant spec §9.3) gains the candidate, portal, and privacy request operations of non-external-client users in the slices that add them.
+
+## 9. Slices and acceptance criteria
+
+Each slice is one ticket and one pull request. Order: **S1 → S2 → S3 → (S4, S5) → S6 → S7 → S8**, with S9 after S6 and S10 after S7. Backend engineers take S1, S2, S3, S5, S6, S7, S10; the frontend engineer takes S4, S8, S9.
+
+"Backend" below means the slice adds no page. It does not mean the backend-only gate: every slice that adds or changes an API operation regenerates `openapi/openapi.json` and `frontend/src/lib/api-types.gen.ts`, so it changes `frontend/` and passes the full gate, existing E2E suite included (§10).
+
+| Slice | Depends on |
+| :--- | :--- |
+| S1 Country Pack privacy profiles | ATS-001 S3 (merged) |
+| S2 Candidate records | S1, ATS-001 S4 (merged), ATS-001 S10 |
+| S3 Portal sign-in, consent ledger, compliance audit trail | S2, ATS-001 S6 (merged), ADR 0004 (merged) |
+| S4 Portal sign-in and consent pages | S3, ATS-001 S7 |
+| S5 Consent guard and AI audit log | S3 |
+| S6 Export and review requests | S3, S5 |
+| S7 Erasure and retention sweeper | S5, S6 |
+| S8 Portal export, review, and erasure pages | S4, S6, S7 |
+| S9 Staff candidate and privacy pages (Board Q1 = A) | S2, S4, S6, ATS-001 S5 (merged), ATS-001 S10 |
+| S10 Compliance export packs, EE (Board Q2 = A) | S5, S7, ATS-001 S10 |
+
+### S1. Country Pack privacy profiles (backend; full gate)
+
+Depends on: ATS-001 S3 (Country Pack engine, merged). Its pull request also adds this spec and the `GLOSSARY.md` entries of §12.
+
+1. `Purpose`, `PrivacyProfile`, `RightsDeadlines`, `RetentionRule`, and `Notices` in `ats-core`; `CountryPack::privacy_profile` implemented by the `us`, `eu`, `br`, and `generic` packs with the §6.2 values, inside `country_packs/<id>/` (REL-06).
+2. Each pack has a privacy notice and one notice per purpose in `en-US` and `pt-BR` under `country_packs/<id>/notices/`, with a version in a header; the `eu` notices name the AI Act high-risk classification and the right to human review and explanation; the `br` notices name the LGPD review right; the `us` notices name the one-year record hold. A test fails if any pack lacks a notice for any purpose or locale.
+3. Notice identity: the SHA-256 of a notice is stable across builds and organizations (placeholders are not part of the hash), and changing one character changes it (test).
+4. `PrivacyProfile::combine` follows §6.3. **Proptest:** for arbitrary profile pairs, `combine` is idempotent, commutative except for notices, and never weaker than either input in deadlines, legal hold, and retention bounds; the retention default always lies inside the combined bounds.
+5. Every officially assigned ISO 3166-1 code resolves to exactly one profile; the values of §6.2 hold for `DE`, `BR`, `US`, and one generic country (test).
+6. `GET /v1/countries/{country_code}/privacy-profile` (public reference data, added to the §7.1 allowlist of the multi-tenant spec) returns the profile without notice texts: deadlines, retention rule, legal hold, talent pool validity, and notice versions. It is in the OpenAPI document, and the generated frontend API types are regenerated. Unknown codes get `404`.
+7. The `FEATURE_MAP.md` row for this slice is added.
+
+### S2. Candidate records (backend; full gate)
+
+Depends on: S1, ATS-001 S4 (business units, the role matrix, `BusinessUnitScope`, the cross-tenant proptest harness), ATS-001 S10 (`PiiMasker`, the parity transcript).
+
+1. Migration adds `candidates` (§5.1) with forced row-level security and the `tenant_isolation` policy, and `privacy_contact_email` on business units; the schema test passes.
+2. The endpoints of §7.1 (without `consents`, which S3 adds), through `BusinessUnitScope`, with the permissions listed; repository functions filter on `organization_id` and `business_unit_id` (REL-01).
+3. `retention_until` is computed from the effective profile of §6.3 and §6.4 at creation and on every change of `last_activity_at` or `country_code` (test with a US unit and an EU-resident candidate: 365-day retention).
+4. Email uniqueness per unit among non-anonymized candidates (`409`); the same email in two units creates two records.
+5. Every PII field in a candidate response goes through `PiiMasker`: in the Enterprise build a `client_reviewer` of an external-client unit gets `full_name` shortened and `email` and `phone` as `null` listed in `masked_fields`; every other role sees values (API integration test in both builds).
+6. Logs captured over the suite contain no candidate name, email, or phone (test).
+7. **Proptest, zero cross-tenant access:** the harness covers `candidates` and every new operation, with foreign organization and foreign business unit IDs in the path; it fails while an operation lacks a request builder.
+8. The edition parity scenario gains candidate create, list, read, and update.
+9. The `FEATURE_MAP.md` row for this slice is added.
+
+### S3. Portal sign-in, consent ledger, and compliance audit trail (backend; full gate)
+
+Depends on: S2, ATS-001 S6 (merged), ADR 0004 (merged).
+
+1. Migrations add `privacy_consents`, `audit_logs`, `portal_links`, and `portal_sessions` (§5.3, §5.5, §5.7), and the shared `talvoro_append_only()` trigger function. Tests show `UPDATE`, `DELETE`, and `TRUNCATE` fail on both append-only tables with SQLSTATE `55000`; a schema test fails unless every append-only table has both triggers, enabled; the API logs one startup warning naming the tables when its role can still update, delete, or truncate them (test with the single-role CI setup).
+2. `POST /v1/portal/links`, `POST /v1/portal/sessions`, `DELETE /v1/portal/sessions/current`, and `GET /v1/portal/me` per §7.3, with the link limits, the identical `202`, the 24-hour single-use link, the session limits on the injectable clock, and `csrf-rejected` without a matching `Origin`. Mailpit integration test: the link arrives, found by Message-ID, with the token in the fragment. Two concurrent redemptions of one token open exactly one session (test).
+3. **No candidate enumeration (§7.3, decision B1).** A test sends `POST /v1/portal/links` for an unknown organization, a known organization with an unknown email, an anonymized candidate's email, an email shared by two candidates of two units, and a (organization, email) pair over its hourly limit, and asserts the same status, the same headers apart from `Date` and the trace ID, and the same empty body for all of them. A second test makes the link lookup or the email sending slow (a fake `EmailSender` that waits on a test-controlled signal, never a `sleep`) and asserts the `202` arrives before the signal is released, so the response time cannot depend on the account. No log line captured over these tests contains the email. The per-(organization, email) and per-IP link counters are keyed on the submitted organization slug, email, and client IP, never on whether a candidate exists: a test shows requests for an unknown email reach the hourly limit after the same number of requests as for a known one.
+4. Creating a candidate sends the privacy notice email with a link (Mailpit test).
+5. `PUT /v1/portal/consents/{purpose}` and the receipt per §7.4: grant, idempotent re-grant, withdraw, `409 notice-changed` for a stale version or hash, `talent_pool` expiry; each consent row stores the session's `evidence_message_id`; every consent write locks the candidate row first; the candidate response's `consents` summary reflects the ledger.
+6. A portal session cannot call any staff route, a staff session cannot call any portal route, and a portal request with a Bearer key is refused (test over every operation in the OpenAPI document).
+7. Every action of §7.7 that this slice performs writes one `audit_logs` row without PII; `GET /v1/audit-logs` per §7.7.
+8. **No PII in append-only tables (§4, decision B2).** A test runs sign-in, consent grant and withdrawal, and candidate create and update with a unique canary in the candidate's name, email, and phone, in `User-Agent`, and as the client IP (`X-Forwarded-For` from a peer in `TRUSTED_PROXY_CIDRS`), then reads every row of `privacy_consents` and `audit_logs` in system scope, every column as text, and finds no canary and no client IP. A schema test fails if either table gains a column outside the reviewed list of §5.3 and §5.5.
+9. `privacy.read` and `privacy.manage` join the role matrix (§7.10), with the snapshot updated.
+10. **Proptest, zero cross-tenant access** covers the new tables and operations, including portal sessions of one organization against another's candidates.
+11. **Append-only grants in the migration (§4, decision B5).** The migration that creates `privacy_consents` and `audit_logs`, right after each `CREATE TABLE`, revokes `UPDATE`, `DELETE`, and `TRUNCATE` from `PUBLIC` and from every other role that holds a grant on the table except its owner, with a `DO` block over `information_schema.role_table_grants` that names no role. A test, run with a second role that gets `SELECT, INSERT, UPDATE, DELETE` on new tables through `ALTER DEFAULT PRIVILEGES` before the migration, asserts that after migration no grantee other than the owner holds `UPDATE`, `DELETE`, or `TRUNCATE` on either table, and that the startup warning of criterion 1 does not fire for that role.
+12. **Production database role (§4, decision B5).** `docs/deployment/database.md` states that a production deployment runs the API as a separate role that does not own the tables, with only `SELECT` and `INSERT` on `privacy_consents` and `audit_logs`, gives the exact `GRANT` and `REVOKE` statements, says that without it the ledger and the trail are protected by triggers only, and keeps the ADR 0003 rule (a non-superuser without `BYPASSRLS`). The pull request description repeats the grant change so operators apply it when it merges.
+13. The `FEATURE_MAP.md` row for this slice is added.
+
+### S4. Portal sign-in and consent pages (frontend)
+
+Depends on: S3, ATS-001 S7 (the fragment-token page pattern).
+
+1. `/privacy/{organization_slug}` asks for an email and always shows the same confirmation; `/privacy/{organization_slug}/open#token=…` reads the token from the fragment and signs in; an invalid link shows a translated message with the request form.
+2. The portal home (`data-testid="privacy-portal"`) shows the controller, the privacy notice, and one card per purpose with its notice, status, and a grant or withdraw action; a receipt view per consent.
+3. Portal pages use the auth layout, not the app shell, and follow the design tokens.
+4. Playwright E2E (`frontend/e2e/privacy-portal-consent.spec.ts`), with the magic link read from Mailpit: request a link, open it, grant `ai_scoring`, see the receipt, withdraw it, sign out; in `en-US` and `pt-BR`, Light and Dark.
+5. The `FEATURE_MAP.md` row for this slice is added.
+
+### S5. Consent guard and AI audit log (backend; full gate)
+
+Depends on: S3, ADR 0004 (merged).
+
+1. `require_active_consent`, `ConsentProof`, `ConsentTicket`, `ats_core::privacy::ai_inputs`, `LlmGateway::complete_for_candidate`, and `ats_core::privacy::ai_audit::append` per §7.2; `ai_scoring_audit_logs`, `ai_audit_payloads`, and `ai_audit_chain_heads` per §5.4. The append-only triggers and the schema test of S3 cover `ai_scoring_audit_logs`.
+2. A test-only AI feature in the test support module scores a candidate through the three steps of §7.2 and the gateway's fake provider, the way later epics will.
+3. **Proptest, no scoring without active consent:** for arbitrary histories of grants, withdrawals, expiries, notice version raises, and clock moves, interleaved with scoring attempts, the fake provider receives a candidate's canary only when an active consent covered it at the start of the call, and every stored result and audit row references a grant that was still the active consent when it was committed.
+4. A withdrawal, and a withdrawal followed by a new grant, that commit while a scoring call is in flight discard the result: no result, no audit row, and one `ai.discarded_consent_changed` row (test).
+5. A proof used with another transaction is refused (`ProofFromAnotherTransaction`); `complete_for_candidate` refuses a ticket of another organization or candidate; the insert trigger refuses an audit row whose consent is not the latest `granted` row (tests).
+6. A job refused by the guard makes no gateway call, writes `ai.skipped_no_consent`, and completes without a retry.
+7. Changing any stored byte of a chained row, removing a row in the middle, removing the last row, and changing a payload each make `POST /v1/ai-audit-logs/verify` report the matching `broken_reason` (test). The encoding of a fixed row matches a committed test vector.
+8. Appends from concurrent transactions in one organization keep one valid chain; appends in two organizations do not wait for each other (test).
+9. `GET /v1/ai-audit-logs` and `POST /v1/ai-audit-logs/verify` per §7.7; the portal's `ai_evaluations` lists the candidate's entries.
+10. **Verification is restricted (§7.7, decision B4).** `POST /v1/ai-audit-logs/verify` answers `403 forbidden` to `privacy.read` holders without `privacy.manage` and to every API key; no API key role carries `privacy.manage` in the role matrix itself, and the permission-matrix property test asserts it; the 6th run in one organization within an hour gets `429 rate-limited` with `Retry-After` and writes no `ai_audit.chain_verified` row; runs in another organization are not counted; moving the injectable clock into the next window allows a run again (tests).
+11. **`input_digest` is not presented as proof (§5.4, decision B3).** Verification never reads `input_digest`; changing an entry's inputs after the fact cannot be detected and the spec does not claim it can. The OpenAPI description of the field says "comparison only: the inputs are not stored, so this cannot be recomputed from Talvoro's data". A test shows that, while the salt exists, `HMAC-SHA-256(salt, canonical inputs)` of the original inputs matches and of changed inputs does not.
+12. **No PII in append-only tables** (§4): the S3 canary test also covers `ai_scoring_audit_logs`, with the canary in the scored candidate's data and in the fake provider's outcome; the canary is found only in `ai_audit_payloads`. `docs/deployment/database.md` adds `ai_scoring_audit_logs` to the `SELECT` and `INSERT` grants. The migration that creates `ai_scoring_audit_logs` revokes `UPDATE`, `DELETE`, and `TRUNCATE` from `PUBLIC` and from every non-owner grantee the same way as S3 criterion 11, and the S3 grant test covers this table.
+13. **Proptest, zero cross-tenant access** covers the audit log, its payloads, and its chain head.
+14. The `FEATURE_MAP.md` row for this slice is added.
+
+### S6. Export and review requests (backend; full gate)
+
+Depends on: S3, S5.
+
+1. Migration adds `privacy_requests` (§5.6); the operations of §7.5.
+2. The `CandidateDataProvider` registry (§7.6) with providers for candidates, privacy requests, AI audit payloads, and portal sign-in; the export is assembled from every provider's section. A schema test fails when a table with a `candidate_id` column is claimed by no provider and is not `privacy_consents`.
+3. Review requests: create, confirmation email (Mailpit), resolve with each resolution, the candidate's notification email, the response visible only through the portal, `409` on a second resolve, overdue flags on the injectable clock.
+4. `due_at` follows the effective profile (test: a BR candidate's request is due in 15 days, a US one in 45).
+5. `GET /v1/privacy-requests` per §7.5.
+6. **Proptest, zero cross-tenant access** covers `privacy_requests` and the new operations.
+7. The `FEATURE_MAP.md` row for this slice is added.
+
+### S7. Erasure and retention sweeper (backend; full gate)
+
+Depends on: S5, S6.
+
+1. The erasure operations of §7.6, with the legal hold, the 15-minute recent sign-in rule, and the receipt; `object_deletions` (§5.7.1) and the `privacy.delete_objects` job, whose payload holds IDs only.
+2. **Proptest, no PII canary after anonymization:** for arbitrary candidates whose every PII field, request message, staff response, AI outcome, and stored object contains a unique canary string, after erasure and the object deletion job the canary appears in no table (read in system scope), no stored object, no job payload, no export of any other candidate, and no captured log line; rows of other candidates are unchanged.
+3. **Proptest, idempotency:** any sequence of portal erasure, staff erasure, and sweeper runs on one candidate, sequential or concurrent, yields one anonymization, one receipt, and one `erasure.completed` row.
+4. A failure after the database commit leaves the object deletions in the outbox, and a later job run, or the sweeper's re-enqueue of rows older than one day, deletes them (test on the injectable clock).
+5. Funnel counts: the number of candidates per business unit and per creation month is the same before and after any erasure (test).
+6. The sweeper per §7.8: consent expiry (an `expired` row only for a grant that is still the latest ledger row for its candidate and purpose: a second sweep writes no new `expired` row, and a grant withdrawn before its `expires_at` gets no `expired` row), scheduled erasures, retention anonymization, and the outbox re-enqueue on the injectable clock; only organizations with due work get a job; two runs at once and a crash in the middle of a batch leave the same result as one clean run.
+7. `retention_days` on business units, within the effective bounds (`422` outside them), recomputes `retention_until` for the unit's candidates and writes `business_unit.retention_changed`.
+8. After erasures, `POST /v1/ai-audit-logs/verify` still returns `verified: true` and counts the erased entries in `erased_entries` (test).
+9. The `FEATURE_MAP.md` row for this slice is added.
+
+### S8. Portal export, review, and erasure pages (frontend)
+
+Depends on: S4, S6, S7.
+
+1. The portal home lists AI evaluations and requests with their status and due dates; "Download my data" downloads the export; a review request form (kind, optional evaluation, message) and its answer view.
+2. "Erase my data" explains what is kept (counts, consent proof) and what is removed, asks for confirmation, asks for a new link when the session is older than 15 minutes, and shows the receipt or the scheduled date.
+3. Playwright E2E (`frontend/e2e/privacy-portal-rights.spec.ts`), every sign-in through a Mailpit magic link: download the export and check its candidate and consents; send a human review request and see it open; erase, see the receipt, and see that a new link request sends no email and the old session gets `401`; a US candidate's erasure is scheduled with its date. In `en-US` and `pt-BR`, Light and Dark.
+4. The `FEATURE_MAP.md` row for this slice is added.
+
+### S9. Staff candidate and privacy pages (frontend)
+
+Board decision Q1 = A: minimal staff pages in this epic. Depends on: S2, S4, S6, ATS-001 S5 (merged), ATS-001 S10.
+
+1. `/candidates` lists the active unit's candidates with consent badges and retention dates; a create form; a detail page with consent status, privacy requests, and AI evaluations.
+2. `/settings/privacy` (permission `privacy.read`) shows the request register with overdue first, and the review resolution form for users with `candidates.manage` in the unit.
+3. Playwright E2E (`frontend/e2e/candidate-privacy.spec.ts`): a recruiter adds a candidate; the candidate grants consent in the portal through the Mailpit link; the recruiter sees the consent badge; the candidate asks for a human review; the recruiter resolves it; the candidate reads the answer.
+4. Playwright E2E (`frontend/e2e/candidate-masking.spec.ts`, Enterprise build): a `client_reviewer` of an external-client unit sees shortened names and no emails on the candidate pages (moved here from ATS-001, multi-tenant spec §3).
+5. Both in `en-US` and `pt-BR`, Light and Dark.
+6. The `FEATURE_MAP.md` row for this slice is added.
+
+### S10. Compliance export packs (EE backend; full gate)
+
+Board decision Q2 = A: `dpo` and `eu_ai_act` now; `fcra` with the background check epic. Depends on: S5, S7, ATS-001 S10.
+
+1. The `ComplianceExporter` trait in `Extensions`, its Community implementation (`403 enterprise-feature`), the `ats-core` `privacy::reports::*` read functions with Community tests, and the Enterprise implementation in `ats-ee`, which runs no SQL of its own (§7.9); the edition boundary test still passes.
+2. The `dpo` and `eu_ai_act` packs of §7.9, each against a seeded organization whose expected document is committed; `pack: "fcra"` answers `422 validation-failed` in both editions.
+3. `dpo` needs `privacy.read`; `eu_ai_act` needs `privacy.manage` and counts toward the verification limit of §7.7, so the 6th chain verification in one organization within an hour, by either route, gets `429 rate-limited` (test).
+4. No pack contains candidate PII; candidates appear by ID only (test).
+5. The `FEATURE_MAP.md` row for this slice is added.
+
+## 10. Verification gate
+
+Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its final commit, plus `cargo deny check licenses bans sources`. No new dependency is expected (`sha2` and `hmac` are already in `ats-core`); any that a slice needs goes to the CTO before it lands.
+
+Gate mode: every slice runs the full gate. A slice without pages still changes `frontend/` through the regenerated API types, so the backend-only mode does not apply; its proof is its tests plus the existing E2E suite.
+
+- `proptest`: privacy profile combination (S1); zero cross-tenant access (S2, S3, S5, S6); no scoring without active consent (S5); no PII canary after anonymization and erasure idempotency (S7).
+- Mailpit integration tests for every candidate email (S3, S6).
+- Playwright E2E through the Mailpit magic link: consent (S4); export, review request, and erasure (S8); staff flow and candidate masking (S9). Each in `en-US` and `pt-BR`, Light and Dark.
+
+| Slice | `FEATURE_MAP.md` row (Feature) | E2E spec or test command | Gate mode |
+| :--- | :--- | :--- | :--- |
+| ATS-002 S1 | Country Pack privacy profiles: consent purposes, versioned notices in `en-US` and `pt-BR`, rights deadlines, retention rules and legal holds per pack, the combined effective profile, and the public `GET /v1/countries/{country_code}/privacy-profile` | `cargo test -p ats-core -p ats-api` (privacy profile proptests, notice coverage and hashes, privacy profile endpoint) | Full (existing E2E suite) |
+| ATS-002 S2 | Candidate records: the `candidates` table under row-level security, the staff candidate API under business unit scope, retention dates from the effective profile, masked candidate fields for client reviewers (EE), the unit privacy contact | `cargo test -p ats-core -p ats-api` (candidate API, masking in both editions, cross-tenant proptest, parity transcript) | Full (existing E2E suite) |
+| ATS-002 S3 | Privacy portal sign-in by magic link, the append-only consent ledger with receipts, the compliance audit trail, privacy permissions | `cargo test -p ats-core -p ats-api` (portal sign-in and consent with Mailpit, append-only tables, cross-tenant proptest) | Full (existing E2E suite) |
+| ATS-002 S4 | Privacy portal sign-in and consent pages | `frontend/e2e/privacy-portal-consent.spec.ts` | Full (UI) |
+| ATS-002 S5 | Consent guard and hash-chained AI audit log with chain verification | `cargo test -p ats-core -p ats-api -p ats-workers` (no-scoring-without-consent proptest, append-only and chain tests) | Full (existing E2E suite) |
+| ATS-002 S6 | JSON export, human review and dispute requests, staff resolution, the privacy request register | `cargo test -p ats-core -p ats-api` (export coverage, review requests with Mailpit, deadlines, cross-tenant proptest) | Full (existing E2E suite) |
+| ATS-002 S7 | Right-to-erasure anonymization with legal holds, and the daily retention sweeper | `cargo test -p ats-core -p ats-api -p ats-workers` (PII canary and idempotency proptests, funnel counts, sweeper) | Full (existing E2E suite) |
+| ATS-002 S8 | Privacy portal export, review request, and erasure pages | `frontend/e2e/privacy-portal-rights.spec.ts` | Full (UI) |
+| ATS-002 S9 | Staff candidate and privacy pages, candidate PII masking in the browser | `frontend/e2e/candidate-privacy.spec.ts`, `frontend/e2e/candidate-masking.spec.ts` | Full (UI) |
+| ATS-002 S10 | Compliance export packs (EE) | Community and Enterprise test runs (export packs against committed expected documents) | Full (existing E2E suite) |
+
+## 11. Decisions
+
+### 11.1 Answered by the Board
+
+The Board answered both questions with A on 2026-12-01 and confirmed P1, P2, and P5 as written.
+
+| ID | Question | Decision | Changes |
+| :--- | :--- | :--- | :--- |
+| Q1 | Staff pages for candidates and privacy requests: in this epic, or with ATS-005? | **A**, in this epic: the minimal candidate list, create form, and detail page, the request register, and the review resolution form, plus the candidate masking E2E that ATS-001 moved to the first epic that shows candidates. A human review that only an API can resolve is not a human-in-the-loop product. | S9 |
+| Q2 | EE compliance export packs: which in this epic? | **A**, `dpo` and `eu_ai_act` now; `fcra` moves to the background check epic, because Talvoro holds no consumer reports before then (§3). | S10 |
+
+The Board approved ADR 0004 as written and asked for five points in this spec. None changes the ADR.
+
+| ID | Board point | Where | Slices |
+| :--- | :--- | :--- | :--- |
+| B1 | No candidate enumeration through the portal: the magic link request answers the same, with the same timing, whether or not the candidate exists; throttling alone is not enough. | §7.3 | S3 (criterion 3) |
+| B2 | "No append-only table holds PII" is a rule with a test: no candidate IP address, user agent, email, or name in `privacy_consents` or `audit_logs`. Talvoro keeps no IP or user agent as consent evidence, so no GDPR Art. 17(3)(e) retention is claimed. | §4, §5.3, §5.5 | S3 (criterion 8), S5 (criterion 12) |
+| B3 | `input_digest` cannot be re-verified, because the inputs are never stored; it supports forensic comparison only while the salt exists. | §5.4 | S5 (criterion 11) |
+| B4 | Chain verification reads a whole organization chain: restrictive permission and a rate limit. | §7.7, §7.9, §7.10 | S5 (criterion 10), S10 (criterion 3) |
+| B5 | Production runs the API as a separate database role with only `SELECT` and `INSERT` on the three append-only tables, as staging does; the deployment documentation says so. Each migration that creates one of these tables also revokes `UPDATE`, `DELETE`, and `TRUNCATE` from every non-owner grantee (CTO addition). | §4 | S3 (criteria 11 and 12), S5 (criterion 12) |
+
+### 11.2 Answered by the CTO (ADR 0004)
+
+ADR 0004 (`docs/adr/0004-consent-erasure-and-ai-audit.md`, merged on `main` on 2026-12-01) answers A1 to A8. This spec follows it.
+
+| ID | Decision needed | Answer | Slices |
+| :--- | :--- | :--- | :--- |
+| A1 | Erasure vs the hash-chained AI audit log. | The chained row holds no PII; the outcome lives in the erasable `ai_audit_payloads` with a random salt per entry, and the row keeps HMAC digests under that salt. Erasure deletes the payloads; the chain still verifies, and an entry without a payload counts as erased only when its candidate is anonymized (§5.4, §7.7). | S5, S7 |
+| A2 | Where and how the consent guard is enforced, and a withdrawal during an AI call. | A transaction-bound `ConsentProof` to read candidate data for AI, an owned `ConsentTicket` for `LlmGateway::complete_for_candidate`, the guard again at the commit with the result discarded and `ai.discarded_consent_changed` written if the consent changed, the candidate row locked first by every writer, and an insert trigger on the audit log (§7.2). | S3, S5 |
+| A3 | The hash chain. | One chain per organization, serialized by `ai_audit_chain_heads`; a versioned binary encoding over stored bytes, SHA-256; `weights` stored as text; verification reports gaps and a head mismatch; no external anchoring in this epic, the compliance export carries the head (§5.4, §7.7, §7.9). | S5 |
+| A4 | Append-only enforcement. | Row and `TRUNCATE` triggers on all three tables, `SELECT` and `INSERT` only for a separate API role, a startup warning, and a schema test. Stated limit: a table owner can disable triggers; the AI audit chain detects that, the ledger and the compliance trail are not chained in this epic (§4). | S3, S5 |
+| A5 | Candidate portal authentication. | `portal_links` and `portal_sessions`, named system-scope functions for link candidates, a single-statement single-use redeem, and session lookup; `PortalContext` reads only `__Host-talvoro_portal` and refuses Bearer; `ats-core` mints the tenant scope (§5.7, §7.3). | S3 |
+| A6 | Atomic erasure. | A `CandidateDataProvider` registry checked by a schema test (only `privacy_consents` exempt); one transaction with the providers' erase, the withdrawals, the `object_deletions` outbox, and the `privacy.delete_objects` job enqueued in it; IDs-only payloads (§7.6). | S6, S7 |
+| A7 | The retention sweeper. | One `privacy.sweep_organization` job per organization with due work; batches of 100 with `FOR UPDATE SKIP LOCKED` selected by state, each committed on its own; the same erasure function as a request; re-enqueues stale outbox rows (§7.8). | S7 |
+| A8 | The compliance export seam. | A `ComplianceExporter` trait in `Extensions`; the route and its permission in `ats-api`; data from public `ats-core` `privacy::reports::*`; the Enterprise side only assembles the document (§7.9). | S10 |
+
+### 11.3 Made in this spec (product)
+
+| ID | Decision |
+| :--- | :--- |
+| P1 | Consent-first everywhere: `ai_scoring`, `interview_recording`, and `talent_pool` need the candidate's opt-in in every pack, including where the law would allow less. |
+| P2 | Only the candidate grants consent, through Talvoro. Staff can never record consent on a candidate's behalf. |
+| P3 | This epic creates the minimal `candidates` record, owned by one business unit; later epics extend it. |
+| P4 | The business unit's pack and the candidate's country's pack combine into one effective profile; the controller's pack supplies the notices. |
+| P5 | Pack defaults of §6.2, overridable per business unit within the pack bounds. |
+| P6 | Erasure is immediate on the candidate's confirmation, except under a legal hold, where it is scheduled and every consent is withdrawn at once. Erasure keeps rows that counts depend on. |
+| P7 | The portal shows that an AI evaluation happened and offers a human review; the evaluation's criteria, weights, and scores are in the export (right of access). The criteria summary per job stays in ATS-006. |
+| P8 | A candidate-created review request never changes a hiring outcome automatically. |
+| P9 | Portal links last 24 hours and are single-use; portal sessions last 2 hours with a 30-minute idle timeout; erasure needs a session created in the last 15 minutes. |
+
+### 11.4 Assumptions about ATS-001 contracts not yet on `main`
+
+| Contract | Delivered by |
+| :--- | :--- |
+| The fragment-token page pattern (`#token=…`) on public pages | ATS-001 S7 |
+| `PiiMasker` in `Extensions`, the `client_reviewer` role, and the edition parity transcript runner | ATS-001 S10 |
+| Organization-wide admin API keys, which this epic excludes from `privacy.manage` | ATS-001 S8a |
+
+Already on `main`: `AuthContext`, sessions, `TenantTx` and `SystemTx`, forced row-level security and its schema test (ATS-001 S1); the Country Pack engine and `GET /v1/countries` (ATS-001 S3); `BusinessUnitScope`, the role matrix with `candidates.read`, `candidates.manage`, `candidates.pii.read`, API key grants, `PATCH /v1/business-units/{id}`, and the cross-tenant proptest harness (ATS-001 S4); the business unit switcher, settings navigation by permission, and the `403` page (ATS-001 S5); public unsafe routes with tokens in the request body, `Origin` checks on them, per-address and per-IP email throttling, the response-after-lookup pattern of password reset, and `EmailSender` use with an idempotency key (ATS-001 S6); `EmailSender` with the Mailpit harness, `ObjectStore::delete_permanently`, and the LLM gateway with the fake provider (ATS-000).
+
+## 12. Glossary additions
+
+Added to `GLOSSARY.md` by S1, in a new "Privacy and AI audit" section.
+
+- **Candidate**: a person being considered for a role, owned by one business unit; the data subject of every privacy operation.
+- **Consent purpose**: one of `ai_scoring`, `interview_recording`, or `talent_pool`; each needs the candidate's own opt-in.
+- **Consent ledger (`privacy_consents`)**: the append-only record of every consent grant, withdrawal, and expiry, with the notice the candidate saw.
+- **Active consent**: a grant that is the latest ledger entry for its candidate and purpose, not expired, for a notice version still valid, on a candidate not anonymized.
+- **Consent receipt**: the record a candidate can keep of one consent action, including the exact notice text.
+- **Notice**: a versioned, hashed, candidate-facing text in a Country Pack: the privacy notice or a purpose notice.
+- **Privacy profile**: a Country Pack's privacy rules: notices, rights deadlines, retention rule, legal hold, and talent pool validity.
+- **Effective privacy profile**: the combination of the business unit's and the candidate's country's privacy profiles that governs one candidate.
+- **Consent guard**: `require_active_consent`, the check every AI path passes before it uses a candidate's data.
+- **Consent proof**: the value the consent guard returns, bound to its transaction, which an AI path must hold to read candidate data for AI and to store an AI result.
+- **Consent ticket**: an owned copy of a consent proof's identity that authorizes one AI gateway call with candidate data, between the read and the commit.
+- **AI audit log (`ai_scoring_audit_logs`)**: the append-only, hash-chained record of every AI operation on a candidate's data, without PII.
+- **AI audit payload**: the erasable outcome of one AI evaluation, kept next to its AI audit log row and deleted by erasure.
+- **Hash chain**: the link from each AI audit row to the previous one of its organization by hash, so a changed, removed, or inserted row is detectable.
+- **Candidate data provider**: a module's registered export and erase functions for the tables where it stores candidate data.
+- **Compliance audit trail (`audit_logs`)**: the append-only record of privacy-relevant actions by staff, candidates, and the system.
+- **Privacy portal**: the candidate's self-service pages at `/privacy/{organization_slug}`, reached by magic link.
+- **Magic link**: a single-use, 24-hour email link that opens a portal session for one candidate.
+- **Portal session**: a candidate's sign-in to the privacy portal, separate from staff sessions.
+- **Privacy request**: an export, erasure, human review, or dispute request, with a due date from the effective profile.
+- **Human review request**: a candidate's request that a person review an AI evaluation about them.
+- **Dispute**: a candidate's statement that data held about them is wrong.
+- **Anonymization (erasure)**: removing every piece of a candidate's PII while keeping the rows that counts depend on.
+- **Legal hold**: the period a Country Pack requires records to be kept; erasure requested during it is scheduled for its end.
+- **Retention sweeper**: the daily job that expires consents, runs scheduled erasures, and anonymizes candidates past their retention date.
+- **PII canary**: a unique marker string placed in every PII field in tests, to prove that erasure leaves no copy behind.
+- **Compliance export pack**: an Enterprise export for a data protection officer or a regulation (the EU AI Act now; FCRA with the background check epic).

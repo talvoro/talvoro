@@ -1,13 +1,21 @@
-//! `GET /v1/countries`: the country reference data of the Country Pack engine (spec §7.8, §8).
+//! `GET /v1/countries`: the country reference data of the Country Pack engine (spec §7.8, §8),
+//! and `GET /v1/countries/{country_code}/privacy-profile`: a country's privacy profile (consent
+//! and privacy spec §6.2).
 //!
-//! Public: it needs no credential (spec §7.1 allowlist) and returns no tenant data. Country names
-//! come from the frontend's locale bundles, not from here.
+//! Public: they need no credential (spec §7.1 allowlist) and return no tenant data. Country names
+//! come from the frontend's locale bundles, and notice texts from the privacy portal, not from
+//! here.
 
-use ats_core::country_packs::{CountryCode, CountryPackRegistry, DistanceUnit};
+use ats_core::country_packs::{
+    CountryCode, CountryPackRegistry, DistanceUnit, NoticeKind, NoticeLocale, PrivacyProfile,
+    Purpose,
+};
 use axum::Json;
+use axum::extract::Path;
 use serde::Serialize;
 use utoipa::ToSchema;
 
+use crate::error::{ApiError, ProblemDetails};
 use crate::routes::auth::DistanceUnitName;
 
 /// Every officially assigned ISO 3166-1 alpha-2 code with its pack and defaults.
@@ -77,5 +85,162 @@ fn country(code: CountryCode) -> Country {
                 id: kind.as_str().to_owned(),
                 label: kind.label().to_owned(),
             }),
+    }
+}
+
+/// A country's privacy profile, without notice texts.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CountryPrivacyProfile {
+    /// ISO 3166-1 alpha-2, such as `DE`.
+    pub country_code: String,
+    /// The country pack that holds the country's rules: `us`, `eu`, `br`, or `generic`.
+    pub pack_id: String,
+    /// How many calendar days a request for each right may take to answer.
+    pub response_days: RightsResponseDays,
+    /// How long a candidate's data is kept after their last activity.
+    pub retention: RetentionDays,
+    /// Days after last activity during which records must be kept. An erasure requested in this
+    /// period is scheduled for its end.
+    pub legal_hold_days: u32,
+    /// How many months a talent pool consent lasts before the candidate must renew it.
+    pub talent_pool_validity_months: u32,
+    /// The privacy notice and one notice per consent purpose, in that order.
+    pub notices: Vec<NoticeVersion>,
+}
+
+/// Response deadlines per right, in calendar days.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RightsResponseDays {
+    pub export: u32,
+    pub erasure: u32,
+    pub review: u32,
+}
+
+/// Retention after last activity, in days. Always `min_days <= default_days <= max_days`.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RetentionDays {
+    /// The retention of a business unit that has not chosen one.
+    pub default_days: u32,
+    /// The shortest retention a business unit may choose.
+    pub min_days: u32,
+    /// The longest retention a business unit may choose.
+    pub max_days: u32,
+}
+
+/// Which notice.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKindName {
+    /// The privacy notice.
+    Privacy,
+    AiScoring,
+    InterviewRecording,
+    TalentPool,
+}
+
+/// A locale every notice is written in.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+pub enum NoticeLocaleName {
+    #[serde(rename = "en-US")]
+    EnUs,
+    #[serde(rename = "pt-BR")]
+    PtBr,
+}
+
+/// The current version of one notice and the hash of its text in each locale.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NoticeVersion {
+    /// `privacy`, or the consent purpose the notice is for.
+    pub kind: NoticeKindName,
+    /// The current version.
+    pub version: u32,
+    /// For a purpose notice: a consent granted for an older version is not active. `null` for
+    /// the privacy notice, which no consent refers to.
+    pub min_valid_version: Option<u32>,
+    /// One entry per locale, `en-US` first.
+    pub locales: Vec<NoticeLocaleHash>,
+}
+
+/// The identity of one notice text.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NoticeLocaleHash {
+    pub locale: NoticeLocaleName,
+    /// The SHA-256 of the notice template in this locale, as 64 lowercase hex characters. It is
+    /// the same for every organization: placeholders are filled after hashing.
+    pub sha256: String,
+}
+
+/// Get a country's privacy profile.
+///
+/// The privacy rules of the country's pack: response deadlines per right, the retention rule,
+/// the legal hold, the talent pool validity, and the current notice versions with their hashes,
+/// without notice texts. Needs no credential.
+#[utoipa::path(
+    get,
+    path = "/v1/countries/{country_code}/privacy-profile",
+    tag = "countries",
+    operation_id = "getCountryPrivacyProfile",
+    params(("country_code" = String, Path, description = "An officially assigned ISO 3166-1 alpha-2 code, uppercase, such as `DE`.")),
+    responses(
+        (status = 200, description = "The country's privacy profile.", body = CountryPrivacyProfile),
+        (status = 404, description = "Not Found: not an assigned ISO 3166-1 alpha-2 code in uppercase.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn get_country_privacy_profile(
+    Path(country_code): Path<String>,
+) -> Result<Json<CountryPrivacyProfile>, ApiError> {
+    let country = CountryCode::parse(&country_code).ok_or(ApiError::NotFound)?;
+    Ok(Json(privacy_profile(
+        country,
+        &CountryPackRegistry::privacy_profile(country),
+    )))
+}
+
+fn privacy_profile(country: CountryCode, profile: &PrivacyProfile) -> CountryPrivacyProfile {
+    CountryPrivacyProfile {
+        country_code: country.as_str().to_owned(),
+        pack_id: profile.pack.as_str().to_owned(),
+        response_days: RightsResponseDays {
+            export: profile.response_days.export,
+            erasure: profile.response_days.erasure,
+            review: profile.response_days.review,
+        },
+        retention: RetentionDays {
+            default_days: profile.retention.default_days(),
+            min_days: profile.retention.min_days(),
+            max_days: profile.retention.max_days(),
+        },
+        legal_hold_days: profile.legal_hold_days,
+        talent_pool_validity_months: profile.talent_pool_validity_months,
+        notices: NoticeKind::ALL
+            .into_iter()
+            .map(|kind| NoticeVersion {
+                kind: match kind {
+                    NoticeKind::Privacy => NoticeKindName::Privacy,
+                    NoticeKind::Purpose(Purpose::AiScoring) => NoticeKindName::AiScoring,
+                    NoticeKind::Purpose(Purpose::InterviewRecording) => {
+                        NoticeKindName::InterviewRecording
+                    }
+                    NoticeKind::Purpose(Purpose::TalentPool) => NoticeKindName::TalentPool,
+                },
+                version: profile.notices.version(kind),
+                min_valid_version: match kind {
+                    NoticeKind::Privacy => None,
+                    NoticeKind::Purpose(purpose) => {
+                        profile.min_valid_notice_version.get(&purpose).copied()
+                    }
+                },
+                locales: NoticeLocale::ALL
+                    .into_iter()
+                    .map(|locale| NoticeLocaleHash {
+                        locale: match locale {
+                            NoticeLocale::EnUs => NoticeLocaleName::EnUs,
+                            NoticeLocale::PtBr => NoticeLocaleName::PtBr,
+                        },
+                        sha256: profile.notices.get(kind, locale).sha256_hex(),
+                    })
+                    .collect(),
+            })
+            .collect(),
     }
 }

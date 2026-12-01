@@ -223,16 +223,15 @@ async fn every_documented_operation_is_served() {
     }
 }
 
-/// Fills every `{parameter}` with a placeholder segment.
+/// Fills every `{parameter}` with a placeholder segment. A parameter whose route answers `404`
+/// for any value but a valid one gets a valid sample, so that `404` still means "not served".
 fn concrete_path(template: &str) -> String {
     template
         .split('/')
-        .map(|segment| {
-            if segment.starts_with('{') && segment.ends_with('}') {
-                "x"
-            } else {
-                segment
-            }
+        .map(|segment| match segment {
+            "{country_code}" => "US",
+            _ if segment.starts_with('{') && segment.ends_with('}') => "x",
+            _ => segment,
         })
         .collect::<Vec<_>>()
         .join("/")
