@@ -21,9 +21,15 @@ use std::time::Duration;
 
 use ats_core::auth::OrgRole;
 use ats_core::auth::permissions::BusinessUnitRole;
+use ats_core::business_units::{self, BusinessUnitDraft};
+use ats_core::candidates::{self, CandidateDraft};
+use ats_core::country_packs::CountryCode;
 use ats_core::ids::{BusinessUnitId, CandidateId, OrganizationId};
+use ats_core::repo;
+use ats_core::tenancy::TenantTx;
 use ats_core::testing;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 
 use common::{AuthApp, TestResponse, call};
 
@@ -731,4 +737,188 @@ async fn a_business_unit_has_a_privacy_contact() {
         )
         .await;
     assert_eq!(cleared.json()["privacy_contact_email"], Value::Null);
+}
+
+// Retention against a concurrent change of the unit's country (consent and privacy spec §6.4:
+// changing any input recomputes it). Each test holds one side's transaction open on its own
+// connection, as the other handler would, and commits it only once the request under test waits
+// on its lock; a request that never waits commits it as soon as it answers. No sleep: the
+// database reports the wait.
+
+/// Sends `request` while `held` is open, and commits `held` once the request waits on it (or
+/// has answered). Returns the response and whether the request waited.
+async fn commit_during(
+    pool: &PgPool,
+    mut held: TenantTx,
+    request: impl Future<Output = TestResponse>,
+) -> (TestResponse, bool) {
+    let pid = testing::backend_pid(&mut held).await;
+    let mut request = std::pin::pin!(request);
+    let answered = tokio::select! {
+        response = &mut request => Some(response),
+        () = testing::until_someone_waits_on(pool, pid) => None,
+    };
+    held.commit().await.unwrap();
+    match answered {
+        Some(response) => (response, false),
+        None => (request.await, true),
+    }
+}
+
+/// An open transaction that has done what the unit `PATCH` does when the unit's country
+/// becomes `country`: the unit row updated, its candidates' retention recomputed.
+async fn unit_country_change(org: &Org, unit: BusinessUnitId, country: &str) -> TenantTx {
+    let mut tx = testing::tenant_tx(&org.app.pool, org.id).await;
+    let current = repo::business_units::get(&mut tx, unit)
+        .await
+        .unwrap()
+        .unwrap();
+    let valid = business_units::validate(BusinessUnitDraft {
+        name: current.name,
+        country_code: country.to_owned(),
+        tax_id: None,
+        currency_code: None,
+        distance_unit: None,
+        is_external_client: current.is_external_client,
+        branding_config: current.branding_config,
+        privacy_contact_email: current.privacy_contact_email,
+    })
+    .unwrap();
+    repo::business_units::update(&mut tx, unit, &valid)
+        .await
+        .unwrap()
+        .unwrap();
+    repo::candidates::recompute_retention(
+        &mut tx,
+        unit,
+        candidates::retention_days_for(valid.country),
+    )
+    .await
+    .unwrap();
+    tx
+}
+
+/// A candidate created while the unit's country changes from `DE` to `US` gets the `US` date
+/// (365 days), whichever commits first.
+#[tokio::test]
+async fn a_candidate_created_during_a_unit_country_change_gets_the_new_date() {
+    let org = Org::new().await;
+    let held = unit_country_change(&org, org.de_unit, "US").await;
+    let (created, waited) = commit_during(
+        &org.app.pool,
+        held,
+        org.create(
+            org.de_unit,
+            json!({ "full_name": "Dirk", "email": "dirk@example.com" }),
+        ),
+    )
+    .await;
+    assert_eq!(created.status, 201, "{}", created.text);
+    let stored = org
+        .call(&org.owner, "GET", &uri(org.de_unit, &created.json()), None)
+        .await
+        .json();
+    assert_eq!(stored["retention_until"], "2027-11-30T10:00:00Z");
+    assert_eq!(created.json(), stored);
+    assert!(waited, "the insert waits for the unit's change");
+}
+
+/// A candidate `PATCH` that waits on the unit's recompute (which locked the candidate first)
+/// computes its date from the unit's new country.
+#[tokio::test]
+async fn a_candidate_update_after_a_unit_country_change_gets_the_new_date() {
+    let org = Org::new().await;
+    let dirk = org
+        .created(
+            org.de_unit,
+            json!({ "full_name": "Dirk", "email": "dirk@example.com" }),
+        )
+        .await;
+    assert_eq!(dirk["retention_until"], "2027-05-29T10:00:00Z");
+    let held = unit_country_change(&org, org.de_unit, "US").await;
+    org.app.clock.advance(Duration::from_secs(3600));
+    let (updated, waited) = commit_during(
+        &org.app.pool,
+        held,
+        org.call(
+            &org.owner,
+            "PATCH",
+            &uri(org.de_unit, &dirk),
+            Some(json!({ "full_name": "Dirk Meyer" })),
+        ),
+    )
+    .await;
+    assert_eq!(updated.status, 200, "{}", updated.text);
+    assert_eq!(updated.json()["retention_until"], "2027-11-30T11:00:00Z");
+    let stored = org
+        .call(&org.owner, "GET", &uri(org.de_unit, &dirk), None)
+        .await
+        .json();
+    assert_eq!(updated.json(), stored);
+    assert!(waited, "the update waits for the unit's change");
+}
+
+/// A unit country change that waits on a candidate update which moves the candidate to another
+/// country still recomputes that candidate's date.
+#[tokio::test]
+async fn a_unit_country_change_after_a_candidate_update_recomputes_its_date() {
+    let org = Org::new().await;
+    let dirk = org
+        .created(
+            org.de_unit,
+            json!({ "full_name": "Dirk", "email": "dirk@example.com" }),
+        )
+        .await;
+    let id = CandidateId::from_uuid(dirk["id"].as_str().unwrap().parse().unwrap());
+
+    // What the candidate `PATCH` does when Dirk's country of residence becomes `DE`, still in
+    // the `DE` unit: 180 days.
+    let mut held = testing::tenant_tx(&org.app.pool, org.id).await;
+    repo::candidates::get_for_update(&mut held, org.de_unit, id)
+        .await
+        .unwrap()
+        .unwrap();
+    let valid = candidates::validate(CandidateDraft {
+        full_name: "Dirk".to_owned(),
+        email: "dirk@example.com".to_owned(),
+        phone: None,
+        country_code: Some("DE".to_owned()),
+        locale: None,
+    })
+    .unwrap();
+    let now = common::start_time();
+    let de = CountryCode::parse("DE").unwrap();
+    let days = candidates::retention_days_for(de)(valid.country);
+    repo::candidates::update(
+        &mut held,
+        org.de_unit,
+        id,
+        &valid,
+        now,
+        candidates::retention_until(now, days),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let (unit, waited) = commit_during(
+        &org.app.pool,
+        held,
+        org.call(
+            &org.owner,
+            "PATCH",
+            &format!("/v1/business-units/{}", org.de_unit),
+            Some(json!({ "country_code": "US" })),
+        ),
+    )
+    .await;
+    assert_eq!(unit.status, 200, "{}", unit.text);
+    let stored = org
+        .call(&org.owner, "GET", &uri(org.de_unit, &dirk), None)
+        .await
+        .json();
+    assert_eq!(stored["country_code"], "DE");
+    // A US unit with an EU-resident candidate keeps 365 days (AC 3).
+    assert_eq!(stored["retention_until"], "2027-11-30T10:00:00Z");
+    assert!(waited, "the unit's change waits for the candidate update");
 }

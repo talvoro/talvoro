@@ -192,8 +192,10 @@ WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND id = $3
   AND anonymized_at IS NULL";
 
 const COUNTRIES: &str = "\
-SELECT DISTINCT country_code FROM candidates
-WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND anonymized_at IS NULL";
+SELECT country_code FROM candidates
+WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND anonymized_at IS NULL
+ORDER BY id
+FOR UPDATE";
 
 const SET_RETENTION: &str = "\
 UPDATE candidates
@@ -358,17 +360,23 @@ pub async fn update(
 /// Recomputes the retention date of every candidate of `unit` that is not anonymized, after an
 /// input that applies to all of them changed (the unit's country): `days(country)` is the
 /// retention in days for a candidate of that country of residence. Returns how many changed.
+///
+/// Locks those candidates' rows first, so each is recomputed from its latest committed country
+/// of residence: a candidate update that holds a row (and may move the candidate to another
+/// country) commits before this reads it. The caller holds the unit's row, changed, so a
+/// candidate insert, which reads the unit `FOR SHARE`, either committed before or waits.
 pub async fn recompute_retention(
     tx: &mut TenantTx,
     unit: BusinessUnitId,
     days: impl Fn(Option<CountryCode>) -> u32,
 ) -> Result<u64, DbError> {
     let organization_id = tx.organization_id();
-    let countries: Vec<Option<String>> = sqlx::query_scalar(&tenant_sql(COUNTRIES))
+    let locked: Vec<Option<String>> = sqlx::query_scalar(&tenant_sql(COUNTRIES))
         .bind(organization_id.as_uuid())
         .bind(unit.as_uuid())
         .fetch_all(tx.conn())
         .await?;
+    let countries: std::collections::BTreeSet<Option<String>> = locked.into_iter().collect();
     let mut changed = 0;
     for code in countries {
         let country = code

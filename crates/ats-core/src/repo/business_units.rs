@@ -109,13 +109,30 @@ const UNARCHIVE: &str = "\
 UPDATE business_units SET archived_at = NULL
 WHERE /*tenant*/organization_id = $1 AND id = $2 AND archived_at IS NOT NULL";
 
+const COUNTRY: &str = "\
+SELECT country_code FROM business_units
+WHERE /*tenant*/organization_id = $1 AND id = $2";
+
+const COUNTRY_FOR_SHARE: &str = "\
+SELECT country_code FROM business_units
+WHERE /*tenant*/organization_id = $1 AND id = $2
+FOR SHARE";
+
 const COUNT_ACTIVE: &str = "\
 SELECT count(*) FROM business_units
 WHERE /*tenant*/organization_id = $1 AND archived_at IS NULL";
 
 /// The queries that address one unit by its ID. The REL-01 test runs each of them through this
 /// module's functions and proves they filter on both the organization and the unit.
-pub const UNIT_QUERIES: [&str; 5] = [GET, INSERT, UPDATE, ARCHIVE, UNARCHIVE];
+pub const UNIT_QUERIES: [&str; 7] = [
+    GET,
+    INSERT,
+    UPDATE,
+    ARCHIVE,
+    UNARCHIVE,
+    COUNTRY,
+    COUNTRY_FOR_SHARE,
+];
 
 fn read(row: PgRow) -> Result<BusinessUnit, DbError> {
     let unit: String = row.try_get("distance_unit")?;
@@ -169,6 +186,38 @@ pub async fn get(tx: &mut TenantTx, id: BusinessUnitId) -> Result<Option<Busines
         .fetch_optional(tx.conn())
         .await?;
     row.map(read).transpose()
+}
+
+/// The country code of one unit of the transaction's organization, or `None`, read as of now
+/// without a lock.
+pub async fn country_code(
+    tx: &mut TenantTx,
+    id: BusinessUnitId,
+) -> Result<Option<String>, DbError> {
+    fetch_country(tx, COUNTRY, id).await
+}
+
+/// [`country_code`], with the unit's row held in `FOR SHARE` mode until the transaction ends: a
+/// concurrent [`update`] of the unit waits for this transaction, and this read waits for an
+/// uncommitted one.
+pub async fn country_code_for_share(
+    tx: &mut TenantTx,
+    id: BusinessUnitId,
+) -> Result<Option<String>, DbError> {
+    fetch_country(tx, COUNTRY_FOR_SHARE, id).await
+}
+
+async fn fetch_country(
+    tx: &mut TenantTx,
+    query: &'static str,
+    id: BusinessUnitId,
+) -> Result<Option<String>, DbError> {
+    let organization_id = tx.organization_id();
+    Ok(sqlx::query_scalar(&tenant_sql(query))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await?)
 }
 
 /// Creates a unit in the transaction's organization.

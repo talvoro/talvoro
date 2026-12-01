@@ -287,6 +287,32 @@ pub async fn tenant_tx_without_row_level_security(
     tx
 }
 
+/// The ID of the database backend that runs `tx`, for [`until_someone_waits_on`].
+pub async fn backend_pid(tx: &mut TenantTx) -> i32 {
+    sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(tx.conn())
+        .await
+        .expect("backend pid")
+}
+
+/// Returns once another backend waits for a lock that the backend `pid` holds: a test that
+/// holds a transaction open learns, without a sleep, that a racing request reached its lock.
+pub async fn until_someone_waits_on(pool: &PgPool, pid: i32) {
+    loop {
+        let waits: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+        .expect("read lock waits");
+        if waits {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 /// How many rows of `table` the transaction sees.
 pub async fn count_rows(tx: &mut TenantTx, table: &str) -> i64 {
     assert!(

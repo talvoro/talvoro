@@ -9,6 +9,7 @@ pub mod invitations;
 pub(crate) mod masking;
 pub mod organization;
 pub mod password_reset;
+pub(crate) mod patch;
 pub mod roles;
 pub mod team;
 pub mod users;

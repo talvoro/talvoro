@@ -32,8 +32,8 @@ use uuid::Uuid;
 use crate::app::AppState;
 use crate::auth::{AuthContext, BusinessUnitScope, Principal};
 use crate::error::{ApiError, ApiJson, FieldError, ProblemDetails};
-use crate::routes::business_units::present;
 use crate::routes::masking::PersonMasker;
+use crate::routes::patch::present;
 
 const EMAIL_TAKEN: &str =
     "Another candidate of this business unit who is not anonymized has this email.";
@@ -335,8 +335,17 @@ pub async fn create_candidate(
             .map(|locale| NoticeLocale::from(locale).as_str().to_owned()),
     })?;
     let now = state.clock.now();
-    let retention_until = retention_until(&scope.business_unit.country_code, &valid, now)?;
     let mut tx = scope.ctx.tenant_tx().await?;
+    // The unit's country as of this transaction, not the scope's earlier read. Holding the unit
+    // row `FOR SHARE` orders this insert against a change of the unit's country: that change
+    // either committed first, so this reads the new country, or waits for this insert, so its
+    // recompute of the unit's candidates sees this one. No candidate row is locked yet, so the
+    // candidate-first lock order (spec §4) still holds.
+    let unit_country =
+        repo::business_units::country_code_for_share(&mut tx, scope.business_unit.id)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+    let retention_until = retention_until(&unit_country, &valid, now)?;
     let candidate = repo::candidates::create(
         &mut tx,
         scope.business_unit.id,
@@ -524,7 +533,15 @@ pub async fn update_candidate(
         return Ok(Json(body(&scope, &state, current)));
     }
     let now = state.clock.now();
-    let retention_until = retention_until(&scope.business_unit.country_code, &valid, now)?;
+    // The unit's country as of now, read without a lock: a change of the unit's country that
+    // locked this candidate first has committed by the time `get_for_update` returns, so this
+    // reads the new country; one that comes later waits for this row and recomputes it after
+    // this commit. Locking the unit here would deadlock with that change, which holds the unit
+    // row and then waits for candidate rows.
+    let unit_country = repo::business_units::country_code(&mut tx, unit)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let retention_until = retention_until(&unit_country, &valid, now)?;
     let candidate = repo::candidates::update(&mut tx, unit, id, &valid, now, retention_until)
         .await
         .map_err(write_error)?
@@ -532,11 +549,6 @@ pub async fn update_candidate(
     tx.commit().await?;
     tracing::info!(candidate_id = %id, business_unit_id = %unit, "candidate updated");
     Ok(Json(body(&scope, &state, candidate)))
-}
-
-/// The retention days for a candidate of a unit in `unit_country` who lives in `country`.
-pub(crate) fn retention_days_for(unit_country: CountryCode) -> impl Fn(Option<CountryCode>) -> u32 {
-    move |country| candidates::retention_days(&candidates::effective_profile(unit_country, country))
 }
 
 #[cfg(test)]

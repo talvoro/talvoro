@@ -188,6 +188,12 @@ pub fn retention_days(profile: &PrivacyProfile) -> u32 {
         .max(profile.legal_hold_days)
 }
 
+/// The retention days of [`retention_days`] for a candidate of a unit in `unit_country`, by the
+/// candidate's country of residence: the shape `repo::candidates::recompute_retention` takes.
+pub fn retention_days_for(unit_country: CountryCode) -> impl Fn(Option<CountryCode>) -> u32 {
+    move |country| retention_days(&effective_profile(unit_country, country))
+}
+
 /// `last_activity_at` plus `days` whole days of 24 hours. Saturates at the latest timestamp.
 pub fn retention_until(last_activity_at: Timestamp, days: u32) -> Timestamp {
     last_activity_at

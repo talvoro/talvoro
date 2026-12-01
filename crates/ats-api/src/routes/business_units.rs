@@ -7,6 +7,7 @@
 
 use ats_core::auth::permissions::{BusinessUnitRole, OrgPermission};
 use ats_core::business_units::{self, BrandingConfig, BusinessUnitDraft};
+use ats_core::candidates;
 use ats_core::country_packs::DistanceUnit;
 use ats_core::extensions::pii::PiiField;
 use ats_core::ids::BusinessUnitId;
@@ -15,7 +16,7 @@ use ats_core::repo::business_units::{BusinessUnit, WriteError};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -23,8 +24,8 @@ use crate::app::AppState;
 use crate::auth::{AuthContext, BusinessUnitScope};
 use crate::error::{ApiError, ApiJson, FieldError, ProblemDetails};
 use crate::routes::auth::DistanceUnitName;
-use crate::routes::candidates::retention_days_for;
 use crate::routes::masking::PersonMasker;
+use crate::routes::patch::present;
 
 const NAME_TAKEN: &str = "Another active business unit of this organization has this name.";
 const LAST_ACTIVE_UNIT: &str =
@@ -157,14 +158,6 @@ pub struct UpdateBusinessUnit {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<String>)]
     pub privacy_contact_email: Option<Option<String>>,
-}
-
-/// A member that is present, possibly `null`: `Some(None)` for `null`, `Some(Some(_))` for a
-/// value. A missing member stays `None` through `#[serde(default)]`.
-pub(crate) fn present<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 /// Query parameters of the list.
@@ -412,8 +405,12 @@ pub async fn update_business_unit(
     if unit.country_code != previous_country {
         // The unit's country selects its candidates' privacy profile (consent and privacy spec
         // §6.3): their retention dates follow it.
-        repo::candidates::recompute_retention(&mut tx, unit.id, retention_days_for(valid.country))
-            .await?;
+        repo::candidates::recompute_retention(
+            &mut tx,
+            unit.id,
+            candidates::retention_days_for(valid.country),
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(Json(body(unit)))
