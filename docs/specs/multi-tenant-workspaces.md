@@ -449,7 +449,12 @@ Each outcome writes one security log event (§4): `sso.sign_in.succeeded` with t
   - `sso_oidc_configurations`: `organization_id` (primary key, foreign key), `issuer`, `client_id`, `client_secret_ciphertext` (bytea, ADR 0003 §6), `allowed_email_domains` (text array), `enabled`, `updated_at`, `updated_by`.
   - `sso_sign_in_flows`: `id`, `organization_id`, the flow's secrets in a form that does not let a reader of the table complete a flow (hashes, or values derived from the flow cookie; the CTO decides which in ADR 0003), the `redirect` path, `created_at`, `expires_at`, `used_at`. The start and the callback use named system-scope functions in `ats-core` (§7.1), because no tenant is known before the flow is found. The scheduled sign-in expiry cleanup (S1) also deletes flows that have expired or been used.
 - **Seam** (ADR 0003 §5). `SsoProvider` joins `Extensions`: the Community implementation answers every call with "not available" (`403 enterprise-feature`); the Enterprise implementation in `ats-ee`, composed only by `talvoro-ee`, runs the OIDC client. The routes, the configuration storage, the session creation, and the error mapping are in `ats-api` and `ats-core`, so both builds share them; the S1 boundary test still passes.
-- **Dependency.** The OIDC client library and its JOSE and HTTP dependencies are cleared by the CTO against `deny.toml` (licenses, bans, sources), the rustls-only policy, and `cargo deny check advisories` before S11a is marked ready; `openidconnect` with rustls features only is the candidate. Only `ats-ee` depends on it.
+- **Dependency** (cleared by the CTO against `deny.toml`, the rustls-only policy, and `cargo deny check advisories`). `openidconnect` 4.1, declared only in `ats-ee` as `openidconnect = { version = "4.1", default-features = false, features = ["reqwest"] }` with the workspace `reqwest`:
+  - **Default features off.** Its default features turn on `oauth2/rustls-tls`, which brings in bundled `webpki-roots`. With them off, `reqwest` unifies to the workspace `rustls-tls-native-roots`: the Enterprise tree has rustls 0.23 only, and no OpenSSL, `native-tls`, or `webpki-roots`. Community crates gain no dependency.
+  - **Our own HTTP client.** The API builds the `reqwest::Client` that every OIDC call uses, with redirects disabled (`reqwest::redirect::Policy::none()`) and the limits of §9.2.5, and passes it to the library. The library's default client is never used.
+  - **Client authentication** is `client_secret_basic` or `client_secret_post` only (§9.2.4). S11a never builds or loads an RSA private key: no `private_key_jwt` and no signed request objects, so `openidconnect`'s `CoreRsaPrivateSigningKey` is never named in `ats-ee`.
+  - **Known advisory, accepted: RUSTSEC-2023-0071** (`rsa` 0.9, "Marvin" timing attack; no fixed 0.9 release, and `openidconnect` 4.1 requires `rsa ^0.9.2`). The attack recovers an RSA **private** key by timing private-key operations; a relying party only verifies the provider's ID-token signatures with **public** keys, and the rule above keeps private-key RSA out. `deny.toml` stays unchanged with no ignore entry, so the advisory stays visible in `cargo deny check advisories`; the dependency is upgraded when `openidconnect` moves to `rsa` 0.10. CI checks `licenses bans sources`, which pass.
+  - `jsonwebtoken` is not an alternative: it brings in the same `rsa` 0.9, or `aws-lc-rs`, whose license is not on the allow list.
 
 ### 9.3 Edition parity
 
@@ -507,7 +512,7 @@ Decided there:
 - the `Extensions` value from `ats-ee`, composed only by the `talvoro-ee` binary target of `crates/ats-ee` (Board decision 2b); no Community package depends on `ats-ee`;
 - one OpenAPI document, with Enterprise routes in both builds.
 
-Dependencies cleared by the CTO: `argon2` (RustCrypto), `ring::aead` (already in the tree), `data-encoding` for base32. The OIDC client library for S11a (`openidconnect` with rustls features only, or the alternative the CTO names) is cleared by the CTO against `deny.toml`, the rustls-only policy, and `cargo deny check advisories` before S11a is marked ready (§9.2.6). SAML stays out.
+Dependencies cleared by the CTO: `argon2` (RustCrypto), `ring::aead` (already in the tree), `data-encoding` for base32. For S11a, `openidconnect` 4.1 with default features off, in `ats-ee` only, under the rules of §9.2.6 (including the accepted advisory RUSTSEC-2023-0071). SAML stays out.
 
 ## 11. Slices and acceptance criteria
 
@@ -679,7 +684,7 @@ Depends on: S6.
 
 ### S11a. OIDC Single Sign-On API (EE backend)
 
-Depends on: S10 (`Extensions`, `talvoro-ee`), S9a (`SecretKeys` and the encrypted-secret pattern), S1 (sessions, throttling, expiry cleanup). Marked ready only after the CTO clears the OIDC client library (§9.2.6). Changes `openapi/openapi.json` and the generated API types.
+Depends on: S10 (`Extensions`, `talvoro-ee`), S9a (`SecretKeys` and the encrypted-secret pattern), S1 (sessions, throttling, expiry cleanup). Uses `openidconnect` 4.1 as cleared by the CTO (§9.2.6). Changes `openapi/openapi.json` and the generated API types.
 
 1. **Migration and isolation.** `sso_oidc_configurations` and `sso_sign_in_flows` (§9.2.6) under forced row-level security with the policy; the schema test passes. A test reads every row of `sso_sign_in_flows` after a start and finds no `state`, `nonce`, PKCE verifier, or flow cookie value in clear.
 2. **Community build.** With credentials, `GET`, `PUT`, and `DELETE /v1/sso/oidc` return `403 enterprise-feature` for every caller, including an owner; without credentials, `401`. `POST /v1/auth/sso/start` returns `403 enterprise-feature` (with a valid `Origin`) and `403 csrf-rejected` (without one); `GET /v1/auth/sso/callback` returns `403 enterprise-feature`. Nothing is written in any case (test in the Community run). `GET /v1/edition` returns `community`, and `enterprise` in the Enterprise build.
@@ -694,6 +699,7 @@ Depends on: S10 (`Extensions`, `talvoro-ee`), S9a (`SecretKeys` and the encrypte
 11. **Proptest, zero cross-tenant access:** the S4 test covers both new tables and every new operation (it fails while any new operation lacks a request builder), in the Enterprise build, where the configuration routes reach the tables.
 12. **Cleanup.** The scheduled expiry cleanup deletes expired and used flows and keeps live ones (injectable clock).
 13. **Parity and docs.** The §9.3 transcript includes `GET /v1/edition` and no SSO route, and both builds still reproduce it. `SSO_ALLOW_PRIVATE_ISSUERS` is documented with the other configuration variables. The OpenAPI document describes the five routes, the two problem types, and P12 on `PUT /v1/sso/oidc`; the committed document and the generated API types are regenerated.
+14. **Dependency** (§9.2.6). `openidconnect` is declared only in `crates/ats-ee/Cargo.toml`, with `default-features = false` and the `reqwest` feature. `cargo tree` for the Enterprise build (`--all-features`) shows no `openssl`, `native-tls`, or `webpki-roots`, and the S1 boundary test still passes. `cargo deny check licenses bans sources` passes; `cargo deny check advisories` reports RUSTSEC-2023-0071 and nothing else new, and `deny.toml` has no ignore entry for it. Clippy `disallowed-types` in `ats-ee` (or a source-scan test) fails the build if `CoreRsaPrivateSigningKey` is named. Every OIDC call goes through the API's own `reqwest::Client` with redirects disabled (item 9 tests the behaviour).
 
 ### S11b. SSO settings page and "Sign in with SSO" (frontend; Enterprise E2E)
 
@@ -709,7 +715,7 @@ Depends on: S11a merged, S5 (settings navigation), S2 (sign-in page).
 
 ## 12. Verification gate
 
-Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its final commit, plus `cargo deny check licenses bans sources`. New dependencies must be on the `deny.toml` allow list and use rustls; any unclear license goes to the CTO before it lands. Cleared: `argon2`, `ring::aead` (already present), `data-encoding`.
+Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its final commit, plus `cargo deny check licenses bans sources`. New dependencies must be on the `deny.toml` allow list and use rustls; any unclear license goes to the CTO before it lands. Cleared: `argon2`, `ring::aead` (already present), `data-encoding`, and, for S11a in `ats-ee` only, `openidconnect` 4.1 under §9.2.6 (RUSTSEC-2023-0071 accepted there).
 
 - `proptest`: zero cross-tenant access in every slice that adds a tenant table (S1, S4, S6, S8a, S9a, S11a); permission matrix (S4); tax ID checksums and ranges (S3); PII masking (S10).
 - Schema test: every `organization_id` table has forced row-level security (S1, then every later slice and epic).
