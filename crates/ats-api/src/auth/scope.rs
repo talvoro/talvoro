@@ -1,0 +1,142 @@
+//! The [`BusinessUnitScope`] extractor (spec §7.2, ADR 0003 §1).
+
+use ats_core::auth::permissions::{AuthError, OrgPermission, Permissions, UnitPermission};
+use ats_core::ids::BusinessUnitId;
+use ats_core::repo;
+use ats_core::repo::business_units::BusinessUnit;
+use axum::extract::{FromRequestParts, RawPathParams};
+use axum::http::request::Parts;
+use uuid::Uuid;
+
+use crate::app::AppState;
+use crate::auth::AuthContext;
+use crate::error::ApiError;
+
+/// The path parameter that names the unit in every route under `/v1/business-units/…`.
+pub const PATH_PARAMETER: &str = "business_unit_id";
+
+/// The business unit named by a `/v1/business-units/{business_unit_id}/…` path, resolved in the
+/// caller's organization, and the caller.
+///
+/// - A unit of another organization, an unknown ID, or a malformed ID is `404 not-found`.
+/// - An archived unit is `404 not-found` too, unless the caller holds `business_units.manage`.
+/// - A unit the caller may not read (`business_unit.read`) is `403 forbidden`.
+///
+/// Handlers pass `business_unit.id` with their transaction to repository functions, which
+/// filter on both the organization and the unit.
+#[derive(Debug, Clone)]
+pub struct BusinessUnitScope {
+    pub ctx: AuthContext,
+    pub business_unit: BusinessUnit,
+}
+
+impl FromRequestParts<AppState> for BusinessUnitScope {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let ctx = AuthContext::from_request_parts(parts, state).await?;
+        let params = RawPathParams::from_request_parts(parts, state)
+            .await
+            .map_err(|_| ApiError::NotFound)?;
+        let id = params
+            .iter()
+            .find(|(name, _)| *name == PATH_PARAMETER)
+            .and_then(|(_, value)| Uuid::parse_str(value).ok())
+            .map(BusinessUnitId::from_uuid)
+            .ok_or(ApiError::NotFound)?;
+        let mut tx = ctx.tenant_tx().await?;
+        let unit = repo::business_units::get(&mut tx, id).await?;
+        tx.commit().await?;
+        let business_unit = resolve(ctx.permissions(), unit)?;
+        Ok(Self { ctx, business_unit })
+    }
+}
+
+/// The decision of [`BusinessUnitScope`] for a unit looked up in the caller's organization
+/// (`None` when it is not there).
+pub fn resolve(
+    permissions: &Permissions,
+    unit: Option<BusinessUnit>,
+) -> Result<BusinessUnit, AuthError> {
+    let unit = unit.ok_or(AuthError::NotFound)?;
+    if unit.is_archived() && !permissions.has(OrgPermission::BusinessUnitsManage) {
+        return Err(AuthError::NotFound);
+    }
+    permissions.require_in(unit.id, UnitPermission::BusinessUnitRead)?;
+    Ok(unit)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use ats_core::auth::OrgRole;
+    use ats_core::auth::permissions::BusinessUnitRole;
+    use ats_core::business_units::BrandingConfig;
+    use ats_core::country_packs::DistanceUnit;
+
+    use super::*;
+
+    fn unit(archived: bool) -> BusinessUnit {
+        BusinessUnit {
+            id: BusinessUnitId::new(),
+            name: "Acme Brasil".to_owned(),
+            country_code: "BR".to_owned(),
+            tax_id: None,
+            currency_code: "BRL".to_owned(),
+            distance_unit: DistanceUnit::Km,
+            is_external_client: false,
+            branding_config: BrandingConfig::default(),
+            archived_at: archived.then(|| "2026-12-01T00:00:00Z".parse().unwrap()),
+            created_at: "2026-11-30T00:00:00Z".parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_unit_outside_the_organization_is_not_found_for_everyone() {
+        for role in OrgRole::ALL {
+            let permissions = Permissions::for_user(role, &BTreeMap::new());
+            assert_eq!(resolve(&permissions, None), Err(AuthError::NotFound));
+        }
+    }
+
+    #[test]
+    fn owners_and_admins_resolve_every_unit_archived_or_not() {
+        for role in [OrgRole::Owner, OrgRole::Admin] {
+            let permissions = Permissions::for_user(role, &BTreeMap::new());
+            for archived in [false, true] {
+                let unit = unit(archived);
+                assert_eq!(resolve(&permissions, Some(unit.clone())), Ok(unit));
+            }
+        }
+    }
+
+    /// Every business unit role reads its own unit, and nothing else; an archived unit is hidden
+    /// from members even with a membership.
+    #[test]
+    fn members_resolve_only_their_own_active_units() {
+        let own = unit(false);
+        let other = unit(false);
+        let archived = unit(true);
+        for role in BusinessUnitRole::ALL {
+            let permissions = Permissions::for_user(
+                OrgRole::Member,
+                &BTreeMap::from([(own.id, role), (archived.id, role)]),
+            );
+            assert_eq!(resolve(&permissions, Some(own.clone())), Ok(own.clone()));
+            assert_eq!(
+                resolve(&permissions, Some(other.clone())),
+                Err(AuthError::Forbidden)
+            );
+            assert_eq!(
+                resolve(&permissions, Some(archived.clone())),
+                Err(AuthError::NotFound)
+            );
+        }
+        let without = Permissions::for_user(OrgRole::Member, &BTreeMap::new());
+        assert_eq!(resolve(&without, Some(own)), Err(AuthError::Forbidden));
+    }
+}

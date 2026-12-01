@@ -5,6 +5,8 @@
 //! must hold.
 #![allow(dead_code)]
 
+pub mod operations;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -286,12 +288,16 @@ async fn run_case(app: &AuthApp, hashes: &[String], scenario: Scenario) {
             .unwrap()
             .unwrap();
         assert_eq!(organization.id, tenant.id);
-        let units: BTreeSet<_> = repo::business_units::list(&mut tx, true)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|unit| unit.id)
-            .collect();
+        let units: BTreeSet<_> = repo::business_units::list(
+            &mut tx,
+            &ats_core::auth::permissions::BusinessUnitFilter::All,
+            true,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|unit| unit.id)
+        .collect();
         assert_eq!(units, tenant.units);
         for (o, other) in tenants.iter().enumerate() {
             if o == t {

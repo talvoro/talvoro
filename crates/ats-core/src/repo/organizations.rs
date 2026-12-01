@@ -41,3 +41,36 @@ pub async fn current(tx: &mut TenantTx) -> Result<Option<Organization>, DbError>
     .transpose()
     .map_err(|err: sqlx::Error| err.into())
 }
+
+const RENAME: &str = "\
+UPDATE organizations SET name = $2
+WHERE /*tenant*/id = $1";
+
+const LOCK: &str = "\
+SELECT id FROM organizations
+WHERE /*tenant*/id = $1
+FOR UPDATE";
+
+/// Renames the transaction's organization. `name` is already validated. Returns whether it
+/// changed.
+pub async fn rename(tx: &mut TenantTx, name: &str) -> Result<bool, DbError> {
+    let organization_id = tx.organization_id();
+    let result = sqlx::query(&tenant_sql(RENAME))
+        .bind(organization_id.as_uuid())
+        .bind(name)
+        .execute(tx.conn())
+        .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Locks the transaction's organization row until the transaction ends, so that checks of an
+/// organization-wide invariant (at least one active business unit, no `client_reviewer` in a
+/// unit that stops being an external client) cannot race with each other.
+pub async fn lock(tx: &mut TenantTx) -> Result<(), DbError> {
+    let organization_id = tx.organization_id();
+    sqlx::query(&tenant_sql(LOCK))
+        .bind(organization_id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await?;
+    Ok(())
+}

@@ -1,0 +1,18 @@
+# The role matrix (spec §6.2). Regenerate with UPDATE_SNAPSHOTS=1 after a reviewed change.
+# permission | scope | organization roles | business unit roles | API key grants
+organization.read | organization | owner, admin, member | recruiter, hiring_manager, interviewer, client_reviewer | admin, recruiter, hiring_manager, interviewer
+organization.manage | organization | owner, admin | - | admin
+owners.manage | organization | owner | - | -
+users.read | organization | owner, admin, member | recruiter, hiring_manager, interviewer | admin
+users.manage | organization | owner, admin | - | admin
+business_units.manage | organization | owner, admin | - | admin
+roles.read | organization | owner, admin, member | recruiter, hiring_manager, interviewer | admin
+api_keys.manage | organization | owner, admin | - | -
+llm_credentials.manage | organization | owner, admin | - | -
+business_unit.read | business_unit | owner, admin | recruiter, hiring_manager, interviewer, client_reviewer | admin, recruiter, hiring_manager, interviewer
+jobs.read | business_unit | owner, admin | recruiter, hiring_manager, interviewer, client_reviewer | admin, recruiter, hiring_manager, interviewer
+jobs.manage | business_unit | owner, admin | recruiter | admin, recruiter
+candidates.read | business_unit | owner, admin | recruiter, hiring_manager, client_reviewer | admin, recruiter, hiring_manager
+candidates.manage | business_unit | owner, admin | recruiter | admin, recruiter
+candidates.pii.read | business_unit | owner, admin | recruiter, hiring_manager | admin, recruiter, hiring_manager
+interviews.feedback.write | business_unit | owner, admin | recruiter, hiring_manager, interviewer | admin, recruiter, hiring_manager, interviewer

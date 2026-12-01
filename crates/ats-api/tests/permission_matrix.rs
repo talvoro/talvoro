@@ -1,0 +1,232 @@
+//! ATS-001 S4 AC 6: for random principals and business units of their own organization, every
+//! operation answers `403 forbidden` exactly when the role matrix denies its permission.
+//!
+//! The expected answer comes from the spec's table as written in
+//! `ats_core::testing::spec_matrix`, independently of the matrix the API uses. Every operation of
+//! the OpenAPI document needs an entry in [`requirement`], so a new route cannot skip this.
+
+mod common;
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use ats_api::openapi;
+use ats_core::auth::permissions::{BusinessUnitRole, OrgPermission, UnitPermission};
+use ats_core::testing::spec_matrix;
+use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
+use serde_json::{Value, json};
+
+use common::world::{self, TenantSpec};
+
+const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
+
+/// What an operation checks.
+#[derive(Debug, Clone, Copy)]
+enum Requirement {
+    /// Public, or every signed-in user: never `403 forbidden`.
+    Nothing,
+    /// An organization permission.
+    Organization(OrgPermission),
+    /// A permission in the unit of the path, through `BusinessUnitScope` (an archived unit is
+    /// `404` without `business_units.manage`).
+    Unit(UnitPermission),
+}
+
+/// The permission each documented operation checks, as spec §7.6 and §7.8 list them, and the
+/// request to make on the caller's unit `{u}`.
+fn requirement(
+    method: &str,
+    path: &str,
+) -> Option<(Requirement, &'static str, &'static str, Option<Value>)> {
+    use Requirement::*;
+    Some(match (method, path) {
+        ("get", "/healthz") => (Nothing, "GET", "/healthz", None),
+        ("get", "/readyz") => (Nothing, "GET", "/readyz", None),
+        ("get", "/openapi.json") => (Nothing, "GET", "/openapi.json", None),
+        ("get", "/v1/countries") => (Nothing, "GET", "/v1/countries", None),
+        ("get", "/v1/files/{token}") => (Nothing, "GET", "/v1/files/unknown-token", None),
+        ("post", "/v1/auth/sessions") => (
+            Nothing,
+            "POST",
+            "/v1/auth/sessions",
+            Some(
+                json!({ "organization_slug": "nobody", "email": "x@example.com", "password": "wrong password" }),
+            ),
+        ),
+        ("delete", "/v1/auth/sessions/current") => {
+            (Nothing, "DELETE", "/v1/auth/sessions/current", None)
+        }
+        ("get", "/v1/me") => (Nothing, "GET", "/v1/me", None),
+        ("get", "/v1/organization") => (
+            Organization(OrgPermission::OrganizationRead),
+            "GET",
+            "/v1/organization",
+            None,
+        ),
+        ("patch", "/v1/organization") => (
+            Organization(OrgPermission::OrganizationManage),
+            "PATCH",
+            "/v1/organization",
+            Some(json!({ "name": "Renamed" })),
+        ),
+        ("get", "/v1/roles") => (
+            Organization(OrgPermission::RolesRead),
+            "GET",
+            "/v1/roles",
+            None,
+        ),
+        ("get", "/v1/business-units") => (
+            Organization(OrgPermission::BusinessUnitsManage),
+            "GET",
+            "/v1/business-units?include_archived=true",
+            None,
+        ),
+        ("post", "/v1/business-units") => (
+            Organization(OrgPermission::BusinessUnitsManage),
+            "POST",
+            "/v1/business-units",
+            Some(json!({ "name": "{n}", "country_code": "US" })),
+        ),
+        ("get", "/v1/business-units/{business_unit_id}") => (
+            Unit(UnitPermission::BusinessUnitRead),
+            "GET",
+            "/v1/business-units/{u}",
+            None,
+        ),
+        ("patch", "/v1/business-units/{business_unit_id}") => (
+            Organization(OrgPermission::BusinessUnitsManage),
+            "PATCH",
+            "/v1/business-units/{u}",
+            Some(json!({})),
+        ),
+        ("post", "/v1/business-units/{business_unit_id}/archive") => (
+            Organization(OrgPermission::BusinessUnitsManage),
+            "POST",
+            "/v1/business-units/{u}/archive",
+            None,
+        ),
+        ("post", "/v1/business-units/{business_unit_id}/unarchive") => (
+            Organization(OrgPermission::BusinessUnitsManage),
+            "POST",
+            "/v1/business-units/{u}/unarchive",
+            None,
+        ),
+        _ => return None,
+    })
+}
+
+fn documented_operations() -> Vec<(&'static str, String)> {
+    let doc: Value = serde_json::from_str(&openapi::to_json()).unwrap();
+    let mut operations = Vec::new();
+    for (path, item) in doc["paths"].as_object().unwrap() {
+        for method in METHODS {
+            if item.get(method).is_some() {
+                operations.push((method, path.clone()));
+            }
+        }
+    }
+    operations
+}
+
+#[test]
+fn every_documented_operation_has_a_requirement() {
+    let missing: Vec<_> = documented_operations()
+        .into_iter()
+        .filter(|(method, path)| requirement(method, path).is_none())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "operations without a requirement: {missing:?}"
+    );
+}
+
+#[derive(Debug, Clone)]
+struct Case {
+    tenant: TenantSpec,
+    user: usize,
+    unit: usize,
+}
+
+fn case() -> impl Strategy<Value = Case> {
+    (world::tenant(), 0usize..4, 0usize..3).prop_map(|(tenant, user, unit)| Case {
+        tenant,
+        user,
+        unit,
+    })
+}
+
+async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
+    let tenant = world::create(&app.pool, &case.tenant).await;
+    let user = &tenant.users[case.user % tenant.users.len()];
+    let unit = &tenant.units[case.unit % tenant.units.len()];
+    let mut archived = unit.archived;
+    let roles: Vec<BusinessUnitRole> = user.memberships.values().copied().collect();
+    let holds = |permission| spec_matrix::user_holds(user.role, &roles, permission);
+    let membership = user.memberships.get(&unit.id).copied();
+
+    for (i, (method, path)) in documented_operations().into_iter().enumerate() {
+        let (needs, verb, uri, body) = requirement(method, &path).expect("a requirement");
+        let uri = uri.replace("{u}", &unit.id.to_string());
+        let body = body.map(|body| {
+            serde_json::from_str(&body.to_string().replace("{n}", &format!("Unit {n}-{i}")))
+                .unwrap()
+        });
+        let token = common::session_for(&app.pool, tenant.id, user.id).await;
+        let response = common::call(&app.router, verb, &uri, &token, body).await;
+        let what = format!(
+            "{verb} {uri} as {:?} with {:?} (unit archived: {archived}): {} {}",
+            user.role, user.memberships, response.status, response.text
+        );
+        match needs {
+            Requirement::Nothing => assert_ne!(response.status, 403, "{what}"),
+            Requirement::Organization(permission) => {
+                assert_eq!(response.status == 403, !holds(permission), "{what}");
+            }
+            Requirement::Unit(permission) => {
+                if archived && !holds(OrgPermission::BusinessUnitsManage) {
+                    assert_eq!(response.status, 404, "{what}");
+                } else {
+                    let allowed = spec_matrix::user_holds_in(user.role, membership, permission);
+                    assert_eq!(response.status == 403, !allowed, "{what}");
+                    if allowed {
+                        assert_eq!(response.status, 200, "{what}");
+                    }
+                }
+            }
+        }
+        if response.status == 403 {
+            assert_eq!(
+                response.json()["type"],
+                "urn:talvoro:problem:forbidden",
+                "{what}"
+            );
+        }
+        if response.status == 200 && uri.ends_with("/archive") {
+            archived = true;
+        }
+        if response.status == 200 && uri.ends_with("/unarchive") {
+            archived = false;
+        }
+    }
+}
+
+#[test]
+fn forbidden_exactly_when_the_matrix_denies() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let app = runtime.block_on(common::AuthApp::new());
+    runtime.block_on(common::assert_rls_applies(&app.pool));
+    let mut runner = TestRunner::new(Config {
+        cases: 64,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let counter = AtomicU32::new(0);
+    let result = runner.run(&case(), |case| {
+        let n = counter.fetch_add(1, Ordering::SeqCst);
+        runtime.block_on(run_case(&app, case, n));
+        Ok(())
+    });
+    if let Err(err) = result {
+        panic!("{err}");
+    }
+}

@@ -178,6 +178,14 @@ impl CountryPackRegistry {
     }
 }
 
+/// Whether `code` is the ISO 4217 currency of at least one country in the committed table. A
+/// business unit may use any of them, whatever its country (spec §5.2).
+pub fn is_known_currency(code: &str) -> bool {
+    TABLE
+        .values()
+        .any(|defaults| defaults.currency_code == code)
+}
+
 /// Every pack except the generic one.
 fn dedicated_packs() -> &'static [&'static dyn CountryPack] {
     &PACKS[..PACKS.len() - 1]
@@ -213,6 +221,16 @@ static TABLE: LazyLock<BTreeMap<&'static str, RegionalDefaults>> = LazyLock::new
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_currencies_are_the_table_currencies() {
+        for code in ["USD", "EUR", "BRL", "PLN", "GBP", "JPY"] {
+            assert!(is_known_currency(code), "{code}");
+        }
+        for code in ["", "usd", "XXX", "US", "EURO"] {
+            assert!(!is_known_currency(code), "{code}");
+        }
+    }
 
     #[test]
     fn the_table_has_every_assigned_code_once_and_well_formed() {

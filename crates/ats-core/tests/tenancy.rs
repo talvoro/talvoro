@@ -89,7 +89,7 @@ async fn every_tenant_table_has_forced_row_level_security_and_the_policy() {
 
     assert_eq!(tables_without_isolation(&pool).await, Vec::<String>::new());
 
-    // The tables S1 creates are covered, `organizations` on `id`.
+    // The tables S1 and S4 create are covered, `organizations` on `id`.
     let protected: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname::text FROM pg_class c JOIN pg_policy p ON p.polrelid = c.oid
          WHERE p.polname = 'tenant_isolation' ORDER BY 1",
@@ -99,7 +99,13 @@ async fn every_tenant_table_has_forced_row_level_security_and_the_policy() {
     .unwrap();
     assert_eq!(
         protected,
-        ["business_units", "organizations", "sessions", "users"]
+        [
+            "business_unit_memberships",
+            "business_units",
+            "organizations",
+            "sessions",
+            "users"
+        ]
     );
     let organizations_policy: String = sqlx::query_scalar(
         "SELECT pg_get_expr(polqual, polrelid) FROM pg_policy
@@ -263,7 +269,13 @@ async fn a_tenant_transaction_sees_only_its_organization_and_ends_cleanly() {
 
     let mut tx = TenantTx::begin(&pool, &acme_session.scope).await.unwrap();
     assert_eq!(tx.organization_id(), acme.organization_id);
-    let units = repo::business_units::list(&mut tx, true).await.unwrap();
+    let units = repo::business_units::list(
+        &mut tx,
+        &ats_core::auth::permissions::BusinessUnitFilter::All,
+        true,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         units.iter().map(|u| u.id).collect::<Vec<_>>(),
         [acme.business_unit_id]

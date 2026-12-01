@@ -24,7 +24,7 @@ use utoipa_axum::routes;
 use crate::app::AppState;
 use crate::error::{PROBLEM_JSON, ProblemDetails};
 use crate::health;
-use crate::routes::{auth, countries, files};
+use crate::routes::{auth, business_units, countries, files, organization, roles};
 
 /// The fixed parts of the document. The version is the API contract's version, written here by
 /// hand, so that a build never changes the document by itself.
@@ -44,6 +44,9 @@ use crate::routes::{auth, countries, files};
         (name = "files", description = "File downloads through signed URLs."),
         (name = "auth", description = "Sign-in, sign-out, and the signed-in user."),
         (name = "countries", description = "Country reference data: packs, regional defaults, and tax ID kinds."),
+        (name = "organization", description = "The caller's organization."),
+        (name = "business-units", description = "Business units: subsidiaries, country offices, and external clients."),
+        (name = "roles", description = "The built-in roles and the role matrix."),
     ),
 )]
 struct ApiDoc;
@@ -59,6 +62,21 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::delete_current_session))
         .routes(routes!(auth::get_me))
         .routes(routes!(countries::list_countries))
+        .routes(routes!(
+            organization::get_organization,
+            organization::update_organization
+        ))
+        .routes(routes!(
+            business_units::list_business_units,
+            business_units::create_business_unit
+        ))
+        .routes(routes!(
+            business_units::get_business_unit,
+            business_units::update_business_unit
+        ))
+        .routes(routes!(business_units::archive_business_unit))
+        .routes(routes!(business_units::unarchive_business_unit))
+        .routes(routes!(roles::get_roles))
 }
 
 /// The API's routes, before state and the cross-cutting layers.
