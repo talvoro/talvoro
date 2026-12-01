@@ -1,0 +1,53 @@
+/**
+ * Tokens of emailed links (multi-tenant workspaces spec §4 "Links with tokens"). An invitation or
+ * password reset link carries its token in the URL fragment, `/auth/reset-password#token=…`, so the
+ * token never reaches the static host or its access log. The page:
+ *
+ * - reads the token from the fragment once, when it opens, and keeps it in component state only;
+ * - removes the fragment from the address bar and from the current history entry at once, so the
+ *   token is not left in history, in the router's location, or in a `redirect` built from it;
+ * - sends it to the API only in a request body (`POST /v1/invitations/lookup`, `/accept`,
+ *   `/auth/password-reset/confirm`), never in a query string, a header, or a log line.
+ */
+import { useEffect, useState } from "react";
+
+import { useNavigate } from "@tanstack/react-router";
+
+/** The `token` of a URL fragment such as `#token=abc`, or `null` when there is none. */
+export function readLinkToken(hash: string): string | null {
+  const token = new URLSearchParams(hash.replace(/^#/, "")).get("token")?.trim();
+  return token ? token : null;
+}
+
+/** The paths of the pages that open emailed links. */
+export type LinkTokenPath = "/auth/accept-invitation" | "/auth/reset-password";
+
+/**
+ * The token of the link that opened `path`. The fragment is read on the first render and removed
+ * right after it, so reloading the page or going back to it finds no token. Another link opened in
+ * the same tab changes only the fragment, which loads nothing: the page then loads again, so that
+ * link's token is read and removed the same way.
+ */
+export function useLinkToken(path: LinkTokenPath): string | null {
+  const navigate = useNavigate();
+  const [token] = useState(() => (typeof window === "undefined" ? null : readLinkToken(window.location.hash)));
+
+  useEffect(() => {
+    if (window.location.hash !== "") {
+      // Replaces the current history entry: the URL with the token is not kept anywhere.
+      void navigate({ to: path, replace: true, resetScroll: false });
+    }
+  }, [navigate, path]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      if (readLinkToken(window.location.hash)) {
+        window.location.reload();
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  return token;
+}

@@ -1,6 +1,9 @@
-import { Building2 } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+
+import { ArrowRight, Building2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { Button } from "@/components/ui/button";
 import { useActiveBusinessUnit } from "@/lib/active-business-unit";
 
 import { ExternalClientBadge } from "./external-client-badge";
@@ -67,11 +70,19 @@ export function ActiveUnitCard() {
           </h2>
           <p className="text-muted-foreground text-sm">{t("overview.unit.description")}</p>
         </div>
-        {unit.is_external_client ? (
-          <span className="ml-auto">
-            <ExternalClientBadge testId="active-unit-external" />
-          </span>
-        ) : null}
+        <span className="ml-auto flex shrink-0 items-center gap-2">
+          {unit.is_external_client ? <ExternalClientBadge testId="active-unit-external" /> : null}
+          <Button asChild variant="outline" size="sm">
+            <Link
+              to="/business-units/$businessUnitId"
+              params={{ businessUnitId: unit.id }}
+              data-testid="active-unit-open"
+            >
+              {t("overview.unit.open")}
+              <ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
+            </Link>
+          </Button>
+        </span>
       </header>
       <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Detail label={t("overview.unit.name")} testId="active-unit-name" value={unit.name} />

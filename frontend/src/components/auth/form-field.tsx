@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { isTranslationKey } from "@/lib/i18n";
 
 import { isValidationKey } from "./auth-schemas";
 
@@ -18,13 +19,14 @@ type FormFieldProps = Omit<ComponentProps<"input">, "id"> & {
 
 /** A labelled input whose hint and translated error are linked by `aria-describedby` (AC-A2). */
 export function FormField({ testId, label, hint, error, ...inputProps }: FormFieldProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const id = useId();
   const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
   const message = error?.message;
-  // Only translation keys reach the UI; an unknown message falls back to a generic hint.
-  const errorText = error ? (isValidationKey(message) ? t(message) : t("auth.validation.invalid")) : undefined;
+  // Only translation keys reach the UI: a form validation key, or a server error code's key
+  // (`errors.fields.*`, see `server-errors.ts`). Anything else falls back to a generic hint.
+  const errorText = error ? t(fieldErrorText(i18n, message)) : undefined;
   const describedBy = [hint ? hintId : null, errorText ? errorId : null].filter(Boolean).join(" ");
 
   return (
@@ -49,4 +51,14 @@ export function FormField({ testId, label, hint, error, ...inputProps }: FormFie
       ) : null}
     </div>
   );
+}
+
+function fieldErrorText(instance: Parameters<typeof isTranslationKey>[0], message: string | undefined) {
+  if (isValidationKey(message)) {
+    return message;
+  }
+  if (message?.startsWith("errors.fields.") && isTranslationKey(instance, message)) {
+    return message;
+  }
+  return "auth.validation.invalid";
 }

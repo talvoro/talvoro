@@ -11,7 +11,7 @@ import { readPreference, STORAGE_KEYS, writePreference } from "@/lib/preferences
 import { safeRedirectPath } from "@/lib/safe-redirect";
 import { signIn } from "@/lib/session";
 
-import { AuthCard } from "./auth-card";
+import { AuthCard, AuthNotice } from "./auth-card";
 import { AuthLink } from "./auth-link";
 import { type SignInValues, signInSchema } from "./auth-schemas";
 import { FormField } from "./form-field";
@@ -20,13 +20,14 @@ import { signInError } from "./sign-in-error";
 /**
  * Sign-in with organization, email, and password (spec §11 S2, AC 2 and AC 3). The organization
  * field starts with the last slug signed in to on this device. Success opens the `redirect` path,
- * if it is on this origin, else the Overview.
+ * if it is on this origin, else the Overview. After a password reset, a notice says the new
+ * password is set (spec §11 S7 AC 3).
  */
 export function SignInPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { redirect } = useSearch({ from: "/auth/sign-in" });
+  const { redirect, notice } = useSearch({ from: "/auth/sign-in" });
   const form = useForm<SignInValues>({
     resolver: zodResolver(signInSchema),
     defaultValues: { organization: readPreference(STORAGE_KEYS.organization) ?? "", email: "", password: "" },
@@ -61,6 +62,13 @@ export function SignInPage() {
       description={t("auth.signIn.description")}
       footer={<span data-testid="auth-no-account">{t("auth.signIn.noAccount")}</span>}
     >
+      {notice === "password-reset" ? (
+        <div role="status" aria-live="polite">
+          <AuthNotice testId="sign-in-notice">
+            <p>{t("auth.signIn.passwordResetNotice")}</p>
+          </AuthNotice>
+        </div>
+      ) : null}
       <form noValidate onSubmit={onSubmit} data-testid="auth-form" className="flex flex-col gap-4">
         <FormField
           testId="organization"

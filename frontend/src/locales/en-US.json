@@ -312,7 +312,8 @@
       "currency": "Currency",
       "distance": "Distance unit",
       "externalClient": "External client",
-      "none": "You are not a member of any business unit yet. Ask an owner or admin to add you to one."
+      "none": "You are not a member of any business unit yet. Ask an owner or admin to add you to one.",
+      "open": "Open unit"
     }
   },
   "jobs": {
@@ -354,9 +355,113 @@
   "settings": {
     "navLabel": "Settings sections",
     "team": {
-      "empty": {
-        "title": "No team members yet",
-        "description": "People you invite to your workspace will be listed here."
+      "description": "The people of your organization, their roles, and the business units they work in.",
+      "retry": "Try again",
+      "invite": {
+        "open": "Invite",
+        "title": "Invite a person",
+        "description": "We email them a link to join. It works for 7 days.",
+        "submit": "Send invitation",
+        "sending": "Sending…",
+        "cancel": "Cancel"
+      },
+      "fields": {
+        "email": "Email",
+        "orgRole": "Organization role",
+        "memberships": "Business units"
+      },
+      "roleHints": {
+        "owner": "Owners can do everything, including managing other owners.",
+        "admin": "Admins can do everything except manage owners.",
+        "member": "Members work only in the business units chosen below."
+      },
+      "memberships": {
+        "hint": "Choose a role in each business unit this person works in.",
+        "noAccess": "No access",
+        "noUnits": "There are no active business units yet.",
+        "roleIn": "Role in {{name}}"
+      },
+      "validation": {
+        "emailRequired": "Enter an email address.",
+        "emailInvalid": "Enter a valid email address."
+      },
+      "columns": {
+        "person": "Person",
+        "email": "Email",
+        "role": "Role",
+        "access": "Business units",
+        "status": "Status",
+        "actions": "Actions"
+      },
+      "access": {
+        "allUnits": "All business units",
+        "noUnits": "No business unit yet",
+        "unavailableUnit": "Unavailable business unit"
+      },
+      "status": {
+        "active": "Active",
+        "deactivated": "Deactivated"
+      },
+      "users": {
+        "title": "Users",
+        "loading": "Loading users",
+        "loadFailed": "Users could not be loaded.",
+        "you": "You",
+        "actionsFor": "Actions for {{name}}",
+        "editAccess": "Change role and access",
+        "deactivate": "Deactivate",
+        "reactivate": "Reactivate"
+      },
+      "invitations": {
+        "title": "Pending invitations",
+        "description": "Invitations that were not accepted yet. Resending sends a new link; the old one stops working.",
+        "loading": "Loading invitations",
+        "loadFailed": "Invitations could not be loaded.",
+        "empty": "No pending invitations.",
+        "pending": "Pending",
+        "expired": "Expired",
+        "expiresOn": "Expires",
+        "resendTo": "Resend the invitation to {{email}}",
+        "revokeFor": "Revoke the invitation to {{email}}",
+        "sentOn": "Sent"
+      },
+      "notices": {
+        "invited": "Invitation sent to {{email}}.",
+        "resent": "A new invitation link was sent to {{email}}."
+      },
+      "editAccess": {
+        "title": "Change access for {{name}}",
+        "description": "Promoting a member to admin or owner removes their business unit roles; they act in every unit.",
+        "save": "Save",
+        "saving": "Saving…",
+        "cancel": "Cancel"
+      },
+      "deactivateDialog": {
+        "title": "Deactivate {{name}}?",
+        "description": "They are signed out at once and can no longer sign in. You can reactivate them later.",
+        "confirm": "Deactivate"
+      },
+      "reactivateDialog": {
+        "title": "Reactivate {{name}}?",
+        "description": "They can sign in again with their password.",
+        "confirm": "Reactivate"
+      },
+      "revokeDialog": {
+        "title": "Revoke the invitation to {{email}}?",
+        "description": "The link in the email stops working at once.",
+        "confirm": "Revoke"
+      },
+      "confirm": {
+        "cancel": "Cancel"
+      },
+      "errors": {
+        "failed": "This did not work. Try again in a moment.",
+        "emailTaken": "This person already has an account in this organization.",
+        "lastOwner": "The organization must keep at least one active owner.",
+        "deactivateConflict": "You cannot deactivate your own account or the last active owner.",
+        "enterpriseFeature": "Client reviewer is an Enterprise Edition role and cannot be given here.",
+        "forbidden": "Your role does not allow this change.",
+        "gone": "This was changed or removed in the meantime. Reload the page and try again."
       }
     },
     "roles": {
@@ -533,12 +638,15 @@
     }
   },
   "auth": {
-    "notAvailable": "Accounts are not available yet, so nothing was sent.",
     "fields": {
       "organization": "Organization",
       "organizationHint": "Your workspace's short name, such as acme.",
       "email": "Email",
-      "password": "Password"
+      "password": "Password",
+      "displayName": "Your name",
+      "newPassword": "New password",
+      "newPasswordHint_one": "Use at least {{count}} character.",
+      "newPasswordHint_other": "Use at least {{count}} characters."
     },
     "signIn": {
       "title": "Sign in",
@@ -553,20 +661,59 @@
         "rateLimited_other": "Too many sign-in attempts. Try again in {{count}} minutes.",
         "rateLimitedLater": "Too many sign-in attempts. Try again later.",
         "unavailable": "Sign-in is not available right now. Try again in a moment."
-      }
+      },
+      "passwordResetNotice": "Your password is changed. Sign in with your new password."
     },
     "forgotPassword": {
       "title": "Reset your password",
-      "description": "Enter your account email to get a reset link.",
+      "description": "Enter your organization and your account email. We will email you a link to set a new password.",
       "submit": "Send reset link",
-      "backToSignIn": "Back to sign in"
+      "backToSignIn": "Back to sign in",
+      "submitting": "Sending…",
+      "sentTitle": "Check your email",
+      "sentDescription": "If this organization has an active account with that email, we sent it a link to set a new password. The link works for one hour."
     },
     "validation": {
       "invalid": "Check this field.",
       "organizationRequired": "Enter your organization.",
       "emailRequired": "Enter your email.",
       "emailInvalid": "Enter a valid email address.",
-      "passwordRequired": "Enter your password."
+      "passwordRequired": "Enter your password.",
+      "passwordTooShort": "Use at least 12 characters.",
+      "passwordTooLong": "Use at most 128 characters.",
+      "displayNameRequired": "Enter your name.",
+      "displayNameTooLong": "Use at most 120 characters."
+    },
+    "resetPassword": {
+      "title": "Set a new password",
+      "description": "Choose a new password for your account. Every device signed in to it is signed out.",
+      "submit": "Set password",
+      "submitting": "Setting password…",
+      "failed": "The password could not be set right now. Try again in a moment.",
+      "backToSignIn": "Back to sign in"
+    },
+    "acceptInvitation": {
+      "title": "Join your team",
+      "description": "You were invited to this organization. Choose the name your team sees and a password.",
+      "checking": "Checking your invitation…",
+      "lookupFailedDescription": "We could not check your invitation.",
+      "lookupFailed": "Talvoro is not reachable right now. Check your connection, then try again.",
+      "retry": "Try again",
+      "organization": "Organization",
+      "haveAccount": "Already have an account? Sign in",
+      "submit": "Create account",
+      "submitting": "Creating account…",
+      "emailTaken": "This organization already has an account with this email. Sign in instead.",
+      "failed": "Your account could not be created right now. Try again in a moment."
+    },
+    "invalidLink": {
+      "invitationTitle": "This invitation link does not work",
+      "invitationDescription": "Ask an owner or admin of your organization to send you a new invitation.",
+      "resetTitle": "This reset link does not work",
+      "resetDescription": "Ask for a new link to set your password.",
+      "message": "The link is incomplete, has expired, was already used, or was replaced by a newer one.",
+      "signIn": "Go to sign in",
+      "requestNewLink": "Ask for a new reset link"
     }
   },
   "errors": {
@@ -585,6 +732,32 @@
       "description": "Your role does not allow you to open this page. Ask an owner or admin if you need access.",
       "status": "Error 403",
       "backHome": "Go to Overview"
+    },
+    "fields": {
+      "invalid": "Check this field.",
+      "email": {
+        "invalid": "Enter a valid email address."
+      },
+      "display_name": {
+        "invalid_length": "Use 1 to 120 characters.",
+        "control_characters": "Remove the special characters from the name."
+      },
+      "password": {
+        "too_short": "Use at least 12 characters.",
+        "too_long": "Use at most 128 characters.",
+        "equals_email": "Choose a password that is not your email address."
+      },
+      "new_password": {
+        "too_short": "Use at least 12 characters.",
+        "too_long": "Use at most 128 characters.",
+        "equals_email": "Choose a password that is not your email address."
+      },
+      "memberships": {
+        "not_member": "Only members get business unit roles. Owners and admins act in every unit.",
+        "duplicate_unit": "Give one role per business unit.",
+        "archived_unit": "A business unit was archived in the meantime. Reload the page and try again.",
+        "client_reviewer_not_external": "Client reviewer is only for external client business units."
+      }
     }
   },
   "theme": {
@@ -595,5 +768,26 @@
     "switcherLabel": "Language: {{locale}}",
     "en-US": "English (US)",
     "pt-BR": "Português (Brasil)"
+  },
+  "businessUnit": {
+    "title": "Business unit",
+    "description": "Regional settings and the people who can work in this business unit.",
+    "loading": "Loading the business unit",
+    "loadFailed": "The business unit could not be loaded.",
+    "retry": "Try again",
+    "detailsTitle": "Details",
+    "members": {
+      "title": "People",
+      "description": "Owners and admins act in every unit; members act in the units they belong to.",
+      "loading": "Loading people",
+      "loadFailed": "The people of this unit could not be loaded.",
+      "columns": {
+        "name": "Name",
+        "email": "Email",
+        "access": "Access"
+      },
+      "organizationAccess": "Whole organization",
+      "masked": "Hidden"
+    }
   }
 }

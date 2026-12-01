@@ -312,7 +312,8 @@
       "currency": "Moeda",
       "distance": "Unidade de distância",
       "externalClient": "Cliente externo",
-      "none": "Você ainda não faz parte de nenhuma unidade de negócio. Peça a um proprietário ou administrador para incluir você em uma."
+      "none": "Você ainda não faz parte de nenhuma unidade de negócio. Peça a um proprietário ou administrador para incluir você em uma.",
+      "open": "Abrir unidade"
     }
   },
   "jobs": {
@@ -354,9 +355,113 @@
   "settings": {
     "navLabel": "Seções das configurações",
     "team": {
-      "empty": {
-        "title": "Nenhum membro na equipe ainda",
-        "description": "As pessoas que você convidar para sua área de trabalho vão aparecer aqui."
+      "description": "As pessoas da sua organização, seus papéis e as unidades de negócio em que trabalham.",
+      "retry": "Tentar novamente",
+      "invite": {
+        "open": "Convidar",
+        "title": "Convidar uma pessoa",
+        "description": "Enviamos por e-mail um link para entrar. Ele vale por 7 dias.",
+        "submit": "Enviar convite",
+        "sending": "Enviando…",
+        "cancel": "Cancelar"
+      },
+      "fields": {
+        "email": "E-mail",
+        "orgRole": "Papel na organização",
+        "memberships": "Unidades de negócio"
+      },
+      "roleHints": {
+        "owner": "Proprietários podem fazer tudo, inclusive gerenciar outros proprietários.",
+        "admin": "Administradores podem fazer tudo, exceto gerenciar proprietários.",
+        "member": "Membros trabalham só nas unidades de negócio escolhidas abaixo."
+      },
+      "memberships": {
+        "hint": "Escolha um papel em cada unidade de negócio em que esta pessoa trabalha.",
+        "noAccess": "Sem acesso",
+        "noUnits": "Ainda não há unidades de negócio ativas.",
+        "roleIn": "Papel em {{name}}"
+      },
+      "validation": {
+        "emailRequired": "Informe um endereço de e-mail.",
+        "emailInvalid": "Informe um endereço de e-mail válido."
+      },
+      "columns": {
+        "person": "Pessoa",
+        "email": "E-mail",
+        "role": "Papel",
+        "access": "Unidades de negócio",
+        "status": "Situação",
+        "actions": "Ações"
+      },
+      "access": {
+        "allUnits": "Todas as unidades de negócio",
+        "noUnits": "Nenhuma unidade de negócio ainda",
+        "unavailableUnit": "Unidade de negócio indisponível"
+      },
+      "status": {
+        "active": "Ativo",
+        "deactivated": "Desativado"
+      },
+      "users": {
+        "title": "Usuários",
+        "loading": "Carregando usuários",
+        "loadFailed": "Não foi possível carregar os usuários.",
+        "you": "Você",
+        "actionsFor": "Ações para {{name}}",
+        "editAccess": "Alterar papel e acesso",
+        "deactivate": "Desativar",
+        "reactivate": "Reativar"
+      },
+      "invitations": {
+        "title": "Convites pendentes",
+        "description": "Convites ainda não aceitos. Reenviar manda um novo link; o anterior deixa de funcionar.",
+        "loading": "Carregando convites",
+        "loadFailed": "Não foi possível carregar os convites.",
+        "empty": "Nenhum convite pendente.",
+        "pending": "Pendente",
+        "expired": "Expirado",
+        "expiresOn": "Expira em",
+        "resendTo": "Reenviar o convite para {{email}}",
+        "revokeFor": "Revogar o convite para {{email}}",
+        "sentOn": "Enviado em"
+      },
+      "notices": {
+        "invited": "Convite enviado para {{email}}.",
+        "resent": "Um novo link de convite foi enviado para {{email}}."
+      },
+      "editAccess": {
+        "title": "Alterar o acesso de {{name}}",
+        "description": "Promover um membro a administrador ou proprietário remove seus papéis nas unidades de negócio; ele passa a atuar em todas as unidades.",
+        "save": "Salvar",
+        "saving": "Salvando…",
+        "cancel": "Cancelar"
+      },
+      "deactivateDialog": {
+        "title": "Desativar {{name}}?",
+        "description": "A pessoa é desconectada na hora e não pode mais entrar. Você pode reativá-la depois.",
+        "confirm": "Desativar"
+      },
+      "reactivateDialog": {
+        "title": "Reativar {{name}}?",
+        "description": "A pessoa poderá entrar de novo com a senha dela.",
+        "confirm": "Reativar"
+      },
+      "revokeDialog": {
+        "title": "Revogar o convite para {{email}}?",
+        "description": "O link do e-mail deixa de funcionar na hora.",
+        "confirm": "Revogar"
+      },
+      "confirm": {
+        "cancel": "Cancelar"
+      },
+      "errors": {
+        "failed": "Não deu certo. Tente novamente em instantes.",
+        "emailTaken": "Esta pessoa já tem uma conta nesta organização.",
+        "lastOwner": "A organização precisa manter pelo menos um proprietário ativo.",
+        "deactivateConflict": "Você não pode desativar a sua própria conta nem o último proprietário ativo.",
+        "enterpriseFeature": "Revisor do cliente é um papel da Enterprise Edition e não pode ser atribuído aqui.",
+        "forbidden": "Seu papel não permite esta alteração.",
+        "gone": "Isto foi alterado ou removido nesse meio-tempo. Recarregue a página e tente novamente."
       }
     },
     "roles": {
@@ -533,12 +638,15 @@
     }
   },
   "auth": {
-    "notAvailable": "As contas ainda não estão disponíveis, então nada foi enviado.",
     "fields": {
       "organization": "Organização",
       "organizationHint": "O nome curto do seu espaço de trabalho, como acme.",
       "email": "E-mail",
-      "password": "Senha"
+      "password": "Senha",
+      "displayName": "Seu nome",
+      "newPassword": "Nova senha",
+      "newPasswordHint_one": "Use pelo menos {{count}} caractere.",
+      "newPasswordHint_other": "Use pelo menos {{count}} caracteres."
     },
     "signIn": {
       "title": "Entrar",
@@ -553,20 +661,59 @@
         "rateLimited_other": "Muitas tentativas de entrar. Tente novamente em {{count}} minutos.",
         "rateLimitedLater": "Muitas tentativas de entrar. Tente novamente mais tarde.",
         "unavailable": "Não é possível entrar agora. Tente novamente em instantes."
-      }
+      },
+      "passwordResetNotice": "Sua senha foi alterada. Entre com a nova senha."
     },
     "forgotPassword": {
       "title": "Redefina sua senha",
-      "description": "Informe o e-mail da sua conta para receber um link de redefinição.",
+      "description": "Informe sua organização e o e-mail da sua conta. Enviaremos um link para definir uma nova senha.",
       "submit": "Enviar link de redefinição",
-      "backToSignIn": "Voltar para o login"
+      "backToSignIn": "Voltar para o login",
+      "submitting": "Enviando…",
+      "sentTitle": "Confira seu e-mail",
+      "sentDescription": "Se esta organização tiver uma conta ativa com esse e-mail, enviamos a ela um link para definir uma nova senha. O link vale por uma hora."
     },
     "validation": {
       "invalid": "Verifique este campo.",
       "organizationRequired": "Informe sua organização.",
       "emailRequired": "Informe seu e-mail.",
       "emailInvalid": "Informe um endereço de e-mail válido.",
-      "passwordRequired": "Informe sua senha."
+      "passwordRequired": "Informe sua senha.",
+      "passwordTooShort": "Use pelo menos 12 caracteres.",
+      "passwordTooLong": "Use no máximo 128 caracteres.",
+      "displayNameRequired": "Informe seu nome.",
+      "displayNameTooLong": "Use no máximo 120 caracteres."
+    },
+    "resetPassword": {
+      "title": "Defina uma nova senha",
+      "description": "Escolha uma nova senha para sua conta. Todos os dispositivos conectados a ela serão desconectados.",
+      "submit": "Definir senha",
+      "submitting": "Definindo senha…",
+      "failed": "Não foi possível definir a senha agora. Tente novamente em instantes.",
+      "backToSignIn": "Voltar para o login"
+    },
+    "acceptInvitation": {
+      "title": "Entre para a sua equipe",
+      "description": "Você foi convidado para esta organização. Escolha o nome que sua equipe verá e uma senha.",
+      "checking": "Verificando seu convite…",
+      "lookupFailedDescription": "Não foi possível verificar seu convite.",
+      "lookupFailed": "O Talvoro não está acessível agora. Verifique sua conexão e tente novamente.",
+      "retry": "Tentar novamente",
+      "organization": "Organização",
+      "haveAccount": "Já tem uma conta? Entre",
+      "submit": "Criar conta",
+      "submitting": "Criando conta…",
+      "emailTaken": "Esta organização já tem uma conta com este e-mail. Entre com ela.",
+      "failed": "Não foi possível criar sua conta agora. Tente novamente em instantes."
+    },
+    "invalidLink": {
+      "invitationTitle": "Este link de convite não funciona",
+      "invitationDescription": "Peça a um proprietário ou administrador da sua organização que envie um novo convite.",
+      "resetTitle": "Este link de redefinição não funciona",
+      "resetDescription": "Peça um novo link para definir sua senha.",
+      "message": "O link está incompleto, expirou, já foi usado ou foi substituído por um mais recente.",
+      "signIn": "Ir para o login",
+      "requestNewLink": "Pedir um novo link de redefinição"
     }
   },
   "errors": {
@@ -585,6 +732,32 @@
       "description": "Seu papel não permite abrir esta página. Peça acesso a um proprietário ou administrador, se precisar.",
       "status": "Erro 403",
       "backHome": "Ir para a Visão geral"
+    },
+    "fields": {
+      "invalid": "Verifique este campo.",
+      "email": {
+        "invalid": "Informe um endereço de e-mail válido."
+      },
+      "display_name": {
+        "invalid_length": "Use de 1 a 120 caracteres.",
+        "control_characters": "Remova os caracteres especiais do nome."
+      },
+      "password": {
+        "too_short": "Use pelo menos 12 caracteres.",
+        "too_long": "Use no máximo 128 caracteres.",
+        "equals_email": "Escolha uma senha diferente do seu endereço de e-mail."
+      },
+      "new_password": {
+        "too_short": "Use pelo menos 12 caracteres.",
+        "too_long": "Use no máximo 128 caracteres.",
+        "equals_email": "Escolha uma senha diferente do seu endereço de e-mail."
+      },
+      "memberships": {
+        "not_member": "Só membros recebem papéis em unidades de negócio. Proprietários e administradores atuam em todas as unidades.",
+        "duplicate_unit": "Dê um papel por unidade de negócio.",
+        "archived_unit": "Uma unidade de negócio foi arquivada nesse meio-tempo. Recarregue a página e tente novamente.",
+        "client_reviewer_not_external": "Revisor do cliente é só para unidades de negócio de clientes externos."
+      }
     }
   },
   "theme": {
@@ -595,5 +768,26 @@
     "switcherLabel": "Idioma: {{locale}}",
     "en-US": "English (US)",
     "pt-BR": "Português (Brasil)"
+  },
+  "businessUnit": {
+    "title": "Unidade de negócio",
+    "description": "Configurações regionais e as pessoas que podem trabalhar nesta unidade de negócio.",
+    "loading": "Carregando a unidade de negócio",
+    "loadFailed": "Não foi possível carregar a unidade de negócio.",
+    "retry": "Tentar novamente",
+    "detailsTitle": "Detalhes",
+    "members": {
+      "title": "Pessoas",
+      "description": "Proprietários e administradores atuam em todas as unidades; membros atuam nas unidades a que pertencem.",
+      "loading": "Carregando pessoas",
+      "loadFailed": "Não foi possível carregar as pessoas desta unidade.",
+      "columns": {
+        "name": "Nome",
+        "email": "E-mail",
+        "access": "Acesso"
+      },
+      "organizationAccess": "Organização inteira",
+      "masked": "Oculto"
+    }
   }
 }

@@ -66,15 +66,23 @@ describe("playwright.config.ts", () => {
   });
 
   async function loadConfig(env: Record<string, string | undefined>) {
-    for (const name of [...Object.values(REMOTE_VARIABLES), "PLAYWRIGHT_BASE_URL", "DATABASE_URL"]) {
+    for (const name of [
+      ...Object.values(REMOTE_VARIABLES),
+      "PLAYWRIGHT_BASE_URL",
+      "DATABASE_URL",
+      "MAILPIT_SMTP_PORT",
+      "MAILPIT_HTTP_PORT",
+    ]) {
       vi.stubEnv(name, env[name]);
     }
     vi.resetModules();
     return (await import("../playwright.config")).default;
   }
 
+  const LOCAL_ENV = { DATABASE_URL: "postgres://localhost/e2e", MAILPIT_SMTP_PORT: "1025", MAILPIT_HTTP_PORT: "8025" };
+
   it("keeps the local run unchanged: servers, bootstrap, four projects, every scenario, traces on failure", async () => {
-    const config = await loadConfig({ DATABASE_URL: "postgres://localhost/e2e" });
+    const config = await loadConfig(LOCAL_ENV);
     expect(config.webServer).toHaveLength(2);
     expect(config.globalSetup).toBe("./e2e/support/global-setup.ts");
     expect(config.projects?.map((project) => project.name)).toEqual([
@@ -90,6 +98,18 @@ describe("playwright.config.ts", () => {
 
   it("still needs DATABASE_URL for the local run", async () => {
     await expect(loadConfig({})).rejects.toThrow(/DATABASE_URL/);
+  });
+
+  it("needs a local Mailpit for the local run, and sends the API's email there over plain SMTP", async () => {
+    await expect(loadConfig({ DATABASE_URL: LOCAL_ENV.DATABASE_URL })).rejects.toThrow(/MAILPIT_SMTP_PORT/);
+    const config = await loadConfig(LOCAL_ENV);
+    const [api] = config.webServer as { env?: Record<string, string> }[];
+    expect(api?.env).toMatchObject({
+      EMAIL_BACKEND: "smtp",
+      SMTP_HOST: "127.0.0.1",
+      SMTP_PORT: "1025",
+      SMTP_TLS: "none",
+    });
   });
 
   it("runs only the @remote sign-in scenario remotely: no server, no bootstrap, no trace, the secret scan last", async () => {

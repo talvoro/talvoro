@@ -3,7 +3,14 @@ import type { z } from "zod";
 
 import enUS from "@/locales/en-US.json";
 
-import { forgotPasswordSchema, isValidationKey, signInSchema, VALIDATION_KEYS } from "./auth-schemas";
+import {
+  acceptInvitationSchema,
+  forgotPasswordSchema,
+  isValidationKey,
+  resetPasswordSchema,
+  signInSchema,
+  VALIDATION_KEYS,
+} from "./auth-schemas";
 
 /** The first message for each field, as the form shows it. */
 function fieldErrors(schema: z.ZodType, values: unknown): Record<string, string> {
@@ -39,10 +46,51 @@ describe("auth form schemas", () => {
   });
 
   it("reject an invalid email, and treat a blank one as missing", () => {
-    expect(fieldErrors(forgotPasswordSchema, { email: "not-an-email" })).toEqual({
+    expect(fieldErrors(forgotPasswordSchema, { organization: "acme", email: "not-an-email" })).toEqual({
       email: "auth.validation.emailInvalid",
     });
-    expect(fieldErrors(forgotPasswordSchema, { email: "   " })).toEqual({ email: "auth.validation.emailRequired" });
+    expect(fieldErrors(forgotPasswordSchema, { organization: "acme", email: "   " })).toEqual({
+      email: "auth.validation.emailRequired",
+    });
+  });
+
+  it("ask for the organization and the email to reset a password (spec §7.4)", () => {
+    expect(fieldErrors(forgotPasswordSchema, { organization: " ", email: "" })).toEqual({
+      organization: "auth.validation.organizationRequired",
+      email: "auth.validation.emailRequired",
+    });
+  });
+
+  it("take a new password of 12 to 128 Unicode characters, never trimmed (spec §7.3)", () => {
+    expect(fieldErrors(resetPasswordSchema, { password: "" })).toEqual({
+      password: "auth.validation.passwordRequired",
+    });
+    expect(fieldErrors(resetPasswordSchema, { password: "short pass" })).toEqual({
+      password: "auth.validation.passwordTooShort",
+    });
+    expect(fieldErrors(resetPasswordSchema, { password: "x".repeat(129) })).toEqual({
+      password: "auth.validation.passwordTooLong",
+    });
+    // Twelve characters, counted as characters rather than UTF-16 code units.
+    expect(resetPasswordSchema.safeParse({ password: "\u{1F511}".repeat(12) }).success).toBe(true);
+    expect(fieldErrors(resetPasswordSchema, { password: "\u{1F511}".repeat(6) })).toEqual({
+      password: "auth.validation.passwordTooShort",
+    });
+    expect(resetPasswordSchema.parse({ password: "  twelve chars  " })).toEqual({ password: "  twelve chars  " });
+  });
+
+  it("take a display name of 1 to 120 characters and a new password to accept an invitation", () => {
+    expect(fieldErrors(acceptInvitationSchema, { displayName: "  ", password: "" })).toEqual({
+      displayName: "auth.validation.displayNameRequired",
+      password: "auth.validation.passwordRequired",
+    });
+    expect(fieldErrors(acceptInvitationSchema, { displayName: "a".repeat(121), password: "long enough pass" })).toEqual(
+      { displayName: "auth.validation.displayNameTooLong" },
+    );
+    expect(acceptInvitationSchema.parse({ displayName: " Ana ", password: "long enough pass" })).toEqual({
+      displayName: "Ana",
+      password: "long enough pass",
+    });
   });
 
   it("accept valid values and trim the organization and the email, never the password", () => {
@@ -51,6 +99,9 @@ describe("auth form schemas", () => {
       email: "ada@example.com",
       password: " pass ",
     });
-    expect(forgotPasswordSchema.safeParse({ email: "ada@example.com" }).success).toBe(true);
+    expect(forgotPasswordSchema.parse({ organization: " acme ", email: " ada@example.com " })).toEqual({
+      organization: "acme",
+      email: "ada@example.com",
+    });
   });
 });

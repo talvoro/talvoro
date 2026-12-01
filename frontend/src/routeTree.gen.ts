@@ -21,8 +21,11 @@ import { Route as AppJobsRouteImport } from './routes/_app/jobs'
 import { Route as AppPipelineRouteImport } from './routes/_app/pipeline'
 import { Route as AppSettingsRouteRouteImport } from './routes/_app/settings/route'
 import { Route as AuthIndexRouteImport } from './routes/auth/index'
+import { Route as AuthAcceptInvitationRouteImport } from './routes/auth/accept-invitation'
 import { Route as AuthForgotPasswordRouteImport } from './routes/auth/forgot-password'
+import { Route as AuthResetPasswordRouteImport } from './routes/auth/reset-password'
 import { Route as AuthSignInRouteImport } from './routes/auth/sign-in'
+import { Route as AppBusinessUnitsBusinessUnitIdRouteImport } from './routes/_app/business-units/$businessUnitId'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
 import { Route as AppSettingsBusinessUnitsRouteImport } from './routes/_app/settings/business-units'
 import { Route as AppSettingsRolesRouteImport } from './routes/_app/settings/roles'
@@ -87,9 +90,19 @@ const AuthIndexRoute = AuthIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AuthRoute,
 } as any)
+const AuthAcceptInvitationRoute = AuthAcceptInvitationRouteImport.update({
+  id: '/accept-invitation',
+  path: '/accept-invitation',
+  getParentRoute: () => AuthRoute,
+} as any)
 const AuthForgotPasswordRoute = AuthForgotPasswordRouteImport.update({
   id: '/forgot-password',
   path: '/forgot-password',
+  getParentRoute: () => AuthRoute,
+} as any)
+const AuthResetPasswordRoute = AuthResetPasswordRouteImport.update({
+  id: '/reset-password',
+  path: '/reset-password',
   getParentRoute: () => AuthRoute,
 } as any)
 const AuthSignInRoute = AuthSignInRouteImport.update({
@@ -97,6 +110,12 @@ const AuthSignInRoute = AuthSignInRouteImport.update({
   path: '/sign-in',
   getParentRoute: () => AuthRoute,
 } as any)
+const AppBusinessUnitsBusinessUnitIdRoute =
+  AppBusinessUnitsBusinessUnitIdRouteImport.update({
+    id: '/business-units/$businessUnitId',
+    path: '/business-units/$businessUnitId',
+    getParentRoute: () => AppRoute,
+  } as any)
 const AppSettingsIndexRoute = AppSettingsIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -130,9 +149,12 @@ export interface FileRoutesByFullPath {
   '/interviews': typeof AppInterviewsRoute
   '/jobs': typeof AppJobsRoute
   '/pipeline': typeof AppPipelineRoute
+  '/auth/accept-invitation': typeof AuthAcceptInvitationRoute
   '/auth/forgot-password': typeof AuthForgotPasswordRoute
+  '/auth/reset-password': typeof AuthResetPasswordRoute
   '/auth/sign-in': typeof AuthSignInRoute
   '/auth/': typeof AuthIndexRoute
+  '/business-units/$businessUnitId': typeof AppBusinessUnitsBusinessUnitIdRoute
   '/settings/business-units': typeof AppSettingsBusinessUnitsRoute
   '/settings/roles': typeof AppSettingsRolesRoute
   '/settings/team': typeof AppSettingsTeamRoute
@@ -146,10 +168,13 @@ export interface FileRoutesByTo {
   '/interviews': typeof AppInterviewsRoute
   '/jobs': typeof AppJobsRoute
   '/pipeline': typeof AppPipelineRoute
+  '/auth/accept-invitation': typeof AuthAcceptInvitationRoute
   '/auth/forgot-password': typeof AuthForgotPasswordRoute
+  '/auth/reset-password': typeof AuthResetPasswordRoute
   '/auth/sign-in': typeof AuthSignInRoute
   '/': typeof AppIndexRoute
   '/auth': typeof AuthIndexRoute
+  '/business-units/$businessUnitId': typeof AppBusinessUnitsBusinessUnitIdRoute
   '/settings/business-units': typeof AppSettingsBusinessUnitsRoute
   '/settings/roles': typeof AppSettingsRolesRoute
   '/settings/team': typeof AppSettingsTeamRoute
@@ -167,10 +192,13 @@ export interface FileRoutesById {
   '/_app/interviews': typeof AppInterviewsRoute
   '/_app/jobs': typeof AppJobsRoute
   '/_app/pipeline': typeof AppPipelineRoute
+  '/auth/accept-invitation': typeof AuthAcceptInvitationRoute
   '/auth/forgot-password': typeof AuthForgotPasswordRoute
+  '/auth/reset-password': typeof AuthResetPasswordRoute
   '/auth/sign-in': typeof AuthSignInRoute
   '/_app/': typeof AppIndexRoute
   '/auth/': typeof AuthIndexRoute
+  '/_app/business-units/$businessUnitId': typeof AppBusinessUnitsBusinessUnitIdRoute
   '/_app/settings/business-units': typeof AppSettingsBusinessUnitsRoute
   '/_app/settings/roles': typeof AppSettingsRolesRoute
   '/_app/settings/team': typeof AppSettingsTeamRoute
@@ -189,9 +217,12 @@ export interface FileRouteTypes {
     | '/interviews'
     | '/jobs'
     | '/pipeline'
+    | '/auth/accept-invitation'
     | '/auth/forgot-password'
+    | '/auth/reset-password'
     | '/auth/sign-in'
     | '/auth/'
+    | '/business-units/$businessUnitId'
     | '/settings/business-units'
     | '/settings/roles'
     | '/settings/team'
@@ -205,10 +236,13 @@ export interface FileRouteTypes {
     | '/interviews'
     | '/jobs'
     | '/pipeline'
+    | '/auth/accept-invitation'
     | '/auth/forgot-password'
+    | '/auth/reset-password'
     | '/auth/sign-in'
     | '/'
     | '/auth'
+    | '/business-units/$businessUnitId'
     | '/settings/business-units'
     | '/settings/roles'
     | '/settings/team'
@@ -225,10 +259,13 @@ export interface FileRouteTypes {
     | '/_app/interviews'
     | '/_app/jobs'
     | '/_app/pipeline'
+    | '/auth/accept-invitation'
     | '/auth/forgot-password'
+    | '/auth/reset-password'
     | '/auth/sign-in'
     | '/_app/'
     | '/auth/'
+    | '/_app/business-units/$businessUnitId'
     | '/_app/settings/business-units'
     | '/_app/settings/roles'
     | '/_app/settings/team'
@@ -326,11 +363,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthIndexRouteImport
       parentRoute: typeof AuthRoute
     }
+    '/auth/accept-invitation': {
+      id: '/auth/accept-invitation'
+      path: '/accept-invitation'
+      fullPath: '/auth/accept-invitation'
+      preLoaderRoute: typeof AuthAcceptInvitationRouteImport
+      parentRoute: typeof AuthRoute
+    }
     '/auth/forgot-password': {
       id: '/auth/forgot-password'
       path: '/forgot-password'
       fullPath: '/auth/forgot-password'
       preLoaderRoute: typeof AuthForgotPasswordRouteImport
+      parentRoute: typeof AuthRoute
+    }
+    '/auth/reset-password': {
+      id: '/auth/reset-password'
+      path: '/reset-password'
+      fullPath: '/auth/reset-password'
+      preLoaderRoute: typeof AuthResetPasswordRouteImport
       parentRoute: typeof AuthRoute
     }
     '/auth/sign-in': {
@@ -339,6 +390,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/auth/sign-in'
       preLoaderRoute: typeof AuthSignInRouteImport
       parentRoute: typeof AuthRoute
+    }
+    '/_app/business-units/$businessUnitId': {
+      id: '/_app/business-units/$businessUnitId'
+      path: '/business-units/$businessUnitId'
+      fullPath: '/business-units/$businessUnitId'
+      preLoaderRoute: typeof AppBusinessUnitsBusinessUnitIdRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/settings/': {
       id: '/_app/settings/'
@@ -398,6 +456,7 @@ interface AppRouteChildren {
   AppJobsRoute: typeof AppJobsRoute
   AppPipelineRoute: typeof AppPipelineRoute
   AppIndexRoute: typeof AppIndexRoute
+  AppBusinessUnitsBusinessUnitIdRoute: typeof AppBusinessUnitsBusinessUnitIdRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -410,18 +469,23 @@ const AppRouteChildren: AppRouteChildren = {
   AppJobsRoute: AppJobsRoute,
   AppPipelineRoute: AppPipelineRoute,
   AppIndexRoute: AppIndexRoute,
+  AppBusinessUnitsBusinessUnitIdRoute: AppBusinessUnitsBusinessUnitIdRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 
 interface AuthRouteChildren {
+  AuthAcceptInvitationRoute: typeof AuthAcceptInvitationRoute
   AuthForgotPasswordRoute: typeof AuthForgotPasswordRoute
+  AuthResetPasswordRoute: typeof AuthResetPasswordRoute
   AuthSignInRoute: typeof AuthSignInRoute
   AuthIndexRoute: typeof AuthIndexRoute
 }
 
 const AuthRouteChildren: AuthRouteChildren = {
+  AuthAcceptInvitationRoute: AuthAcceptInvitationRoute,
   AuthForgotPasswordRoute: AuthForgotPasswordRoute,
+  AuthResetPasswordRoute: AuthResetPasswordRoute,
   AuthSignInRoute: AuthSignInRoute,
   AuthIndexRoute: AuthIndexRoute,
 }

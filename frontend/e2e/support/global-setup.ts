@@ -7,7 +7,7 @@
 
 import type { FullConfig } from "@playwright/test";
 
-import { accountFor } from "./accounts";
+import { accountFor, otherAccountFor } from "./accounts";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
@@ -27,8 +27,10 @@ function apiCommand(args: readonly string[], input = ""): void {
 
 export default function globalSetup(config: FullConfig): void {
   apiCommand(["migrate"]);
-  for (const project of config.projects) {
-    const account = accountFor(project.name);
+  // Two organizations per project: the scenarios' own, and another one for the isolation
+  // scenarios between organizations.
+  const accounts = config.projects.flatMap((project) => [accountFor(project.name), otherAccountFor(project.name)]);
+  for (const account of accounts) {
     apiCommand(
       [
         "bootstrap",
