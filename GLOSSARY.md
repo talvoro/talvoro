@@ -88,7 +88,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **API key**: an organization credential (`tlv_<key_id>_<secret>`) with one grant, used as a Bearer token. Shown once.
 - **Grant**: what an API key may do: organization-wide `admin`, or one business unit role in one unit.
 - **Login throttling**: the per-(slug, email) and per-IP limits on failed sign-in attempts.
-- **Edition**: Community (the `ats-api` binary) or Enterprise (the `talvoro-ee` binary of `crates/ats-ee`), reported as `edition` in `Me`.
+- **Edition**: Community (the `ats-api` binary) or Enterprise (the `talvoro-ee` binary of `crates/ats-ee`), reported as `edition` in `Me` and, before sign-in, by `GET /v1/edition`.
 - **Invitation**: a single-use, 7-day link that lets a person create their account with a preset role and memberships.
 - **Password reset link**: a single-use, 1-hour link that sets a new password and ends every session.
 - **Bootstrap command**: `ats-api bootstrap`, the operator command that creates an organization, its first business unit, and its owner; with `--if-absent` it is safe to re-run.
@@ -100,6 +100,13 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **BYOK credentials**: an organization's stored LLM provider configuration and encrypted key, read by the `DbCredentialResolver`.
 - **Member directory**: `GET /v1/business-units/{id}/members`, the people who can act in one business unit; the first response that applies PII masking.
 - **Edition parity transcript**: the committed request and response record that the Community and Enterprise builds must both reproduce.
+- **SSO configuration**: an organization's one OIDC identity provider: issuer, client ID, encrypted client secret, allowed email domains, and whether it is enabled. Enterprise only.
+- **Identity provider (IdP)**: the organization's OIDC server that authenticates its people, for example its workforce directory.
+- **Issuer**: the identity provider's URL, which must equal the `issuer` of its discovery document and the `iss` of every ID token it signs.
+- **Allowed email domain**: an email domain whose people may sign in to the organization with SSO. Matched exactly, without subdomains.
+- **SSO sign-in flow**: one started SSO sign-in, bound to the browser by the `__Host-talvoro_sso` cookie, single-use, valid for 10 minutes.
+- **Redirect URI**: `<PUBLIC_ORIGIN>/v1/auth/sso/callback`, the one address the owner registers at the identity provider.
+- **Local test identity provider**: the OIDC provider that the E2E suite runs on the loopback interface (`oidc-provider`); it needs no network and no account.
 
 ## Privacy and AI audit
 

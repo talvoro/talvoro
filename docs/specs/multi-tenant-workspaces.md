@@ -39,6 +39,7 @@ This epic builds these once, with contracts precise enough that ATS-002 and late
 - SAML and custom white-label domains (Board answer 4A). They move to later Enterprise epics.
 - A Playwright E2E for PII masking on candidate data. It belongs to the first epic that shows candidates (Board answer 5A).
 - Multi-factor authentication, passkeys, "remember me", and device management.
+- For SSO (§9.2): just-in-time user provisioning, SCIM, more than one identity provider per organization, requiring SSO (turning off password sign-in for an organization), binding an account to the identity provider's `sub`, single logout, and SAML.
 - Breached-password checks against an online service.
 - Deleting organizations, business units, or users, and erasing a user's personal data. Deactivation and archiving are in scope; erasure belongs to the data-retention and compliance epics.
 - A persistent security audit trail and its UI. This epic writes structured log events without PII (§4); a later epic stores and shows them.
@@ -70,6 +71,8 @@ Everything in §4 of the shared core spec applies: typed configuration, `Secret`
 | `forbidden` | 403 | Signed in, but the role does not grant the permission in this organization or business unit. |
 | `csrf-rejected` | 403 | A `POST`, `PUT`, `PATCH`, or `DELETE` without a Bearer key whose `Origin` is missing or differs from `PUBLIC_ORIGIN`, including the public sign-in, password reset, and invitation routes. |
 | `enterprise-feature` | 403 | The request needs an Enterprise feature and this is the Community build: assigning `client_reviewer`, or any Enterprise route such as SSO (the routes exist in both builds). |
+| `sso-not-available` | 400 | **EE.** An SSO sign-in cannot start: the organization slug is unknown, the organization has no enabled SSO configuration, or the email's domain is not one of its allowed email domains. One body for all three (§9.2.3). |
+| `sso-provider-unavailable` | 502 | **EE.** The organization's identity provider could not be reached, or answered with an invalid discovery document, when an SSO sign-in starts (§9.2.3). |
 | `invalid-token` | 400 | An invitation or password reset token is unknown, expired, already used, or revoked. One type for all four. |
 | `conflict` | 409 | The request breaks an invariant: email already in use in this organization, slug already taken, removing the last active owner, archiving the last active business unit, and so on. `detail` says which. |
 | `encryption-not-configured` | 503 | An operation must store a third-party secret (BYOK key) and `SECRETS_ENCRYPTION_KEYS` is not set. Nothing is stored. |
@@ -187,6 +190,7 @@ The migration adds a foreign key to `organizations(id)` on `organization_id` in 
 | `roles.read` | org | everyone except users who are only `client_reviewer` |
 | `api_keys.manage` | org | owner, admin (users only, never a key) |
 | `llm_credentials.manage` | org | owner, admin (users only, never a key) |
+| `sso.manage` | org | owner (users only, never a key). **EE** routes (§9.2.2); the permission is in the matrix of both builds. |
 | `business_unit.read` | unit | owner, admin, and every membership role in that unit |
 | `jobs.read` | unit | owner, admin, recruiter, hiring_manager, interviewer, client_reviewer |
 | `jobs.manage` | unit | owner, admin, recruiter |
@@ -225,7 +229,7 @@ impl AuthContext {
 - **CSRF.** Every `POST`, `PUT`, `PATCH`, or `DELETE` that does not carry a Bearer key, signed in or not, must carry an `Origin` header equal to `PUBLIC_ORIGIN`, else `403 csrf-rejected` before the handler runs (ADR 0003 §3). This covers sign-in, password reset and its confirmation, and invitation lookup and acceptance, so login CSRF is blocked: accepting an invitation signs the browser in, and a forged acceptance would sign a victim into an attacker's account. Bearer requests carry no ambient credential and skip the check.
 - **Tenant transactions.** `AuthContext::tenant_tx()` is the only public way to obtain a `TenantTx`. Operations that must run before a tenant is known (session lookup, API key lookup, sign-in lookup by slug and email, bootstrap, expiry cleanup) are named system-scope functions in `ats-core` (ADR 0003 §1).
 - **Errors.** `AuthError::Unauthenticated` → `401 unauthenticated`; `AuthError::Forbidden` → `403 forbidden`; `AuthError::NotFound` (a business unit outside the organization) → `404 not-found`.
-- **Every route requires an `AuthContext`** except an explicit, tested allowlist: `/healthz`, `/readyz`, `/openapi.json`, `GET /v1/files/{token}`, `POST /v1/auth/sessions`, `DELETE /v1/auth/sessions/current` (it returns `204` without a session, §7.3), `POST /v1/auth/password-reset`, `POST /v1/auth/password-reset/confirm`, `POST /v1/invitations/lookup`, `POST /v1/invitations/accept`, `GET /v1/countries`, and `GET /v1/countries/{country_code}/privacy-profile` (added by the consent and privacy spec, `docs/specs/consent-privacy-and-ai-audit.md` §9 S1). The SSO start and callback routes (§9.2) join it in their slice.
+- **Every route requires an `AuthContext`** except an explicit, tested allowlist: `/healthz`, `/readyz`, `/openapi.json`, `GET /v1/files/{token}`, `POST /v1/auth/sessions`, `DELETE /v1/auth/sessions/current` (it returns `204` without a session, §7.3), `POST /v1/auth/password-reset`, `POST /v1/auth/password-reset/confirm`, `POST /v1/invitations/lookup`, `POST /v1/invitations/accept`, `GET /v1/countries`, and `GET /v1/countries/{country_code}/privacy-profile` (added by the consent and privacy spec, `docs/specs/consent-privacy-and-ai-audit.md` §9 S1). `POST /v1/auth/sso/start`, `GET /v1/auth/sso/callback`, and `GET /v1/edition` join it in S11a (§9.2).
 
 ### 7.2 `BusinessUnitScope` (CE)
 
@@ -368,22 +372,94 @@ pub enum TaxIdError { UnsupportedKind, InvalidFormat, InvalidChecksum, InvalidVa
 
 ### 9.2 Single Sign-On (EE, Board answer 4A)
 
-OIDC only, as the last slice of this epic; password sign-in comes first. SAML and custom white-label domains move to later epics: SAML needs XML signature handling that the Rust ecosystem mostly provides through OpenSSL-based libraries, which conflicts with the TLS and license policy, and custom domains need a hosting environment that does not exist yet.
+OIDC only, in the last slices of this epic (S11a, S11b); password sign-in comes first. SAML and custom white-label domains move to later epics: SAML needs XML signature handling that the Rust ecosystem mostly provides through OpenSSL-based libraries, which conflicts with the TLS and license policy, and custom domains need a hosting environment that does not exist yet.
 
-- The SSO routes exist in both builds and in the one OpenAPI document; the Community build answers them with `403 enterprise-feature`, and the sign-in page shows SSO only when the edition is `enterprise`.
-- `openidconnect` with rustls features, cleared against `deny.toml` in its slice.
-- An owner configures one OIDC provider per organization (issuer, client ID, client secret stored like BYOK keys, allowed email domains).
-- The sign-in page offers "Sign in with SSO" after the user enters an organization slug and an email whose domain is configured; a successful OIDC sign-in maps to an existing active user of that organization by email and creates a normal session. It never creates users (no just-in-time provisioning).
-- The detailed OIDC contract is written in the slice's own spec change before it is filed.
+#### 9.2.1 Product rules
+
+- An owner configures one OIDC identity provider per organization: issuer, client ID, client secret, allowed email domains, and an `enabled` switch (§9.2.2).
+- The Enterprise sign-in page offers "Sign in with SSO" (P14). The user gives the organization slug and their email, no password. When the organization has an enabled configuration and the email's domain is allowed, the browser goes to the identity provider; after it, the user is signed in with a normal session, exactly as after a password sign-in.
+- A successful OIDC sign-in maps to an **existing, active** user of that organization by email. It never creates, invites, or reactivates a user (no just-in-time provisioning, P13).
+- Password sign-in, password reset, and invitations work unchanged for every user, also when SSO is enabled.
+- **Community build.** Every SSO route exists in both builds and in the one OpenAPI document. The Community build answers them with `403 enterprise-feature`, as ADR 0003 §5 decides for every Enterprise-only request, and the frontend shows no SSO entry when the edition is `community`. Authentication and the `Origin` check still run first, so the configuration routes give `401 unauthenticated` without credentials and `POST /v1/auth/sso/start` gives `403 csrf-rejected` with a foreign `Origin`, in both builds. After that, every Community caller gets `403 enterprise-feature`, whatever their permissions.
+- **Edition before sign-in.** `GET /v1/edition` (public, both builds) returns `{ edition: "community" | "enterprise" }`, the same value as `Me.edition`, so the sign-in page knows whether to offer SSO before anyone is signed in.
+
+#### 9.2.2 Configuration API (EE)
+
+Permission `sso.manage` (owner only, users only, never an API key; §6.2). An admin gets `403 forbidden`; an API key gets `403 forbidden`.
+
+| Operation | Request | Success | Errors |
+| :--- | :--- | :--- | :--- |
+| `GET /v1/sso/oidc` | — | `200` `SsoConfiguration` | `401`, `403 forbidden`, `403 enterprise-feature`, `404 not-found` when the organization has none |
+| `PUT /v1/sso/oidc` | `{ issuer, client_id, client_secret?, allowed_email_domains, enabled }` | `200` `SsoConfiguration` | `401`, `403 forbidden`, `403 csrf-rejected`, `403 enterprise-feature`, `422 validation-failed`, `503 encryption-not-configured` |
+| `DELETE /v1/sso/oidc` | — | `204`, also when there is none | `401`, `403 forbidden`, `403 csrf-rejected`, `403 enterprise-feature` |
+
+`SsoConfiguration` = `{ issuer, client_id, client_secret_set: true, allowed_email_domains: [..], enabled, redirect_uri, updated_at, updated_by }`. `redirect_uri` is `<PUBLIC_ORIGIN>/v1/auth/sso/callback`, the same for every organization; the owner registers it at the identity provider. The client secret is never returned, by this or any other route.
+
+Validation on `PUT`, in this order; any failure is `422 validation-failed` with the pointer and code below, and stores nothing:
+
+1. **`issuer`** is trimmed and otherwise kept exactly as given (OIDC compares issuers as exact strings, so a trailing slash is significant). It must be an absolute `https` URL without user info, query, or fragment, at most 2048 characters (`/issuer`, `issuer.invalid_url`). `http` is accepted only for a loopback host when `SSO_ALLOW_PRIVATE_ISSUERS=true` (P15).
+2. **`client_id`**: 1 to 255 characters, no control characters (`/client_id`, `client_id.invalid`).
+3. **`client_secret`**: 1 to 1024 characters when given (`/client_secret`, `client_secret.invalid`). It is **required** (`/client_secret`, `client_secret.required`) on the first save, and on every `PUT` whose `issuer` or `client_id` differs from the stored one (P12). A `PUT` that changes neither keeps the stored secret when `client_secret` is omitted.
+4. **`allowed_email_domains`**: 1 to 20 entries after trimming, lowercasing, removing one trailing dot, and removing duplicates. Each is an ASCII DNS name (internationalized names in their `xn--` form) with at least two labels and no wildcard (`/allowed_email_domains`, `allowed_email_domains.required` when empty or `allowed_email_domains.too_many`; `/allowed_email_domains/<index>`, `allowed_email_domains.invalid`).
+5. **Address policy** (§9.2.5) for the issuer host (`/issuer`, `issuer.private_address`).
+6. **Discovery.** The API fetches `<issuer>/.well-known/openid-configuration` (one `/` between the two, whether or not the issuer ends with one) under §9.2.5, bypassing the cache, and requires: `issuer` equal to the configured issuer; `authorization_endpoint`, `token_endpoint`, and `jwks_uri` present and each passing the address policy; `response_types_supported` containing `code`; `code_challenge_methods_supported`, when present, containing `S256`; `token_endpoint_auth_methods_supported`, when present, containing `client_secret_basic` or `client_secret_post`. Unreachable, a timeout, a non-`200`, or a body over the limit is `/issuer`, `issuer.unreachable`; any other failure is `/issuer`, `issuer.invalid_discovery`. A valid document replaces the cached one for that issuer.
+7. **Encryption.** When a secret must be stored and `SECRETS_ENCRYPTION_KEYS` is not set, `503 encryption-not-configured`, nothing stored (P10).
+
+The secret is encrypted with AES-256-GCM under `SECRETS_ENCRYPTION_KEYS` with the organization, table, and column as associated data (ADR 0003 §6), exactly as the BYOK key (§5.6, the `SecretKeys` of S9a). A ciphertext that fails to decrypt makes SSO unavailable for that organization (`sso-provider-unavailable` at start) and logs an event with the organization ID, never the value. Saving, changing, and deleting the configuration each write a security log event (§4) with the organization and user IDs, never the secret, the issuer's credentials, or an email.
+
+#### 9.2.3 Starting a sign-in (EE)
+
+`POST /v1/auth/sso/start` (public, `Origin` checked) with `{ organization_slug, email, redirect? }`:
+
+- `redirect` is an optional same-origin path (it starts with one `/`, not `//` or `/\`), else `/`. It is where the user lands after signing in.
+- `422 validation-failed` for a malformed slug, email, or `redirect`.
+- `400 sso-not-available`, one body, when the slug is unknown, the organization has no configuration or it is not `enabled`, or the email's domain (after the §4 email normalization) is not an allowed email domain. It never says which. The email is not looked up among users at this step, so the answer does not reveal whether an account exists.
+- `502 sso-provider-unavailable` when the discovery document is not cached and cannot be fetched or is invalid (§9.2.2 step 6 rules), or the stored secret does not decrypt.
+- `429 rate-limited` with `Retry-After`: every `sso-not-available` answer counts as a failed sign-in toward the per-IP limit of §7.3 (50 per 15 minutes), and a caller over that limit gets `429` without the lookup. A successful start never counts.
+- On success, `200 { authorization_url }` and a `Set-Cookie` for `__Host-talvoro_sso` (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain`, `Max-Age=600`), whose value is 32 random bytes. The SPA then navigates to `authorization_url`.
+
+The API creates one **SSO sign-in flow** for the organization: the flow cookie, a `state` and a `nonce` of 32 random bytes each, and a PKCE code verifier of 32 random bytes with its `S256` challenge, expiring 10 minutes after the start on the injectable clock. The `authorization_url` is the discovered `authorization_endpoint` with `response_type=code`, `client_id`, `redirect_uri`, `scope=openid email profile`, `state`, `nonce`, `code_challenge`, `code_challenge_method=S256`, and `login_hint=<email>`. A new start in the same browser replaces the cookie; the older flow simply expires.
+
+#### 9.2.4 The callback (EE)
+
+`GET /v1/auth/sso/callback?code=…&state=…` (public; a top-level navigation from the identity provider, so it carries no `Origin` check: the flow cookie and `state` bind it). It always answers `303 See Other`, always clears `__Host-talvoro_sso`, and never renders a body with details.
+
+1. **Flow.** The `__Host-talvoro_sso` cookie must name a flow that exists, has not expired, and has not been used, and the `state` parameter must match that flow's `state` (constant-time comparison). Otherwise the result is `expired`. The flow is marked used before anything else happens, so it can never be completed twice, also when a later step fails.
+2. **Provider error.** An `error` parameter instead of `code` gives `cancelled` when it is `access_denied`, else `failed`.
+3. **Configuration.** The organization's configuration is read again. If it was deleted, disabled, or its issuer or client ID changed since the start, the result is `failed`.
+4. **Code exchange.** The API sends the `code`, the `redirect_uri`, and the PKCE verifier to the discovered `token_endpoint`, authenticating with `client_secret_basic` (or `client_secret_post` when the discovery document lists only that), under §9.2.5. Any failure is `failed`.
+5. **ID token.** Required, else `failed`. Its signature verifies with a key from the issuer's JWKS selected by `kid`, with an asymmetric algorithm (at least `RS256` and `ES256`; `none` and every `HS*` algorithm are refused); `iss` equals the configured issuer; `aud` contains the client ID, and when `aud` has more than one value, `azp` equals the client ID; `exp` is in the future and `iat` is not in the future, each with 60 seconds of leeway on the injectable clock; `nonce` equals the flow's nonce. Any failure is `failed`.
+6. **Email.** The `email` claim of the ID token, or, when the ID token has none, of the UserInfo response (fetched under §9.2.5; its `sub` must equal the ID token's `sub`, else `failed`). It is normalized as every email (§4). The result is `no_account` when there is no email, `email_verified` is present and `false` in the source the email came from, or its domain is not an allowed email domain.
+7. **User.** The active user of **the flow's organization** with that email. None, or a `deactivated` user, gives `no_account` (P13).
+8. **Session.** A session is created exactly as by `POST /v1/auth/sessions` (§7.3; ADR 0003 §3): the same `__Host-talvoro_session` cookie, idle and absolute expiry, and `last_sign_in_at` update. If the browser already sent a valid session cookie, that session is ended first. The response redirects to the flow's `redirect` path.
+
+On failure the response redirects to `/auth/sign-in?sso_error=<result>`, where `<result>` is one of `cancelled`, `expired`, `no_account`, or `failed`; it sets no session cookie. A `no_account` or `failed` result counts as a failed sign-in toward the per-IP limit of §7.3.
+
+Each outcome writes one security log event (§4): `sso.sign_in.succeeded` with the organization and user IDs, or `sso.sign_in.failed` with the organization ID (when the flow was found), the result, and a reason (`flow_invalid`, `provider_error`, `configuration_changed`, `token_exchange_failed`, `id_token_invalid`, `nonce_mismatch`, `email_missing`, `email_unverified`, `domain_not_allowed`, `no_active_user`). Never an email, a `sub`, a name, a code, a token, a `state`, a `nonce`, or a verifier.
+
+#### 9.2.5 Calls to the identity provider (EE)
+
+- Every URL the API fetches for SSO (discovery, JWKS, token, UserInfo) must be `https` and its host must not resolve to a loopback, private (RFC 1918, RFC 4193), link-local, shared (RFC 6598), or unspecified address, checked on the address actually connected to, unless `SSO_ALLOW_PRIVATE_ISSUERS=true` (P15). With that setting, those addresses are allowed and `http` is allowed for loopback hosts only. The `authorization_endpoint`, which only the browser opens, must be `https` under the same exception. The API logs a warning at start when the setting is on. The default is off.
+- rustls with native roots (shared core §4); redirects are not followed; 5 seconds to connect and 10 seconds per request; response bodies over 1 MiB are refused.
+- **Caching.** The discovery document and the JWKS of each issuer are cached in memory per API process for 1 hour on the injectable clock. An ID token whose `kid` is not in the cached JWKS triggers one JWKS refresh, at most once per minute per issuer, before the token is refused. A `PUT` of the configuration always refreshes the discovery document (§9.2.2).
+
+#### 9.2.6 Storage, seam, and dependency (EE)
+
+- **Tables** (both tenant tables under forced row-level security with the `tenant_isolation` policy, created by S11a's migration in both builds, so the schema is one):
+  - `sso_oidc_configurations`: `organization_id` (primary key, foreign key), `issuer`, `client_id`, `client_secret_ciphertext` (bytea, ADR 0003 §6), `allowed_email_domains` (text array), `enabled`, `updated_at`, `updated_by`.
+  - `sso_sign_in_flows`: `id`, `organization_id`, the flow's secrets in a form that does not let a reader of the table complete a flow (hashes, or values derived from the flow cookie; the CTO decides which in ADR 0003), the `redirect` path, `created_at`, `expires_at`, `used_at`. The start and the callback use named system-scope functions in `ats-core` (§7.1), because no tenant is known before the flow is found. The scheduled sign-in expiry cleanup (S1) also deletes flows that have expired or been used.
+- **Seam** (ADR 0003 §5). `SsoProvider` joins `Extensions`: the Community implementation answers every call with "not available" (`403 enterprise-feature`); the Enterprise implementation in `ats-ee`, composed only by `talvoro-ee`, runs the OIDC client. The routes, the configuration storage, the session creation, and the error mapping are in `ats-api` and `ats-core`, so both builds share them; the S1 boundary test still passes.
+- **Dependency.** The OIDC client library and its JOSE and HTTP dependencies are cleared by the CTO against `deny.toml` (licenses, bans, sources), the rustls-only policy, and `cargo deny check advisories` before S11a is marked ready; `openidconnect` with rustls features only is the candidate. Only `ats-ee` depends on it.
 
 ### 9.3 Edition parity
 
 The same scripted scenario runs against the Community binary (`ats-api`) and the Enterprise binary (`talvoro-ee`), covering every request made by users who are not external-client users, and both must reproduce one committed transcript. Any difference fails CI.
 
 - **Where.** S10 builds the scenario runner and normalizer in `crates/ats-diff-oracle` (an empty scaffold today).
-- **Normalized:** IDs, timestamps, cookies, API keys, and the `edition` field of `Me`. Nothing else.
+- **Normalized:** IDs, timestamps, cookies, API keys, and the `edition` field of `Me` and of `GET /v1/edition`. Nothing else.
 - **CI.** The CE job and the EE job each compare their run against the committed file. Regenerating it is an explicit command (`UPDATE_TRANSCRIPT=1`); CI never regenerates.
 - **Coverage.** The scenario covers bootstrap, sign-in, sign-out, `GET /v1/me`, business unit create and update, invitation and acceptance, membership change, API key creation and use, and the `403` and `404` isolation cases.
+- **SSO is outside the transcript.** The SSO routes of §9.2 (`/v1/sso/oidc`, `/v1/auth/sso/start`, `/v1/auth/sso/callback`) answer differently in the two builds by design, so the scenario does not call them; each build's own tests cover them (S11a). `GET /v1/edition` is in the scenario, with `edition` normalized as in `Me`.
 
 ## 10. Decisions
 
@@ -414,6 +490,10 @@ The Board also decided on ADR 0003: **1a**, the API refuses superuser and `BYPAS
 | P9 | Sign-in limits: 5 failures per (slug, email) and 50 failures per IP, per 15-minute window; successful sign-ins never count toward the per-IP limit. Password reset: 3 emails per (slug, email) and 20 requests per IP, per hour. |
 | P10 | Without `SECRETS_ENCRYPTION_KEYS`, the API still starts, and saving a BYOK key fails with `503 encryption-not-configured`. |
 | P11 | A stored BYOK key never follows an endpoint change: a `PUT` that changes `provider` or `base_url` must carry the key again, or, for a provider that needs no key, the stored key is removed (§7.9). |
+| P12 | A stored OIDC client secret never follows a change of identity provider or client: a `PUT /v1/sso/oidc` that changes `issuer` or `client_id` must carry `client_secret` again (§9.2.2), the same reasoning as P11. |
+| P13 | SSO signs in only existing, active users of the organization named by the slug, matched by email; it never creates or reactivates a user. An unknown, deactivated, or wrong-domain identity, and an identity whose `email_verified` is `false`, all get the same `no_account` result (§9.2.4). |
+| P14 | The Enterprise sign-in page offers "Sign in with SSO" whenever the build is Enterprise; whether SSO applies is answered when the user starts it with an organization slug and email (`400 sso-not-available`), not by a lookup before. Password sign-in stays available to every user. |
+| P15 | Every URL the API fetches for SSO must be `https` and must not resolve to a loopback, private, link-local, or unspecified address, unless the operator sets `SSO_ALLOW_PRIVATE_ISSUERS=true` (self-hosted internal identity providers, development, and E2E). Otherwise any owner could make a shared server call internal hosts (§9.2.5). |
 
 ### 10.3 Architecture (ADR 0003, CTO)
 
@@ -427,11 +507,11 @@ Decided there:
 - the `Extensions` value from `ats-ee`, composed only by the `talvoro-ee` binary target of `crates/ats-ee` (Board decision 2b); no Community package depends on `ats-ee`;
 - one OpenAPI document, with Enterprise routes in both builds.
 
-Dependencies cleared by the CTO: `argon2` (RustCrypto), `ring::aead` (already in the tree), `data-encoding` for base32. `openidconnect` is checked in its slice; SAML stays out.
+Dependencies cleared by the CTO: `argon2` (RustCrypto), `ring::aead` (already in the tree), `data-encoding` for base32. The OIDC client library for S11a (`openidconnect` with rustls features only, or the alternative the CTO names) is cleared by the CTO against `deny.toml`, the rustls-only policy, and `cargo deny check advisories` before S11a is marked ready (§9.2.6). SAML stays out.
 
 ## 11. Slices and acceptance criteria
 
-Each slice is one ticket and one pull request. Order: **S1 → S2** (demoable sign-in in the browser), with S3 alongside S2 → S4 → S5 → S6 → S7 → S8a, S9a, S9c (backend) → S8b, S9b (frontend) → S10 → S11 (OIDC). S2s (the Board demo on staging) follows S2 and also waits for the maintainer-applied staging deployment change described in S2s. The backend engineer takes S1, then S3, then S4. Tickets are filed after ADR 0003 is merged.
+Each slice is one ticket and one pull request. Order: **S1 → S2** (demoable sign-in in the browser), with S3 alongside S2 → S4 → S5 → S6 → S7 → S8a, S9a, S9c (backend) → S8b, S9b (frontend) → S10 → S11a (OIDC API) → S11b (OIDC pages). S2s (the Board demo on staging) follows S2 and also waits for the maintainer-applied staging deployment change described in S2s. The backend engineer takes S1, then S3, then S4. Tickets are filed after ADR 0003 is merged.
 
 ### S1. Tenant foundation, sign-in API, and first organization (backend only)
 
@@ -597,19 +677,45 @@ Depends on: S6.
 4. API integration tests on `GET /v1/business-units/{id}/members` in the Enterprise build (§9.1): a `client_reviewer` of an external-client unit sees shortened names and no emails, with `masked_fields` listed; owners, admins, and recruiters of the same unit see every value; the unmasked values appear in no response body and no captured log.
 5. The scenario runner and normalizer of §9.3 in `crates/ats-diff-oracle`, run against the `ats-api` binary and the `talvoro-ee` binary; the transcript is committed and matched by the CE and EE CI jobs; `UPDATE_TRANSCRIPT=1` regenerates it and CI never does.
 
-### S11. OIDC Single Sign-On (EE; last slice)
+### S11a. OIDC Single Sign-On API (EE backend)
 
-Depends on: S10. Its detailed contract is added to this spec, and `openidconnect` is cleared against `deny.toml`, before the ticket is marked ready. Acceptance criteria will include: the SSO routes return `403 enterprise-feature` in the Community build; the §9.2 product rules; the client secret encrypted per ADR 0003 §6; proptest zero cross-tenant access for the SSO configuration table; a Playwright E2E against a local test identity provider.
+Depends on: S10 (`Extensions`, `talvoro-ee`), S9a (`SecretKeys` and the encrypted-secret pattern), S1 (sessions, throttling, expiry cleanup). Marked ready only after the CTO clears the OIDC client library (§9.2.6). Changes `openapi/openapi.json` and the generated API types.
+
+1. **Migration and isolation.** `sso_oidc_configurations` and `sso_sign_in_flows` (§9.2.6) under forced row-level security with the policy; the schema test passes. A test reads every row of `sso_sign_in_flows` after a start and finds no `state`, `nonce`, PKCE verifier, or flow cookie value in clear.
+2. **Community build.** With credentials, `GET`, `PUT`, and `DELETE /v1/sso/oidc` return `403 enterprise-feature` for every caller, including an owner; without credentials, `401`. `POST /v1/auth/sso/start` returns `403 enterprise-feature` (with a valid `Origin`) and `403 csrf-rejected` (without one); `GET /v1/auth/sso/callback` returns `403 enterprise-feature`. Nothing is written in any case (test in the Community run). `GET /v1/edition` returns `community`, and `enterprise` in the Enterprise build.
+3. **Configuration API** (Enterprise build, §9.2.2). An owner saves, reads, changes, and deletes the configuration; `client_secret_set` is `true` and no response contains the secret. An admin and an API key get `403 forbidden`. Each validation rule has a test with its pointer and code: `issuer.invalid_url` (http, query, fragment, user info), `client_id.invalid`, `client_secret.required` (first save; `issuer` changed; `client_id` changed), `allowed_email_domains.required`, `.too_many`, `.invalid` with its index, `issuer.private_address`, `issuer.unreachable`, and `issuer.invalid_discovery` (issuer mismatch, no `code` response type, no `S256` when methods are listed); a `PUT` that changes only `allowed_email_domains` or `enabled` keeps the stored secret; nothing is stored on any failure. Domains are lowercased and de-duplicated.
+4. **Encryption.** The secret is stored only as an AES-256-GCM ciphertext bound to the organization, table, and column; a ciphertext copied to another organization's row fails to decrypt, and that organization's start returns `502 sso-provider-unavailable` and logs an event with the organization ID. Without `SECRETS_ENCRYPTION_KEYS`, a `PUT` with a secret returns `503 encryption-not-configured` and the table holds no row with the secret in any form.
+5. **Start** (§9.2.3). With a fake identity provider in the test support code: a valid start returns `authorization_url` with every parameter of §9.2.3 and the `__Host-talvoro_sso` cookie with every attribute; unknown slug, no configuration, disabled configuration, and a domain not allowed return identical `400 sso-not-available` bodies; an unknown email in an allowed domain still starts (no user lookup); an unsafe `redirect` (`//evil.example`, `/\evil.example`, `https://…`) is `422`; an unreachable provider without a cached document returns `502 sso-provider-unavailable`; the 51st `sso-not-available` answer from one IP within 15 minutes is `429` with `Retry-After`, and successful starts never count.
+6. **Callback, success** (§9.2.4). The full flow against the fake identity provider signs in the matching active user: the response is `303` to the flow's `redirect`, the session cookie is the same as after password sign-in, `GET /v1/me` returns that user, and `last_sign_in_at` is updated. A browser that already had a session ends up with only the new one.
+7. **Callback, every failure** maps to its result, sets no session cookie, and clears the flow cookie (one test each): missing flow cookie, unknown or mismatched `state`, expired flow (injectable clock), a reused flow (`expired`); `error=access_denied` (`cancelled`); another `error`, a failed code exchange, a bad signature, `alg` `none` or `HS256`, a wrong `iss`, an `aud` without the client ID, several audiences without a matching `azp`, an expired token, a future `iat` beyond the leeway, a wrong `nonce`, a configuration deleted or with a changed issuer since the start (`failed`); no email, `email_verified: false`, a domain not allowed, an unknown email, a deactivated user (`no_account`, all five identical). An email only in the UserInfo response signs in; a UserInfo `sub` that differs from the ID token's is `failed`.
+8. **Cross-tenant mapping.** The same email belongs to users of organizations A and B, both with SSO configured: a flow started with A's slug signs in A's user only, also when the identity provider is the one configured for B, which then fails as a wrong issuer. A flow of A never reads or uses B's configuration.
+9. **Provider calls** (§9.2.5). With `SSO_ALLOW_PRIVATE_ISSUERS` unset, an issuer, or a discovered `jwks_uri` or `token_endpoint`, on a loopback or private address is refused; with it set, the loopback fake provider works over `http`. Redirects are not followed; an oversized body is refused; discovery and JWKS are fetched once per hour per issuer (fake provider counts requests, injectable clock), and an unknown `kid` causes one JWKS refresh.
+10. **Logs.** Captured logs from the SSO tests contain no email, `sub`, code, token, `state`, `nonce`, verifier, or client secret, and contain the configuration and sign-in events of §9.2.2 and §9.2.4 with their IDs, results, and reasons.
+11. **Proptest, zero cross-tenant access:** the S4 test covers both new tables and every new operation (it fails while any new operation lacks a request builder), in the Enterprise build, where the configuration routes reach the tables.
+12. **Cleanup.** The scheduled expiry cleanup deletes expired and used flows and keeps live ones (injectable clock).
+13. **Parity and docs.** The §9.3 transcript includes `GET /v1/edition` and no SSO route, and both builds still reproduce it. `SSO_ALLOW_PRIVATE_ISSUERS` is documented with the other configuration variables. The OpenAPI document describes the five routes, the two problem types, and P12 on `PUT /v1/sso/oidc`; the committed document and the generated API types are regenerated.
+
+### S11b. SSO settings page and "Sign in with SSO" (frontend; Enterprise E2E)
+
+Depends on: S11a merged, S5 (settings navigation), S2 (sign-in page).
+
+1. **E2E harness.** The E2E suite can run the API as the Enterprise binary (`talvoro-ee`) as well as the Community one, selected by configuration, without `test.skip`. `frontend/e2e/sso.spec.ts` runs against the Enterprise API; the Community assertions (item 6) run in the default Community run. The `FEATURE_MAP.md` row names the command for each run, so the verify gate runs both for this and later changes.
+2. **Local test identity provider.** The suite starts `oidc-provider` (npm, MIT licence, a devDependency) in process on a loopback port, with a fixed client and test accounts whose emails the scenarios choose, and stops it after the run. It needs no network, no external account, and no paid service. The Enterprise API runs with `SSO_ALLOW_PRIVATE_ISSUERS=true` for it.
+3. **Sign-in page** (Enterprise, from `GET /v1/edition`). A "Sign in with SSO" action (`data-testid="sso-sign-in"`) takes the organization (prefilled with the remembered slug, as for password sign-in) and the email, calls `POST /v1/auth/sso/start`, and navigates to `authorization_url`. `400 sso-not-available` shows a translated message that SSO is not set up for this organization and email and that password sign-in still works; `502` and `429` show translated messages. The `redirect` query parameter of the sign-in page is passed on.
+4. **Result messages.** `/auth/sign-in?sso_error=cancelled|expired|no_account|failed` shows the matching translated message once and removes the parameter from the address bar.
+5. **`/settings/sso`** (permission `sso.manage`; Enterprise only). Issuer, client ID, client secret (write-only, shows "secret set"), allowed email domains (add and remove), the `enabled` switch, and the read-only redirect URI `<origin>/v1/auth/sso/callback` with a copy button. When the issuer or client ID of a stored configuration changes, the secret field becomes required and the page says why (P12). Server codes of §9.2.2 show on their fields, translated. Remove with confirmation. Settings navigation shows the page only to owners in the Enterprise build.
+6. **Community build.** The sign-in page has no SSO action, settings navigation has no SSO entry, and opening `/settings/sso` directly shows a translated "Enterprise feature" notice without calling the configuration API (assertions in the default Community run).
+7. **Playwright E2E** (`frontend/e2e/sso.spec.ts`), against the Enterprise API and the local test identity provider, in `en-US` and `pt-BR`, Light and Dark: an owner configures SSO for the test provider and sees "secret set" and no secret after a reload; a recruiter of the organization signs in with SSO through the provider's login page and lands on the Overview, then signs out; an identity with no account in the organization returns to sign-in with the `no_account` message; cancelling at the provider returns with the `cancelled` message; an email outside the allowed domains gets the `sso-not-available` message without leaving the app.
 
 ## 12. Verification gate
 
 Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its final commit, plus `cargo deny check licenses bans sources`. New dependencies must be on the `deny.toml` allow list and use rustls; any unclear license goes to the CTO before it lands. Cleared: `argon2`, `ring::aead` (already present), `data-encoding`.
 
-- `proptest`: zero cross-tenant access in every slice that adds a tenant table (S1, S4, S6, S8a, S9a, S11); permission matrix (S4); tax ID checksums and ranges (S3); PII masking (S10).
+- `proptest`: zero cross-tenant access in every slice that adds a tenant table (S1, S4, S6, S8a, S9a, S11a); permission matrix (S4); tax ID checksums and ranges (S3); PII masking (S10).
 - Schema test: every `organization_id` table has forced row-level security (S1, then every later slice and epic).
 - Edition parity transcript (S10, §9.3).
 - PII masking API integration tests on the unit-scoped member directory (S10).
-- Playwright E2E for sign-in (locally, in CI, and on staging in S2s), 403 isolation (roles and units), 404 isolation (another organization), team, business units, API keys, and LLM credentials, each in `en-US` and `pt-BR`, Light and Dark.
+- Playwright E2E for sign-in (locally, in CI, and on staging in S2s), 403 isolation (roles and units), 404 isolation (another organization), team, business units, API keys, LLM credentials, and OIDC SSO against the local test identity provider (S11b), each in `en-US` and `pt-BR`, Light and Dark.
 
 | Slice | `FEATURE_MAP.md` scenario | Gate mode |
 | :--- | :--- | :--- |
@@ -627,7 +733,8 @@ Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its
 | S9c | `cargo test -p ats-core -p ats-api` (endpoint change re-requires the key) | Backend only |
 | S9b | `frontend/e2e/llm-credentials.spec.ts` | Full (UI) |
 | S10 | Community and Enterprise test runs (PII masking proptest, member directory integration tests, edition parity transcript over `ats-api` and `talvoro-ee`) | Backend only |
-| S11 | defined with the slice (OIDC, local test identity provider) | Full (UI) |
+| S11a | `cargo test -p ats-core -p ats-api` and `cargo test -p ats-ee --features enterprise` (SSO configuration, start and callback against the fake identity provider, Community `403 enterprise-feature`, cross-tenant proptest) | Backend only |
+| S11b | `frontend/e2e/sso.spec.ts` against the Enterprise API and the local test identity provider; the Community assertions in the default run | Full (UI) |
 
 ## 13. Glossary additions
 
@@ -661,3 +768,13 @@ Added to `GLOSSARY.md` by S1. The existing **Organization** entry is replaced. A
 - **BYOK credentials**: an organization's stored LLM provider configuration and encrypted key, read by the `DbCredentialResolver`.
 - **Member directory**: `GET /v1/business-units/{id}/members`, the people who can act in one business unit; the first response that applies PII masking.
 - **Edition parity transcript**: the committed request and response record that the Community and Enterprise builds must both reproduce.
+
+Added to `GLOSSARY.md` with the S11 contract:
+
+- **SSO configuration**: an organization's one OIDC identity provider: issuer, client ID, encrypted client secret, allowed email domains, and whether it is enabled. Enterprise only.
+- **Identity provider (IdP)**: the organization's OIDC server that authenticates its people, for example its workforce directory.
+- **Issuer**: the identity provider's URL, which must equal the `issuer` of its discovery document and the `iss` of every ID token it signs.
+- **Allowed email domain**: an email domain whose people may sign in to the organization with SSO. Matched exactly, without subdomains.
+- **SSO sign-in flow**: one started SSO sign-in, bound to the browser by the `__Host-talvoro_sso` cookie, single-use, valid for 10 minutes.
+- **Redirect URI**: `<PUBLIC_ORIGIN>/v1/auth/sso/callback`, the one address the owner registers at the identity provider.
+- **Local test identity provider**: the OIDC provider that the E2E suite runs on the loopback interface (`oidc-provider`); it needs no network and no account.
