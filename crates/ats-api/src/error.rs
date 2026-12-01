@@ -125,6 +125,10 @@ pub enum ApiError {
     /// A readiness check failed. Carries only check names and pass/fail.
     #[error("not ready")]
     NotReady { checks: Vec<Check> },
+    /// A third-party secret (a BYOK provider key) must be stored and `SECRETS_ENCRYPTION_KEYS`
+    /// is not set. Nothing was stored (ADR 0003 §6).
+    #[error("encryption not configured")]
+    EncryptionNotConfigured,
     /// A dependency (such as the database) is temporarily unavailable.
     #[error("service unavailable")]
     ServiceUnavailable(#[source] BoxError),
@@ -176,6 +180,7 @@ impl ApiError {
             Self::RateLimited { .. } => &RATE_LIMITED,
             Self::BudgetExhausted { .. } => &BUDGET_EXHAUSTED,
             Self::NotReady { .. } => &NOT_READY,
+            Self::EncryptionNotConfigured => &ENCRYPTION_NOT_CONFIGURED,
             Self::ServiceUnavailable(_) => &SERVICE_UNAVAILABLE,
             Self::UpstreamFailed(_) => &UPSTREAM_FAILED,
             Self::Internal(_) => &INTERNAL_ERROR,
@@ -325,6 +330,8 @@ kinds! {
     BUDGET_EXHAUSTED: "budget-exhausted", TOO_MANY_REQUESTS, "Budget Exhausted",
         "The usage budget for this period is exhausted. Retry after the time given in the Retry-After header.";
     NOT_READY: "not-ready", SERVICE_UNAVAILABLE, "Not Ready", GENERIC_5XX_DETAIL;
+    ENCRYPTION_NOT_CONFIGURED: "encryption-not-configured", SERVICE_UNAVAILABLE, "Encryption Not Configured",
+        "The server cannot store secrets until an operator configures secret encryption. Nothing was stored.";
     SERVICE_UNAVAILABLE: "service-unavailable", SERVICE_UNAVAILABLE, "Service Unavailable", GENERIC_5XX_DETAIL;
     UPSTREAM_FAILED: "upstream-failed", BAD_GATEWAY, "Upstream Failed", GENERIC_5XX_DETAIL;
     INTERNAL_ERROR: "internal-error", INTERNAL_SERVER_ERROR, "Internal Error", GENERIC_5XX_DETAIL;

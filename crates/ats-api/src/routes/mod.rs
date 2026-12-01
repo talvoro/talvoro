@@ -5,6 +5,7 @@ pub mod business_units;
 pub mod countries;
 pub mod files;
 pub mod invitations;
+pub mod llm_credentials;
 pub mod organization;
 pub mod password_reset;
 pub mod roles;

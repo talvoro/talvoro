@@ -529,6 +529,62 @@
         ],
         "type": "object"
       },
+      "LlmCredentials": {
+        "description": "The organization's LLM provider configuration. Never the key.",
+        "properties": {
+          "api_key_set": {
+            "description": "Whether a key is stored. The key itself is never returned.",
+            "type": "boolean"
+          },
+          "base_url": {
+            "description": "`null` for the provider's default endpoint.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "embedding_model": {
+            "description": "`null` when the organization has no embedding model.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/LlmProviderName"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "description": "The user who saved it.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "api_key_set",
+          "updated_at",
+          "updated_by"
+        ],
+        "type": "object"
+      },
+      "LlmProviderName": {
+        "description": "An LLM provider an organization can use.",
+        "enum": [
+          "openai-compatible",
+          "anthropic",
+          "gemini",
+          "ollama"
+        ],
+        "type": "string"
+      },
       "Me": {
         "description": "The signed-in user, their organization, the business units they can read, and their\npermissions.",
         "properties": {
@@ -1045,6 +1101,46 @@
           "title",
           "status",
           "detail"
+        ],
+        "type": "object"
+      },
+      "PutLlmCredentials": {
+        "additionalProperties": false,
+        "description": "A complete LLM provider configuration.",
+        "properties": {
+          "api_key": {
+            "description": "The provider key, 1 to 4096 characters. Write-only: omit it (or send `null`) to keep the\nstored key. Storing one needs `SECRETS_ENCRYPTION_KEYS` on the server.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
+          "base_url": {
+            "description": "An `http` or `https` URL without credentials, a query, or a fragment; `null` or absent\nfor the provider's default endpoint.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "embedding_model": {
+            "description": "1 to 200 characters; `null` or absent for none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "1 to 200 characters.",
+            "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/LlmProviderName"
+          }
+        },
+        "required": [
+          "provider",
+          "model"
         ],
         "type": "object"
       },
@@ -2972,6 +3068,191 @@
         ]
       }
     },
+    "/v1/llm-credentials": {
+      "delete": {
+        "description": "Deletes the configuration and its key; the organization's next LLM call fails as not\nconfigured. Idempotent. Needs `llm_credentials.manage`.",
+        "operationId": "deleteLlmCredentials",
+        "responses": {
+          "204": {
+            "description": "No configuration is stored any more."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `llm_credentials.manage`; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Remove the LLM provider configuration.",
+        "tags": [
+          "llm-credentials"
+        ]
+      },
+      "get": {
+        "description": "The organization's bring-your-own-key provider, model, and whether a key is stored. Needs\n`llm_credentials.manage`.",
+        "operationId": "getLlmCredentials",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LlmCredentials"
+                }
+              }
+            },
+            "description": "The configuration, without the key."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `llm_credentials.manage`."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: the organization has no LLM configuration."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "The LLM provider configuration.",
+        "tags": [
+          "llm-credentials"
+        ]
+      },
+      "put": {
+        "description": "Replaces the whole configuration. `api_key` is encrypted for this organization before it is\nstored; omit it to keep the stored key. Without `SECRETS_ENCRYPTION_KEYS` on the server, a\nrequest with a key fails with `503 encryption-not-configured` and stores nothing. Needs\n`llm_credentials.manage`.",
+        "operationId": "putLlmCredentials",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutLlmCredentials"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LlmCredentials"
+                }
+              }
+            },
+            "description": "The configuration after the change, without the key."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the role lacks `llm_credentials.manage`; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Codes: `base_url.invalid`, `model.invalid_length`, `api_key.invalid_length`, `api_key.required` (the provider needs a key and none is submitted or stored); or a field is missing, unknown, or of the wrong type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Encryption Not Configured: a key was submitted and the server has no `SECRETS_ENCRYPTION_KEYS`. Nothing was stored."
+          }
+        },
+        "summary": "Save the LLM provider configuration.",
+        "tags": [
+          "llm-credentials"
+        ]
+      }
+    },
     "/v1/me": {
       "get": {
         "description": "The user, their organization, the business units they can read, their permissions, and the\nbuild's edition.",
@@ -3742,6 +4023,10 @@
     {
       "description": "Invitations, users, roles, and business unit memberships.",
       "name": "team"
+    },
+    {
+      "description": "The organization's own LLM provider configuration and key (bring your own key).",
+      "name": "llm-credentials"
     }
   ]
 }
