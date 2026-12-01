@@ -160,11 +160,15 @@ describe("design rules", () => {
  * the files listed here may mark text that way, so the marker cannot hide untranslated copy.
  */
 const USER_CONTENT_FILES = [
+  "src/components/auth/accept-invitation-page.tsx",
   "src/components/business-units/active-unit-card.tsx",
+  "src/components/business-units/business-unit-page.tsx",
   "src/components/business-units/business-units-page.tsx",
   "src/components/roles/roles-page.tsx",
   "src/components/shell/business-unit-switcher.tsx",
   "src/components/shell/user-menu.tsx",
+  "src/components/team/memberships-editor.tsx",
+  "src/components/team/team-page.tsx",
 ];
 
 describe("user content marker", () => {

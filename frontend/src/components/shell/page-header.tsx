@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 
 type PageHeaderProps = {
-  title: string;
+  /** Usually a translated string; a name from the organization's data is passed as marked content. */
+  title: ReactNode;
   /** One sentence under the heading that says what the page is for. */
   description?: string;
   /** The page's main actions, aligned with the heading. */

@@ -25,11 +25,15 @@ type AuthRoute = {
   emptyErrors: Record<string, string>;
   /** Cross-links (AC-A4): test ID, label key, and target path. */
   links: readonly { testId: string; labelKey: string; path: string }[];
-  /** A form shell that sends nothing on a valid submit (D2). Sign-in calls the API (`sign-in.spec.ts`). */
-  sendsNothing: boolean;
 };
 
-const VALID_PASSWORD = "correct horse battery";
+const ORGANIZATION: FieldCase = {
+  testId: "organization",
+  labelKey: "auth.fields.organization",
+  type: "text",
+  autocomplete: "organization",
+  valid: "acme",
+};
 
 const EMAIL: FieldCase = {
   testId: "email",
@@ -47,20 +51,14 @@ const SIGN_IN: AuthRoute = {
   descriptionKey: "auth.signIn.description",
   submitKey: "auth.signIn.submit",
   fields: [
-    {
-      testId: "organization",
-      labelKey: "auth.fields.organization",
-      type: "text",
-      autocomplete: "organization",
-      valid: "acme",
-    },
+    ORGANIZATION,
     EMAIL,
     {
       testId: "password",
       labelKey: "auth.fields.password",
       type: "password",
       autocomplete: "current-password",
-      valid: VALID_PASSWORD,
+      valid: "correct horse battery",
     },
   ],
   emptyErrors: {
@@ -71,7 +69,6 @@ const SIGN_IN: AuthRoute = {
   links: [
     { testId: "auth-link-forgot-password", labelKey: "auth.signIn.forgotPasswordLink", path: "/auth/forgot-password" },
   ],
-  sendsNothing: false,
 };
 
 const FORGOT_PASSWORD: AuthRoute = {
@@ -81,10 +78,11 @@ const FORGOT_PASSWORD: AuthRoute = {
   titleKey: "auth.forgotPassword.title",
   descriptionKey: "auth.forgotPassword.description",
   submitKey: "auth.forgotPassword.submit",
-  fields: [EMAIL],
-  emptyErrors: { email: "auth.validation.emailRequired" },
+  // Organization and email (multi-tenant workspaces spec §7.4). What a submit shows, whatever the
+  // API answers, is in `team.spec.ts` (spec §11 S7 AC 3).
+  fields: [ORGANIZATION, EMAIL],
+  emptyErrors: { organization: "auth.validation.organizationRequired", email: "auth.validation.emailRequired" },
   links: [{ testId: "auth-link-sign-in", labelKey: "auth.forgotPassword.backToSignIn", path: "/auth/sign-in" }],
-  sendsNothing: true,
 };
 
 const AUTH_ROUTES: readonly AuthRoute[] = [SIGN_IN, FORGOT_PASSWORD];
@@ -163,7 +161,6 @@ test.describe("Auth shells", () => {
 
       await expectAuthLayout(app, route);
       await expectFieldAttributes(app, route);
-      await expect(page.getByTestId("auth-not-available")).toHaveCount(0);
       await app.expectGlobalCriteria(route.titleKey);
       await screenshot(page, `auth-${route.key}-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
     });
@@ -178,60 +175,20 @@ test.describe("Auth shells", () => {
       }
       // The first invalid field takes focus, so a keyboard user lands on what to fix.
       await expect(field(page, route.fields[0]?.testId ?? "")).toBeFocused();
-      await expect(page.getByTestId("auth-not-available")).toHaveCount(0);
 
       // An email that is not an address gets its own message.
       await field(page, "email").fill("not-an-email");
       await page.getByTestId("auth-submit").click();
       await expectFieldError(app, "email", "auth.validation.emailInvalid");
 
-      if (route === SIGN_IN) {
-        // The organization hint stays linked next to the error.
-        await expect(field(page, "organization")).toHaveAccessibleDescription(
-          new RegExp(app.t("auth.fields.organizationHint").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-        );
-      }
+      // The organization hint stays linked next to the error.
+      await expect(field(page, "organization")).toHaveAccessibleDescription(
+        new RegExp(app.t("auth.fields.organizationHint").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+      );
 
       await app.expectGlobalCriteria(route.titleKey);
       expect(app.monitor.requests.slice(requestsBefore), "requests on an invalid submit").toEqual([]);
       await screenshot(page, `auth-${route.key}-errors-${testInfo.project.name}.png`, (name) =>
-        testInfo.outputPath(name),
-      );
-    });
-
-    if (!route.sendsNothing) {
-      continue;
-    }
-
-    test(`${route.path} shows the not-available notice on a valid submit and sends no request`, async ({
-      app,
-      page,
-    }, testInfo) => {
-      await app.open(route.path, { layout: "auth" });
-      await app.expectGlobalCriteria(route.titleKey);
-      const requestsBefore = app.monitor.requests.length;
-
-      for (const spec of route.fields) {
-        await field(page, spec.testId).fill(spec.valid);
-      }
-      // Submit with Enter from the last field, as a keyboard user would.
-      await field(page, route.fields.at(-1)?.testId ?? "").press("Enter");
-
-      const notice = page.getByTestId("auth-not-available");
-      await expect(notice).toHaveText(app.t("auth.notAvailable"));
-      await expect(page.getByRole("status")).toContainText(app.t("auth.notAvailable"));
-      for (const spec of route.fields) {
-        await expect(field(page, spec.testId)).not.toHaveAttribute("aria-invalid", "true");
-        await expect(page.getByTestId(`field-${spec.testId}-error`)).toHaveCount(0);
-      }
-      await expect(page).toHaveURL(route.path);
-
-      // AC-A3 / D2: the submit sends nothing at all, to the API or anywhere else. A request the
-      // submit started is recorded before the notice renders; waiting for idle lets it complete.
-      await app.monitor.idle();
-      expect(app.monitor.requests.slice(requestsBefore), "requests on a valid submit").toEqual([]);
-      await app.expectGlobalCriteria(route.titleKey);
-      await screenshot(page, `auth-${route.key}-submitted-${testInfo.project.name}.png`, (name) =>
         testInfo.outputPath(name),
       );
     });

@@ -1,4 +1,4 @@
-import { type ReactNode, useId } from "react";
+import { useId } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -7,6 +7,7 @@ import { CircleAlert } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 
+import { FieldShell } from "@/components/forms/field-shell";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -45,43 +46,6 @@ function useErrorText(): (message: string | undefined) => string | undefined {
     }
     return isTranslationKey(i18n, message) ? t(message) : t("settings.businessUnits.serverErrors.invalid");
   };
-}
-
-type FieldShellProps = {
-  testId: string;
-  label: string;
-  hint?: string | undefined;
-  error?: string | undefined;
-  children: (props: { id: string; "aria-invalid"?: true; "aria-describedby"?: string }) => ReactNode;
-};
-
-/** A label, a control, and the hint and error the control is described by. */
-function FieldShell({ testId, label, hint, error, children }: FieldShellProps) {
-  const id = useId();
-  const hintId = `${id}-hint`;
-  const errorId = `${id}-error`;
-  const describedBy = [hint ? hintId : null, error ? errorId : null].filter(Boolean).join(" ");
-
-  return (
-    <div className="flex flex-col gap-2">
-      <Label htmlFor={id}>{label}</Label>
-      {children({
-        id,
-        ...(error ? { "aria-invalid": true as const } : {}),
-        ...(describedBy ? { "aria-describedby": describedBy } : {}),
-      })}
-      {hint ? (
-        <p id={hintId} className="text-muted-foreground text-xs">
-          {hint}
-        </p>
-      ) : null}
-      {error ? (
-        <p id={errorId} data-testid={`field-${testId}-error`} className="text-destructive text-xs font-medium">
-          {error}
-        </p>
-      ) : null}
-    </div>
-  );
 }
 
 /** Countries with their names in the active locale, sorted by name. */

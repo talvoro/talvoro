@@ -140,7 +140,10 @@ async function switchTo(app: AppDriver, id: string): Promise<void> {
  * Serves the real `GET /v1/me` with the signed-in owner turned into a member with only the given
  * organization permissions and no unit permissions, optionally in one business unit only. The real
  * session and every other API call stay as they are; only what the app reads about the user's
- * permissions and units changes. (Creating a member needs the invitation API of a later slice.)
+ * permissions and units changes. Real members, recruiters, and the `403` page they get are in
+ * `tenant-isolation.spec.ts`; this stub remains only for a permission set no Community Edition
+ * role has (a user who may open no settings page at all is only a client reviewer, an Enterprise
+ * role).
  */
 async function actAsMember(
   page: Page,
@@ -181,6 +184,9 @@ test.describe("Business units", () => {
     const listUrl = calls.add("v1/business-units?include_archived=true");
     const createUrl = calls.add("v1/business-units");
     calls.add("v1/countries");
+    // The Settings link opens the Team page first, which lists the users and the invitations.
+    calls.add("v1/users");
+    calls.add("v1/invitations");
     const suffix = randomUUID().slice(0, 8);
     const brName = `Acme Brasil ${suffix}`;
     const usName = `Acme US ${suffix}`;
@@ -354,54 +360,6 @@ test.describe("Business units", () => {
 });
 
 test.describe("Permissions in navigation", () => {
-  test("a member without business_units.manage does not see the page, and a direct visit shows the 403 page", async ({
-    app,
-    page,
-  }, testInfo) => {
-    await actAsMember(page, app.monitor.sessionUrl(), ["organization.read", "roles.read"]);
-    await app.open("/");
-    // Without unit permissions, the unit pages leave the sidebar; Overview, Inbox, and Documents stay.
-    for (const hidden of ["nav-jobs", "nav-candidates", "nav-pipeline", "nav-interviews"]) {
-      await expect(page.getByTestId(hidden)).toHaveCount(0);
-    }
-    for (const shown of ["nav-overview", "nav-inbox", "nav-documents", "nav-settings"]) {
-      await expect(page.getByTestId(shown)).toBeVisible();
-    }
-
-    // AC 5: Settings opens the first page the member may open, and the sub-nav lists only that.
-    await page.getByTestId("nav-settings").click();
-    await expect(page).toHaveURL("/settings/roles");
-    await expect(page.getByTestId("settings-subnav").getByRole("link")).toHaveText([app.t("nav.settingsRoles")]);
-
-    // The palette offers the same pages.
-    await page.keyboard.press("ControlOrMeta+k");
-    await expect(page.getByTestId("command-palette")).toBeVisible();
-    await expect(page.getByTestId("command-item-nav-settings-business-units")).toHaveCount(0);
-    await expect(page.getByTestId("command-item-nav-jobs")).toHaveCount(0);
-    await expect(page.getByTestId("command-item-nav-settings-roles")).toBeVisible();
-    await page.keyboard.press("Escape");
-
-    // A direct visit shows the translated 403 page, and never asks the API for the units.
-    await page.goto("/settings/business-units");
-    const forbidden = page.getByTestId("forbidden-page");
-    await expect(forbidden).toBeVisible();
-    await expect(forbidden.getByRole("heading", { level: 1 })).toHaveText(app.t("errors.forbidden.title"));
-    await expect(forbidden).toContainText(app.t("errors.forbidden.description"));
-    await expect(page.getByTestId("page-settings-business-units")).toHaveCount(0);
-    await app.expectGlobalCriteria("nav.settingsBusinessUnits", {
-      apiRequests: [new URL("v1/roles", app.monitor.apiBase).toString()],
-    });
-    await screenshot(page, `forbidden-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
-
-    await page.goto("/jobs");
-    await expect(page.getByTestId("forbidden-page")).toBeVisible();
-    await expect(page.getByTestId("page-jobs")).toHaveCount(0);
-
-    await page.getByTestId("forbidden-home-link").click();
-    await expect(page).toHaveURL("/");
-    await expect(page.getByTestId("page-overview")).toBeVisible();
-  });
-
   test("a member with no settings permission sees no Settings link, and /settings shows the 403 page", async ({
     app,
     page,

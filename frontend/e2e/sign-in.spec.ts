@@ -266,7 +266,10 @@ test.describe("Sign-in and sign-out", () => {
     await expect(page).toHaveURL("/settings/team?view=all");
     await expect(page.getByTestId("page-settings-team")).toBeVisible();
     await expect(page.getByTestId("user-menu")).toBeVisible();
-    await app.expectGlobalCriteria("nav.settingsTeam", { apiRequests: [monitor.signInUrl()] });
+    await expect(page.getByTestId("team-users-table")).toBeVisible();
+    // The Team page lists the users and the invitations (spec §11 S7).
+    const teamUrls = ["v1/users", "v1/invitations"].map((path) => new URL(path, monitor.apiBase).toString());
+    await app.expectGlobalCriteria("nav.settingsTeam", { apiRequests: [monitor.signInUrl(), ...teamUrls] });
   });
 
   test("a redirect to another origin is ignored: signing in opens the Overview", async ({ app, page }) => {

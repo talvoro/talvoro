@@ -1,10 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { RouteShellPage, shellPage } from "@/components/shell/route-shell-page";
+import { RequireAccess } from "@/components/shell/forbidden-page";
+import { settingsPage } from "@/components/shell/route-shell-page";
+import { TeamPage } from "@/components/team/team-page";
 
-const page = shellPage("settings.team");
+const page = settingsPage("nav-settings-team");
 
 export const Route = createFileRoute("/_app/settings/team")({
   staticData: { page: page.meta },
-  component: () => <RouteShellPage page={page} />,
+  component: () => (
+    <RequireAccess access={page.item.access}>
+      <TeamPage />
+    </RequireAccess>
+  ),
 });

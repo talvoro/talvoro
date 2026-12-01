@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 
-import { Info } from "lucide-react";
-import { useTranslation } from "react-i18next";
+import { CircleAlert, Info } from "lucide-react";
 
 type AuthCardProps = {
   testId: string;
@@ -34,23 +33,36 @@ export function AuthCard({ testId, title, description, children, footer }: AuthC
 }
 
 /**
- * The neutral notice a valid submit shows (AC-A3): accounts do not exist yet, so nothing is sent.
- * The live region is always in the DOM, so screen readers announce the notice when it appears.
+ * A message inside an auth card: `info` for a confirmation, `error` for a failure. Place it inside
+ * a live region that is always in the DOM (`role="status"` or `role="alert"`), so screen readers
+ * announce it when it appears.
  */
-export function NotAvailableNotice({ visible }: { visible: boolean }) {
-  const { t } = useTranslation();
-
+export function AuthNotice({
+  testId,
+  tone = "info",
+  children,
+}: {
+  testId: string;
+  tone?: "info" | "error";
+  children: ReactNode;
+}) {
+  const Icon = tone === "error" ? CircleAlert : Info;
   return (
-    <div role="status" aria-live="polite">
-      {visible ? (
-        <p
-          data-testid="auth-not-available"
-          className="bg-muted text-foreground flex items-start gap-2 rounded-md border p-3 text-sm"
-        >
-          <Info size={16} strokeWidth={1.75} aria-hidden="true" className="text-muted-foreground mt-0.5 shrink-0" />
-          <span>{t("auth.notAvailable")}</span>
-        </p>
-      ) : null}
+    <div
+      data-testid={testId}
+      className={
+        tone === "error"
+          ? "bg-card text-destructive border-destructive/40 flex items-start gap-2 rounded-md border p-3 text-sm"
+          : "bg-muted text-foreground flex items-start gap-2 rounded-md border p-3 text-sm"
+      }
+    >
+      <Icon
+        size={16}
+        strokeWidth={1.75}
+        aria-hidden="true"
+        className={tone === "error" ? "mt-0.5 shrink-0" : "text-muted-foreground mt-0.5 shrink-0"}
+      />
+      <div className="flex min-w-0 flex-col gap-1">{children}</div>
     </div>
   );
 }
