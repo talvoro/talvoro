@@ -4,6 +4,8 @@
 //! The expected answer comes from the spec's table as written in
 //! `ats_core::testing::spec_matrix`, independently of the matrix the API uses. Every operation of
 //! the OpenAPI document needs an entry in [`requirement`], so a new route cannot skip this.
+//! Each generated organization stores an LLM configuration first (ATS-001 S9a), so reading it
+//! succeeds whenever the role may.
 
 mod common;
 
@@ -271,6 +273,24 @@ fn requirement(
             "/v1/audit-logs",
             None,
         ),
+        ("get", "/v1/llm-credentials") => (
+            Organization(OrgPermission::LlmCredentialsManage),
+            "GET",
+            "/v1/llm-credentials",
+            None,
+        ),
+        ("put", "/v1/llm-credentials") => (
+            Organization(OrgPermission::LlmCredentialsManage),
+            "PUT",
+            "/v1/llm-credentials",
+            Some(json!({ "provider": "anthropic", "model": "m", "api_key": "sk-matrix" })),
+        ),
+        ("delete", "/v1/llm-credentials") => (
+            Organization(OrgPermission::LlmCredentialsManage),
+            "DELETE",
+            "/v1/llm-credentials",
+            None,
+        ),
         _ => return None,
     })
 }
@@ -356,6 +376,24 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
         .await;
         invitations.push(invitation.to_string());
     }
+    // A stored LLM configuration, so that reading it succeeds when the role may.
+    let valid = ats_core::llm_credentials::validate(ats_core::llm_credentials::CredentialsInput {
+        provider: "ollama".to_owned(),
+        model: format!("model-{n}"),
+        ..Default::default()
+    })
+    .expect("a valid configuration");
+    let mut tx = ats_core::testing::tenant_tx(&app.pool, tenant.id).await;
+    ats_core::llm_credentials::save(
+        &mut tx,
+        None,
+        valid,
+        tenant.users[0].id,
+        common::start_time(),
+    )
+    .await
+    .expect("store LLM credentials");
+    tx.commit().await.expect("commit");
 
     for (i, (method, path)) in documented_operations().into_iter().enumerate() {
         let (needs, verb, uri, body) = requirement(method, &path).expect("a requirement");

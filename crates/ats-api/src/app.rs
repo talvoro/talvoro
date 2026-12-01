@@ -14,6 +14,8 @@ use ats_core::config::{
 use ats_core::db::{self, DbError};
 use ats_core::email::{EmailSender, EmailSettings};
 use ats_core::extensions::Extensions;
+use ats_core::llm_credentials::{CredentialsFallback, StoredKeyCheckError};
+use ats_core::secrets::SecretKeys;
 use ats_core::storage::{ConfiguredStore, StorageError, StorageSettings};
 use ats_workers::{WorkerError, Workers};
 use axum::Router;
@@ -44,6 +46,13 @@ pub struct ApiConfig {
     pub llm: EnvCredentialResolver,
     /// The LLM gateway limits (`LLM_RATE_PER_MINUTE`, …).
     pub llm_limits: GatewaySettings,
+    /// `LLM_CREDENTIALS_FALLBACK` (`env` or `none`), default `none`: whether an organization
+    /// without stored LLM credentials uses the `LLM_PROVIDER` configuration (spec §7.9).
+    pub llm_credentials_fallback: CredentialsFallback,
+    /// `SECRETS_ENCRYPTION_KEYS`: the keys that encrypt stored third-party secrets such as BYOK
+    /// provider keys (ADR 0003 §6). `None` when unset: the API still starts, and storing such a
+    /// secret fails with `503 encryption-not-configured`.
+    pub secrets: Option<Arc<SecretKeys>>,
     /// Transactional email (`EMAIL_BACKEND`, `EMAIL_FROM`, `SMTP_*`, `RESEND_*`). `None` when
     /// `EMAIL_BACKEND` is unset. Parsed at startup so an unknown backend or a missing value
     /// stops the process before it serves.
@@ -159,6 +168,8 @@ impl ApiConfig {
             layers: LayerConfig { max_body_bytes },
             llm: EnvCredentialResolver::from_lookup(&lookup)?,
             llm_limits: GatewaySettings::from_lookup(&lookup)?,
+            llm_credentials_fallback: CredentialsFallback::from_lookup(&lookup)?,
+            secrets: SecretKeys::from_lookup(&lookup)?.map(Arc::new),
             email: EmailSettings::from_lookup(&lookup)?,
             storage: StorageSettings::from_lookup(&lookup)?,
             auth: AuthConfig::from_lookup(&lookup)?,
@@ -210,6 +221,9 @@ pub struct AppState {
     /// Work requests start without waiting for it (password reset emails). Shutdown waits for
     /// it.
     pub background: BackgroundTasks,
+    /// Encrypts stored third-party secrets (`SECRETS_ENCRYPTION_KEYS`). `None` when unset: then
+    /// no BYOK key can be stored (`503 encryption-not-configured`).
+    pub secrets: Option<Arc<SecretKeys>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -220,6 +234,7 @@ impl std::fmt::Debug for AppState {
             .field("extensions", &self.extensions)
             .field("auth", &self.auth)
             .field("email", &self.email.is_some())
+            .field("secrets", &self.secrets)
             .finish_non_exhaustive()
     }
 }
@@ -238,7 +253,13 @@ impl AppState {
             auth: AuthConfig::default(),
             email: None,
             background: BackgroundTasks::new(),
+            secrets: None,
         }
+    }
+
+    pub fn with_secrets(mut self, secrets: Arc<SecretKeys>) -> Self {
+        self.secrets = Some(secrets);
+        self
     }
 
     pub fn with_email(mut self, email: Arc<dyn EmailSender>) -> Self {
@@ -346,6 +367,19 @@ pub enum StartupError {
          without SUPERUSER and BYPASSRLS, or set DATABASE_ALLOW_RLS_BYPASS=true to accept the risk"
     )]
     RlsBypass(&'static str),
+    /// A stored secret names a key version `SECRETS_ENCRYPTION_KEYS` does not configure
+    /// (ADR 0003 §6).
+    #[error(transparent)]
+    SecretKeyMissing(ats_core::llm_credentials::MissingKeyVersion),
+}
+
+impl From<StoredKeyCheckError> for StartupError {
+    fn from(err: StoredKeyCheckError) -> Self {
+        match err {
+            StoredKeyCheckError::Missing(missing) => Self::SecretKeyMissing(missing),
+            StoredKeyCheckError::Db(db) => Self::Database(db),
+        }
+    }
 }
 
 /// Why a database role would skip every row-level security policy, or `None`.
@@ -441,10 +475,18 @@ impl PreparedApi {
             let report = db::migrate(&pool).await?;
             tracing::info!(applied = report.applied.len(), "migrations are up to date");
         }
+        if let Err(err) =
+            ats_core::llm_credentials::check_stored_key_versions(&pool, config.secrets.as_deref())
+                .await
+        {
+            pool.close().await;
+            return Err(err.into());
+        }
         check_append_only_privileges(&pool).await?;
         let mut state = AppState::new(pool).with_auth(config.auth.clone());
         state.storage = storage;
         state.email = email;
+        state.secrets = config.secrets.clone();
         Ok(Self {
             state,
             layers: config.layers,

@@ -10,10 +10,12 @@ pub mod db;
 pub mod email;
 pub mod extensions;
 pub mod ids;
+pub mod llm_credentials;
 pub mod portal;
 pub mod privacy;
 pub mod repo;
 pub mod secret;
+pub mod secrets;
 pub mod storage;
 pub mod tenancy;
 #[cfg(feature = "test-support")]
