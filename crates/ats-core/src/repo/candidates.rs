@@ -1,0 +1,406 @@
+//! `candidates`, read and changed through the caller's own tenant transaction.
+//!
+//! A candidate belongs to one business unit. Every function takes that unit, and every query
+//! filters on both the transaction's organization and the unit (REL-01, consent and privacy spec
+//! §4): a candidate of another unit, even of the same organization, is not there.
+
+use std::fmt;
+
+use jiff::Timestamp;
+use serde_json::json;
+use sqlx::Row;
+use sqlx::postgres::PgRow;
+use uuid::Uuid;
+
+use crate::candidates::{ListCursor, ValidCandidate};
+use crate::country_packs::{CountryCode, NoticeLocale};
+use crate::db::DbError;
+use crate::ids::{ApiKeyId, BusinessUnitId, CandidateId, UserId};
+use crate::repo::{from_micros, micros, record_query, tenant_sql};
+use crate::tenancy::TenantTx;
+
+/// The principal that created a candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreatedBy {
+    User(UserId),
+    ApiKey(ApiKeyId),
+}
+
+impl CreatedBy {
+    fn to_json(self) -> String {
+        match self {
+            Self::User(id) => json!({ "kind": "user", "id": id }),
+            Self::ApiKey(id) => json!({ "kind": "api_key", "id": id }),
+        }
+        .to_string()
+    }
+
+    fn from_json(text: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        let id = Uuid::try_parse(value.get("id")?.as_str()?).ok()?;
+        match value.get("kind")?.as_str()? {
+            "user" => Some(Self::User(UserId::from_uuid(id))),
+            "api_key" => Some(Self::ApiKey(ApiKeyId::from_uuid(id))),
+            _ => None,
+        }
+    }
+}
+
+/// A candidate of one business unit of the caller's organization. Every PII field is `None`
+/// once the candidate is anonymized.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub id: CandidateId,
+    pub business_unit_id: BusinessUnitId,
+    pub full_name: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub country: Option<CountryCode>,
+    pub locale: NoticeLocale,
+    pub created_by: CreatedBy,
+    pub last_activity_at: Timestamp,
+    pub retention_until: Timestamp,
+    pub anonymized_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+}
+
+impl Candidate {
+    pub fn is_anonymized(&self) -> bool {
+        self.anonymized_at.is_some()
+    }
+
+    /// The candidate's fields as stored, `None` once anonymized.
+    pub fn fields(&self) -> Option<ValidCandidate> {
+        if self.is_anonymized() {
+            return None;
+        }
+        Some(ValidCandidate {
+            full_name: self.full_name.clone()?,
+            email: self.email.clone()?,
+            phone: self.phone.clone(),
+            country: self.country,
+            locale: self.locale,
+        })
+    }
+
+    /// Where the next page of a list that ends with this candidate starts.
+    pub fn cursor(&self) -> ListCursor {
+        ListCursor {
+            created_at: self.created_at,
+            id: self.id,
+        }
+    }
+}
+
+impl fmt::Debug for Candidate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Personal data: never in a log line or a panic message.
+        let redacted = |value: &Option<String>| value.as_ref().map(|_| "[REDACTED]");
+        f.debug_struct("Candidate")
+            .field("id", &self.id)
+            .field("business_unit_id", &self.business_unit_id)
+            .field("full_name", &redacted(&self.full_name))
+            .field("email", &redacted(&self.email))
+            .field("phone", &redacted(&self.phone))
+            .field("country", &self.country)
+            .field("locale", &self.locale)
+            .field("created_by", &self.created_by)
+            .field("last_activity_at", &self.last_activity_at)
+            .field("retention_until", &self.retention_until)
+            .field("anonymized_at", &self.anonymized_at)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+/// Writing a candidate failed.
+#[derive(Debug, thiserror::Error)]
+pub enum WriteError {
+    /// Another candidate of the unit that is not anonymized has this email.
+    #[error("a candidate of this business unit already has this email")]
+    EmailTaken,
+    #[error(transparent)]
+    Database(#[from] DbError),
+}
+
+impl From<sqlx::Error> for WriteError {
+    fn from(err: sqlx::Error) -> Self {
+        if let sqlx::Error::Database(db) = &err
+            && db.constraint() == Some("candidates_unit_email_idx")
+        {
+            return Self::EmailTaken;
+        }
+        Self::Database(err.into())
+    }
+}
+
+/// The columns every `SELECT` reads, in the shape [`read`] expects.
+macro_rules! columns {
+    () => {
+        "id, business_unit_id, full_name, email, phone, country_code, locale,
+       created_by::text AS created_by,
+       (extract(epoch FROM last_activity_at) * 1000000)::bigint AS last_activity_at,
+       (extract(epoch FROM retention_until) * 1000000)::bigint AS retention_until,
+       (extract(epoch FROM anonymized_at) * 1000000)::bigint AS anonymized_at,
+       (extract(epoch FROM created_at) * 1000000)::bigint AS created_at"
+    };
+}
+
+const GET: &str = concat!(
+    "SELECT ",
+    columns!(),
+    "
+FROM candidates
+WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND id = $3"
+);
+
+/// [`GET`], locking the row: every change to a candidate locks it first (spec §4, lock order).
+const GET_FOR_UPDATE: &str = concat!(
+    "SELECT ",
+    columns!(),
+    "
+FROM candidates
+WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND id = $3
+FOR UPDATE"
+);
+
+const LIST: &str = concat!(
+    "SELECT ",
+    columns!(),
+    "
+FROM candidates
+WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2
+  AND ($3 OR anonymized_at IS NULL)
+  AND ($4::bigint IS NULL OR (created_at, id) < (to_timestamp($4::float8 / 1000000), $5::uuid))
+ORDER BY created_at DESC, id DESC
+LIMIT $6"
+);
+
+const INSERT: &str = "\
+INSERT INTO candidates (
+    id, organization_id, business_unit_id, full_name, email, phone, country_code, locale,
+    created_by, last_activity_at, retention_until, created_at
+) VALUES ($3, $1, $2, $4, $5, $6, $7, $8, $9::jsonb, to_timestamp($10::float8 / 1000000),
+    to_timestamp($11::float8 / 1000000), to_timestamp($10::float8 / 1000000))";
+
+const UPDATE: &str = "\
+UPDATE candidates
+SET full_name = $4, email = $5, phone = $6, country_code = $7, locale = $8,
+    last_activity_at = to_timestamp($9::float8 / 1000000),
+    retention_until = to_timestamp($10::float8 / 1000000)
+WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND id = $3
+  AND anonymized_at IS NULL";
+
+const COUNTRIES: &str = "\
+SELECT country_code FROM candidates
+WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND anonymized_at IS NULL
+ORDER BY id
+FOR UPDATE";
+
+const SET_RETENTION: &str = "\
+UPDATE candidates
+SET retention_until = last_activity_at + make_interval(hours => $4 * 24)
+WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2
+  AND country_code IS NOT DISTINCT FROM $3 AND anonymized_at IS NULL";
+
+/// The queries of this module. The REL-01 test runs each of them through this module's
+/// functions and proves they filter on both the organization and the unit.
+pub const UNIT_QUERIES: [&str; 7] = [
+    GET,
+    GET_FOR_UPDATE,
+    LIST,
+    INSERT,
+    UPDATE,
+    COUNTRIES,
+    SET_RETENTION,
+];
+
+fn read(row: PgRow) -> Result<Candidate, DbError> {
+    let country: Option<String> = row.try_get("country_code")?;
+    let locale: String = row.try_get("locale")?;
+    let created_by: String = row.try_get("created_by")?;
+    let anonymized_at: Option<i64> = row.try_get("anonymized_at")?;
+    Ok(Candidate {
+        id: CandidateId::from_uuid(row.try_get("id")?),
+        business_unit_id: BusinessUnitId::from_uuid(row.try_get("business_unit_id")?),
+        full_name: row.try_get("full_name")?,
+        email: row.try_get("email")?,
+        phone: row.try_get("phone")?,
+        country: country
+            .map(|code| CountryCode::parse(&code).ok_or_else(|| unknown("country_code")))
+            .transpose()?,
+        locale: NoticeLocale::parse(&locale).ok_or_else(|| unknown("locale"))?,
+        created_by: CreatedBy::from_json(&created_by).ok_or_else(|| unknown("created_by"))?,
+        last_activity_at: from_micros(row.try_get("last_activity_at")?),
+        retention_until: from_micros(row.try_get("retention_until")?),
+        anonymized_at: anonymized_at.map(from_micros),
+        created_at: from_micros(row.try_get("created_at")?),
+    })
+}
+
+/// One candidate of `unit`, anonymized or not, or `None` (also for a candidate of another unit
+/// or organization).
+pub async fn get(
+    tx: &mut TenantTx,
+    unit: BusinessUnitId,
+    id: CandidateId,
+) -> Result<Option<Candidate>, DbError> {
+    fetch_one(tx, GET, unit, id).await
+}
+
+/// [`get`], locking the candidate's row until the transaction ends.
+pub async fn get_for_update(
+    tx: &mut TenantTx,
+    unit: BusinessUnitId,
+    id: CandidateId,
+) -> Result<Option<Candidate>, DbError> {
+    fetch_one(tx, GET_FOR_UPDATE, unit, id).await
+}
+
+async fn fetch_one(
+    tx: &mut TenantTx,
+    query: &'static str,
+    unit: BusinessUnitId,
+    id: CandidateId,
+) -> Result<Option<Candidate>, DbError> {
+    let organization_id = tx.organization_id();
+    let row = sqlx::query(&tenant_sql(query))
+        .bind(organization_id.as_uuid())
+        .bind(unit.as_uuid())
+        .bind(id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await?;
+    row.map(read).transpose()
+}
+
+/// Up to `limit` candidates of `unit`, newest first, starting after `after`. Anonymized
+/// candidates only when `include_anonymized`.
+pub async fn list(
+    tx: &mut TenantTx,
+    unit: BusinessUnitId,
+    include_anonymized: bool,
+    after: Option<ListCursor>,
+    limit: u32,
+) -> Result<Vec<Candidate>, DbError> {
+    let organization_id = tx.organization_id();
+    let rows = sqlx::query(&tenant_sql(LIST))
+        .bind(organization_id.as_uuid())
+        .bind(unit.as_uuid())
+        .bind(include_anonymized)
+        .bind(after.map(|cursor| micros(cursor.created_at)))
+        .bind(after.map(|cursor| cursor.id.as_uuid()))
+        .bind(i64::from(limit))
+        .fetch_all(tx.conn())
+        .await?;
+    rows.into_iter().map(read).collect()
+}
+
+/// Creates a candidate of `unit` in the transaction's organization, with its last activity at
+/// `now`.
+pub async fn create(
+    tx: &mut TenantTx,
+    unit: BusinessUnitId,
+    id: CandidateId,
+    candidate: &ValidCandidate,
+    created_by: CreatedBy,
+    now: Timestamp,
+    retention_until: Timestamp,
+) -> Result<Candidate, WriteError> {
+    let organization_id = tx.organization_id();
+    record_query(INSERT);
+    sqlx::query(INSERT)
+        .bind(organization_id.as_uuid())
+        .bind(unit.as_uuid())
+        .bind(id.as_uuid())
+        .bind(&candidate.full_name)
+        .bind(&candidate.email)
+        .bind(candidate.phone.as_deref())
+        .bind(candidate.country.map(CountryCode::as_str))
+        .bind(candidate.locale.as_str())
+        .bind(created_by.to_json())
+        .bind(micros(now))
+        .bind(micros(retention_until))
+        .execute(tx.conn())
+        .await?;
+    Ok(get(tx, unit, id)
+        .await?
+        .expect("the candidate was just created"))
+}
+
+/// Replaces every editable field of one candidate of `unit` that is not anonymized, and sets its
+/// last activity and retention date. `None` when there is no such candidate.
+pub async fn update(
+    tx: &mut TenantTx,
+    unit: BusinessUnitId,
+    id: CandidateId,
+    candidate: &ValidCandidate,
+    last_activity_at: Timestamp,
+    retention_until: Timestamp,
+) -> Result<Option<Candidate>, WriteError> {
+    let organization_id = tx.organization_id();
+    let result = sqlx::query(&tenant_sql(UPDATE))
+        .bind(organization_id.as_uuid())
+        .bind(unit.as_uuid())
+        .bind(id.as_uuid())
+        .bind(&candidate.full_name)
+        .bind(&candidate.email)
+        .bind(candidate.phone.as_deref())
+        .bind(candidate.country.map(CountryCode::as_str))
+        .bind(candidate.locale.as_str())
+        .bind(micros(last_activity_at))
+        .bind(micros(retention_until))
+        .execute(tx.conn())
+        .await?;
+    if result.rows_affected() == 0 {
+        return Ok(None);
+    }
+    Ok(get(tx, unit, id).await?)
+}
+
+/// Recomputes the retention date of every candidate of `unit` that is not anonymized, after an
+/// input that applies to all of them changed (the unit's country): `days(country)` is the
+/// retention in days for a candidate of that country of residence. Returns how many changed.
+///
+/// Locks those candidates' rows first, so each is recomputed from its latest committed country
+/// of residence: a candidate update that holds a row (and may move the candidate to another
+/// country) commits before this reads it. The caller holds the unit's row, changed, so a
+/// candidate insert, which reads the unit `FOR SHARE`, either committed before or waits.
+pub async fn recompute_retention(
+    tx: &mut TenantTx,
+    unit: BusinessUnitId,
+    days: impl Fn(Option<CountryCode>) -> u32,
+) -> Result<u64, DbError> {
+    let organization_id = tx.organization_id();
+    let locked: Vec<Option<String>> = sqlx::query_scalar(&tenant_sql(COUNTRIES))
+        .bind(organization_id.as_uuid())
+        .bind(unit.as_uuid())
+        .fetch_all(tx.conn())
+        .await?;
+    let countries: std::collections::BTreeSet<Option<String>> = locked.into_iter().collect();
+    let mut changed = 0;
+    for code in countries {
+        let country = code
+            .as_deref()
+            .map(|code| CountryCode::parse(code).ok_or_else(|| unknown("country_code")))
+            .transpose()?;
+        let days = i32::try_from(days(country)).unwrap_or(i32::MAX / 24);
+        changed += sqlx::query(&tenant_sql(SET_RETENTION))
+            .bind(organization_id.as_uuid())
+            .bind(unit.as_uuid())
+            .bind(code)
+            .bind(days)
+            .execute(tx.conn())
+            .await?
+            .rows_affected();
+    }
+    Ok(changed)
+}
+
+fn unknown(column: &'static str) -> DbError {
+    DbError::Query(Box::new(UnknownValue(column)))
+}
+
+/// A stored value outside what this build understands: the schema and the code disagree.
+#[derive(Debug, thiserror::Error)]
+#[error("candidates.{0} holds a value this build does not know")]
+struct UnknownValue(&'static str);

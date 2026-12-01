@@ -55,6 +55,8 @@ typed_ids! {
     InvitationId;
     /// A browser session.
     SessionId;
+    /// A candidate record, owned by one business unit. Not PII.
+    CandidateId;
 }
 
 #[cfg(test)]

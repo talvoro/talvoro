@@ -32,6 +32,8 @@ pub struct BusinessUnitDraft {
     pub distance_unit: Option<DistanceUnit>,
     pub is_external_client: bool,
     pub branding_config: BrandingConfig,
+    /// The controller's privacy contact shown in notices (consent and privacy spec §5.2).
+    pub privacy_contact_email: Option<String>,
 }
 
 /// A validated unit, ready to store.
@@ -46,6 +48,8 @@ pub struct ValidBusinessUnit {
     pub distance_unit: DistanceUnit,
     pub is_external_client: bool,
     pub branding_config: BrandingConfig,
+    /// Trimmed and lowercased.
+    pub privacy_contact_email: Option<String>,
 }
 
 /// One invalid field: a JSON Pointer into the request body, a stable code for the frontend, and
@@ -127,6 +131,22 @@ pub fn validate(draft: BusinessUnitDraft) -> Result<ValidBusinessUnit, Vec<Field
             message: "Enter a color as #RRGGBB.",
         });
     }
+    let privacy_contact_email = match draft.privacy_contact_email.as_deref() {
+        None => None,
+        Some(address) => {
+            let valid = crate::auth::validate::email(address)
+                .ok()
+                .filter(|email| email.chars().count() <= crate::candidates::MAX_EMAIL_CHARS);
+            if valid.is_none() {
+                issues.push(FieldIssue {
+                    pointer: "/privacy_contact_email",
+                    code: "privacy_contact_email.invalid",
+                    message: "Enter a valid email address.",
+                });
+            }
+            valid
+        }
+    };
     let tax_id = match (country, &draft.tax_id) {
         (Some(country), Some(input)) => match validate_tax_id(country, input) {
             Ok(normalized) => Some(normalized),
@@ -151,6 +171,7 @@ pub fn validate(draft: BusinessUnitDraft) -> Result<ValidBusinessUnit, Vec<Field
         distance_unit: draft.distance_unit.unwrap_or(defaults.distance_unit),
         is_external_client: draft.is_external_client,
         branding_config: draft.branding_config,
+        privacy_contact_email,
     })
 }
 
@@ -196,6 +217,7 @@ mod tests {
             distance_unit: None,
             is_external_client: false,
             branding_config: BrandingConfig::default(),
+            privacy_contact_email: None,
         }
     }
 
@@ -267,6 +289,7 @@ mod tests {
                 display_name: Some(" padded ".to_owned()),
                 accent_color: Some("#12345G".to_owned()),
             },
+            privacy_contact_email: Some("not an address".to_owned()),
         })
         .unwrap_err();
         let codes: Vec<_> = issues.iter().map(|issue| issue.code).collect();
@@ -278,11 +301,26 @@ mod tests {
                 "currency_code.unknown",
                 "branding_config.display_name.invalid_length",
                 "branding_config.accent_color.invalid_format",
+                "privacy_contact_email.invalid",
             ]
         );
         let long = "x".repeat(121);
         assert!(valid_name(&long).is_none());
         assert_eq!(valid_name(&"é".repeat(120)).unwrap().chars().count(), 120);
+    }
+
+    #[test]
+    fn the_privacy_contact_is_trimmed_and_lowercased() {
+        let valid = validate(BusinessUnitDraft {
+            privacy_contact_email: Some(" Privacy@Acme.Example ".to_owned()),
+            ..draft("DE")
+        })
+        .unwrap();
+        assert_eq!(
+            valid.privacy_contact_email.as_deref(),
+            Some("privacy@acme.example")
+        );
+        assert_eq!(validate(draft("DE")).unwrap().privacy_contact_email, None);
     }
 
     #[test]

@@ -1,0 +1,612 @@
+//! Candidates (consent and privacy spec §5.1, §6.3, §6.4, §7.1): create, list, read, and update
+//! the candidates of one business unit. There is no `DELETE`: removing a candidate's data is
+//! erasure.
+//!
+//! Every route runs under `/v1/business-units/{business_unit_id}/…` through
+//! [`BusinessUnitScope`]: a unit of another organization is `404`, a unit the caller may not read
+//! is `403`. A candidate addressed by its ID is then looked up in that unit (`404` when it is not
+//! there, also for a candidate of another unit or organization) before the permission is checked
+//! (`403`), so another organization's candidate is indistinguishable from one that does not
+//! exist.
+//!
+//! `retention_until` follows the effective privacy profile of the unit's country and the
+//! candidate's country of residence, and is recomputed whenever the record changes. Every PII
+//! field of a response passes through the build's PII masker.
+
+use std::fmt;
+
+use ats_core::auth::permissions::UnitPermission;
+use ats_core::candidates::{self, CandidateDraft, ListCursor, ValidCandidate};
+use ats_core::country_packs::{CountryCode, NoticeLocale};
+use ats_core::extensions::pii::PiiField;
+use ats_core::ids::CandidateId;
+use ats_core::repo;
+use ats_core::repo::candidates::{Candidate, CreatedBy, WriteError};
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
+
+use crate::app::AppState;
+use crate::auth::{AuthContext, BusinessUnitScope, Principal};
+use crate::error::{ApiError, ApiJson, FieldError, ProblemDetails};
+use crate::routes::masking::PersonMasker;
+use crate::routes::patch::present;
+
+const EMAIL_TAKEN: &str =
+    "Another candidate of this business unit who is not anonymized has this email.";
+
+/// The default and the largest page of the list.
+pub const DEFAULT_LIMIT: u32 = 50;
+pub const MAX_LIMIT: u32 = 100;
+
+/// The language of a candidate's emails and notices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub enum CandidateLocale {
+    #[serde(rename = "en-US")]
+    EnUs,
+    #[serde(rename = "pt-BR")]
+    PtBr,
+}
+
+impl From<NoticeLocale> for CandidateLocale {
+    fn from(locale: NoticeLocale) -> Self {
+        match locale {
+            NoticeLocale::EnUs => Self::EnUs,
+            NoticeLocale::PtBr => Self::PtBr,
+        }
+    }
+}
+
+impl From<CandidateLocale> for NoticeLocale {
+    fn from(locale: CandidateLocale) -> Self {
+        match locale {
+            CandidateLocale::EnUs => Self::EnUs,
+            CandidateLocale::PtBr => Self::PtBr,
+        }
+    }
+}
+
+/// A candidate.
+// `Debug` never shows the name, email, or phone (REL-08). These notes are plain comments so the
+// OpenAPI description stays as it is.
+#[derive(Serialize, ToSchema)]
+pub struct CandidateBody {
+    #[schema(value_type = String, format = "uuid")]
+    pub id: Uuid,
+    #[schema(value_type = String, format = "uuid")]
+    pub business_unit_id: Uuid,
+    /// `null` once anonymized. Shortened to the given name and the last name's initial for a
+    /// masked caller.
+    pub full_name: Option<String>,
+    /// `null` once anonymized, or when masked for the caller (listed in `masked_fields`).
+    pub email: Option<String>,
+    /// E.164. `null` when not given, once anonymized, or when masked for the caller (listed in
+    /// `masked_fields`).
+    pub phone: Option<String>,
+    /// Country of residence, ISO 3166-1 alpha-2. Selects the second privacy profile.
+    pub country_code: Option<String>,
+    pub locale: CandidateLocale,
+    #[schema(format = "date-time")]
+    pub created_at: String,
+    /// Set at creation and by every change to the record by staff.
+    #[schema(format = "date-time")]
+    pub last_activity_at: String,
+    /// When the candidate's data is due for anonymization: the effective privacy profile's
+    /// retention after the last activity, or its legal hold when that is longer.
+    #[schema(format = "date-time")]
+    pub retention_until: String,
+    /// Set once by erasure. Every PII field is `null` from then on.
+    #[schema(format = "date-time")]
+    pub anonymized_at: Option<String>,
+    /// The fields masked for the caller, written as `null`. Always empty in the Community
+    /// Edition; in the Enterprise Edition a `client_reviewer` of an external-client unit gets
+    /// `email` and `phone` here and a `full_name` shortened to the given name and the last
+    /// name's initial.
+    pub masked_fields: Vec<String>,
+}
+
+impl fmt::Debug for CandidateBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CandidateBody")
+            .field("id", &self.id)
+            .field("business_unit_id", &self.business_unit_id)
+            .field("full_name", &"[REDACTED]")
+            .field("email", &"[REDACTED]")
+            .field("phone", &"[REDACTED]")
+            .field("country_code", &self.country_code)
+            .field("locale", &self.locale)
+            .field("anonymized_at", &self.anonymized_at)
+            .field("masked_fields", &self.masked_fields)
+            .finish()
+    }
+}
+
+/// A page of a business unit's candidates.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CandidateList {
+    /// Newest first.
+    pub items: Vec<CandidateBody>,
+    /// Pass it as `cursor` for the next page; `null` on the last page.
+    pub next_cursor: Option<String>,
+}
+
+/// A new candidate.
+// `Debug` never shows the name, email, or phone (REL-08).
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateCandidate {
+    /// 1 to 200 characters after trimming.
+    pub full_name: String,
+    /// A valid address; stored lowercased. Unique in the business unit among candidates who are
+    /// not anonymized.
+    pub email: String,
+    /// E.164, such as `+14155550123`.
+    #[serde(default)]
+    pub phone: Option<String>,
+    /// Country of residence, ISO 3166-1 alpha-2, uppercase.
+    #[serde(default)]
+    pub country_code: Option<String>,
+    /// Default `en-US`.
+    #[serde(default)]
+    pub locale: Option<CandidateLocale>,
+}
+
+impl fmt::Debug for CreateCandidate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateCandidate")
+            .field("country_code", &self.country_code)
+            .field("locale", &self.locale)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Changes to a candidate. Every member is optional; a missing member keeps its value.
+// `Debug` never shows the name, email, or phone (REL-08).
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateCandidate {
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub full_name: Option<String>,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub email: Option<String>,
+    /// `null` removes the phone.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>)]
+    pub phone: Option<Option<String>>,
+    /// `null` removes the country of residence.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>)]
+    pub country_code: Option<Option<String>>,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub locale: Option<CandidateLocale>,
+}
+
+impl fmt::Debug for UpdateCandidate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpdateCandidate")
+            .field("country_code", &self.country_code)
+            .field("locale", &self.locale)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Query parameters of the list.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListCandidatesQuery {
+    /// The `next_cursor` of the previous page.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    /// 1 to 100. Default 50.
+    #[serde(default)]
+    #[param(minimum = 1, maximum = 100)]
+    pub limit: Option<u32>,
+    /// Include anonymized candidates. Default `false`.
+    #[serde(default)]
+    pub include_anonymized: Option<bool>,
+}
+
+fn validate(draft: CandidateDraft) -> Result<ValidCandidate, ApiError> {
+    candidates::validate(draft)
+        .map_err(|issues| ApiError::Validation(issues.into_iter().map(FieldError::from).collect()))
+}
+
+fn write_error(err: WriteError) -> ApiError {
+    match err {
+        WriteError::EmailTaken => ApiError::Conflict {
+            detail: EMAIL_TAKEN,
+        },
+        WriteError::Database(err) => err.into(),
+    }
+}
+
+/// A path ID that is not a UUID names no candidate: `404`.
+fn candidate_id(raw: &str) -> Result<CandidateId, ApiError> {
+    Uuid::parse_str(raw)
+        .map(CandidateId::from_uuid)
+        .map_err(|_| ApiError::NotFound)
+}
+
+fn created_by(ctx: &AuthContext) -> CreatedBy {
+    match ctx.principal {
+        Principal::User { user_id, .. } => CreatedBy::User(user_id),
+    }
+}
+
+/// The candidate's retention date after activity at `last_activity_at` (spec §6.4), under the
+/// effective profile of the unit's country and the candidate's country of residence (§6.3).
+fn retention_until(
+    unit_country: &str,
+    candidate: &ValidCandidate,
+    last_activity_at: jiff::Timestamp,
+) -> Result<jiff::Timestamp, ApiError> {
+    let unit_country = CountryCode::parse(unit_country)
+        .ok_or_else(|| ApiError::internal("a business unit holds an unknown country code"))?;
+    let profile = candidates::effective_profile(unit_country, candidate.country);
+    Ok(candidates::retention_until(
+        last_activity_at,
+        candidates::retention_days(&profile),
+    ))
+}
+
+/// A candidate as `scope`'s caller may see it.
+fn body(scope: &BusinessUnitScope, state: &AppState, candidate: Candidate) -> CandidateBody {
+    let masker = PersonMasker {
+        masker: state.extensions.pii_masker.as_ref(),
+        viewer: scope.ctx.viewer(),
+        business_unit: scope.business_unit.id,
+    };
+    let mut masked_fields = Vec::new();
+    let full_name = masker.optional_field(
+        PiiField::FullName,
+        "full_name",
+        candidate.full_name.as_deref(),
+        &mut masked_fields,
+    );
+    let email = masker.optional_field(
+        PiiField::Email,
+        "email",
+        candidate.email.as_deref(),
+        &mut masked_fields,
+    );
+    let phone = masker.optional_field(
+        PiiField::Phone,
+        "phone",
+        candidate.phone.as_deref(),
+        &mut masked_fields,
+    );
+    CandidateBody {
+        id: candidate.id.as_uuid(),
+        business_unit_id: candidate.business_unit_id.as_uuid(),
+        full_name,
+        email,
+        phone,
+        country_code: candidate.country.map(|code| code.as_str().to_owned()),
+        locale: candidate.locale.into(),
+        created_at: candidate.created_at.to_string(),
+        last_activity_at: candidate.last_activity_at.to_string(),
+        retention_until: candidate.retention_until.to_string(),
+        anonymized_at: candidate.anonymized_at.map(|at| at.to_string()),
+        masked_fields,
+    }
+}
+
+/// Create a candidate.
+///
+/// Needs `candidates.manage` in the unit. `retention_until` comes from the effective privacy
+/// profile of the unit's country and the candidate's `country_code`.
+#[utoipa::path(
+    post,
+    path = "/v1/business-units/{business_unit_id}/candidates",
+    tag = "candidates",
+    operation_id = "createCandidate",
+    params(("business_unit_id" = String, Path, format = "uuid", description = "The business unit's ID.")),
+    request_body = CreateCandidate,
+    responses(
+        (status = 201, description = "The new candidate.", body = CandidateBody),
+        (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the caller may not read the unit or lacks `candidates.manage` in it; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Not Found: no such unit in the caller's organization, or it is archived and the caller lacks `business_units.manage`.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Conflict: a candidate of this unit who is not anonymized has this email.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation Failed. Codes: `full_name.invalid_length`, `full_name.control_characters`, `email.invalid`, `phone.invalid_format`, `country_code.unknown`; or a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn create_candidate(
+    State(state): State<AppState>,
+    scope: BusinessUnitScope,
+    ApiJson(request): ApiJson<CreateCandidate>,
+) -> Result<(StatusCode, Json<CandidateBody>), ApiError> {
+    scope
+        .ctx
+        .require_in(scope.business_unit.id, UnitPermission::CandidatesManage)?;
+    let valid = validate(CandidateDraft {
+        full_name: request.full_name,
+        email: request.email,
+        phone: request.phone,
+        country_code: request.country_code,
+        locale: request
+            .locale
+            .map(|locale| NoticeLocale::from(locale).as_str().to_owned()),
+    })?;
+    let now = state.clock.now();
+    let mut tx = scope.ctx.tenant_tx().await?;
+    // The unit's country as of this transaction, not the scope's earlier read. Holding the unit
+    // row `FOR SHARE` orders this insert against a change of the unit's country: that change
+    // either committed first, so this reads the new country, or waits for this insert, so its
+    // recompute of the unit's candidates sees this one. No candidate row is locked yet, so the
+    // candidate-first lock order (spec §4) still holds.
+    let unit_country =
+        repo::business_units::country_code_for_share(&mut tx, scope.business_unit.id)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+    let retention_until = retention_until(&unit_country, &valid, now)?;
+    let candidate = repo::candidates::create(
+        &mut tx,
+        scope.business_unit.id,
+        CandidateId::new(),
+        &valid,
+        created_by(&scope.ctx),
+        now,
+        retention_until,
+    )
+    .await
+    .map_err(write_error)?;
+    tx.commit().await?;
+    tracing::info!(
+        candidate_id = %candidate.id,
+        business_unit_id = %scope.business_unit.id,
+        "candidate created"
+    );
+    let body = body(&scope, &state, candidate);
+    Ok((StatusCode::CREATED, Json(body)))
+}
+
+/// List a business unit's candidates.
+///
+/// Needs `candidates.read` in the unit. Newest first, `limit` per page (default 50, at most
+/// 100); pass `next_cursor` back as `cursor` for the next page. Anonymized candidates are left
+/// out unless `include_anonymized=true`.
+#[utoipa::path(
+    get,
+    path = "/v1/business-units/{business_unit_id}/candidates",
+    tag = "candidates",
+    operation_id = "listCandidates",
+    params(
+        ("business_unit_id" = String, Path, format = "uuid", description = "The business unit's ID."),
+        ListCandidatesQuery,
+    ),
+    responses(
+        (status = 200, description = "A page of the unit's candidates.", body = CandidateList),
+        (status = 400, description = "Malformed Request: a query parameter has the wrong type, `limit` is outside 1 to 100, or `cursor` is not one this API returned.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the caller may not read the unit or lacks `candidates.read` in it.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Not Found: no such unit in the caller's organization, or it is archived and the caller lacks `business_units.manage`.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn list_candidates(
+    State(state): State<AppState>,
+    scope: BusinessUnitScope,
+    Query(query): Query<ListCandidatesQuery>,
+) -> Result<Json<CandidateList>, ApiError> {
+    scope
+        .ctx
+        .require_in(scope.business_unit.id, UnitPermission::CandidatesRead)?;
+    let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
+    if !(1..=MAX_LIMIT).contains(&limit) {
+        return Err(ApiError::MalformedRequest);
+    }
+    let after = query
+        .cursor
+        .as_deref()
+        .map(|text| ListCursor::decode(text).ok_or(ApiError::MalformedRequest))
+        .transpose()?;
+    let mut tx = scope.ctx.tenant_tx().await?;
+    // One more than the page, to know whether another page follows.
+    let mut found = repo::candidates::list(
+        &mut tx,
+        scope.business_unit.id,
+        query.include_anonymized.unwrap_or(false),
+        after,
+        limit + 1,
+    )
+    .await?;
+    tx.commit().await?;
+    let more = found.len() > limit as usize;
+    found.truncate(limit as usize);
+    let next_cursor = found
+        .last()
+        .filter(|_| more)
+        .map(|last| last.cursor().encode());
+    Ok(Json(CandidateList {
+        items: found
+            .into_iter()
+            .map(|candidate| body(&scope, &state, candidate))
+            .collect(),
+        next_cursor,
+    }))
+}
+
+/// A candidate.
+///
+/// Needs `candidates.read` in the unit.
+#[utoipa::path(
+    get,
+    path = "/v1/business-units/{business_unit_id}/candidates/{candidate_id}",
+    tag = "candidates",
+    operation_id = "getCandidate",
+    params(
+        ("business_unit_id" = String, Path, format = "uuid", description = "The business unit's ID."),
+        ("candidate_id" = String, Path, format = "uuid", description = "The candidate's ID."),
+    ),
+    responses(
+        (status = 200, description = "The candidate.", body = CandidateBody),
+        (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the caller may not read the unit or lacks `candidates.read` in it.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Not Found: no such unit in the caller's organization (or it is archived and the caller lacks `business_units.manage`), or no such candidate in the unit.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn get_candidate(
+    State(state): State<AppState>,
+    scope: BusinessUnitScope,
+    Path((_, raw_id)): Path<(String, String)>,
+) -> Result<Json<CandidateBody>, ApiError> {
+    let id = candidate_id(&raw_id)?;
+    let mut tx = scope.ctx.tenant_tx().await?;
+    let candidate = repo::candidates::get(&mut tx, scope.business_unit.id, id).await?;
+    tx.commit().await?;
+    let candidate = candidate.ok_or(ApiError::NotFound)?;
+    scope
+        .ctx
+        .require_in(scope.business_unit.id, UnitPermission::CandidatesRead)?;
+    Ok(Json(body(&scope, &state, candidate)))
+}
+
+/// Update a candidate.
+///
+/// Needs `candidates.manage` in the unit. Any field of `createCandidate` may change; missing
+/// fields keep their values. A change sets `last_activity_at` and recomputes `retention_until`;
+/// a request that changes nothing changes neither. An anonymized candidate never changes
+/// (`410`).
+#[utoipa::path(
+    patch,
+    path = "/v1/business-units/{business_unit_id}/candidates/{candidate_id}",
+    tag = "candidates",
+    operation_id = "updateCandidate",
+    params(
+        ("business_unit_id" = String, Path, format = "uuid", description = "The business unit's ID."),
+        ("candidate_id" = String, Path, format = "uuid", description = "The candidate's ID."),
+    ),
+    request_body = UpdateCandidate,
+    responses(
+        (status = 200, description = "The candidate after the change.", body = CandidateBody),
+        (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the caller may not read the unit or lacks `candidates.manage` in it; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Not Found: no such unit in the caller's organization (or it is archived and the caller lacks `business_units.manage`), or no such candidate in the unit.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Conflict: another candidate of this unit who is not anonymized has this email.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 410, description = "Candidate Anonymized: the candidate's personal data was erased.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation Failed, with the codes of `createCandidate`.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn update_candidate(
+    State(state): State<AppState>,
+    scope: BusinessUnitScope,
+    Path((_, raw_id)): Path<(String, String)>,
+    ApiJson(request): ApiJson<UpdateCandidate>,
+) -> Result<Json<CandidateBody>, ApiError> {
+    let id = candidate_id(&raw_id)?;
+    let unit = scope.business_unit.id;
+    let mut tx = scope.ctx.tenant_tx().await?;
+    // The candidate's row is locked first (spec §4, lock order).
+    let current = repo::candidates::get_for_update(&mut tx, unit, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    scope
+        .ctx
+        .require_in(unit, UnitPermission::CandidatesManage)?;
+    let Some(stored) = current.fields() else {
+        return Err(ApiError::CandidateAnonymized);
+    };
+    let valid = validate(CandidateDraft {
+        full_name: request.full_name.unwrap_or(stored.full_name.clone()),
+        email: request.email.unwrap_or(stored.email.clone()),
+        phone: request.phone.unwrap_or(stored.phone.clone()),
+        country_code: request
+            .country_code
+            .unwrap_or(stored.country.map(|code| code.as_str().to_owned())),
+        locale: Some(
+            request
+                .locale
+                .map(NoticeLocale::from)
+                .unwrap_or(stored.locale)
+                .as_str()
+                .to_owned(),
+        ),
+    })?;
+    if valid == stored {
+        tx.commit().await?;
+        return Ok(Json(body(&scope, &state, current)));
+    }
+    let now = state.clock.now();
+    // The unit's country as of now, read without a lock: a change of the unit's country that
+    // locked this candidate first has committed by the time `get_for_update` returns, so this
+    // reads the new country; one that comes later waits for this row and recomputes it after
+    // this commit. Locking the unit here would deadlock with that change, which holds the unit
+    // row and then waits for candidate rows.
+    let unit_country = repo::business_units::country_code(&mut tx, unit)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let retention_until = retention_until(&unit_country, &valid, now)?;
+    let candidate = repo::candidates::update(&mut tx, unit, id, &valid, now, retention_until)
+        .await
+        .map_err(write_error)?
+        .ok_or(ApiError::NotFound)?;
+    tx.commit().await?;
+    tracing::info!(candidate_id = %id, business_unit_id = %unit, "candidate updated");
+    Ok(Json(body(&scope, &state, candidate)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_and_country_tell_a_missing_member_from_null() {
+        let missing: UpdateCandidate = serde_json::from_str("{}").unwrap();
+        assert_eq!((missing.phone, missing.country_code), (None, None));
+        let null: UpdateCandidate =
+            serde_json::from_str(r#"{"phone":null,"country_code":null}"#).unwrap();
+        assert_eq!((null.phone, null.country_code), (Some(None), Some(None)));
+        assert!(serde_json::from_str::<UpdateCandidate>(r#"{"business_unit_id":"x"}"#).is_err());
+        assert!(serde_json::from_str::<UpdateCandidate>(r#"{"locale":"fr-FR"}"#).is_err());
+    }
+
+    #[test]
+    fn requests_and_bodies_never_show_personal_data_in_debug_output() {
+        let create: CreateCandidate = serde_json::from_str(
+            r#"{"full_name":"Ana Souza","email":"ana@example.com","phone":"+5511987654321"}"#,
+        )
+        .unwrap();
+        let update: UpdateCandidate = serde_json::from_str(
+            r#"{"full_name":"Ana Souza","email":"ana@example.com","phone":"+5511987654321"}"#,
+        )
+        .unwrap();
+        let body = CandidateBody {
+            id: Uuid::nil(),
+            business_unit_id: Uuid::nil(),
+            full_name: Some("Ana Souza".to_owned()),
+            email: Some("ana@example.com".to_owned()),
+            phone: Some("+5511987654321".to_owned()),
+            country_code: None,
+            locale: CandidateLocale::EnUs,
+            created_at: String::new(),
+            last_activity_at: String::new(),
+            retention_until: String::new(),
+            anonymized_at: None,
+            masked_fields: Vec::new(),
+        };
+        for shown in [
+            format!("{create:?}"),
+            format!("{update:?}"),
+            format!("{body:?}"),
+        ] {
+            for secret in ["Ana", "Souza", "ana@example.com", "5511987654321"] {
+                assert!(!shown.contains(secret), "{shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_api_names_both_locales_as_the_notices_do() {
+        for locale in NoticeLocale::ALL {
+            let name = serde_json::to_value(CandidateLocale::from(locale)).unwrap();
+            assert_eq!(name, locale.as_str());
+            assert_eq!(NoticeLocale::from(CandidateLocale::from(locale)), locale);
+        }
+    }
+}

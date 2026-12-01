@@ -7,15 +7,16 @@
 
 use ats_core::auth::permissions::{BusinessUnitRole, OrgPermission};
 use ats_core::business_units::{self, BrandingConfig, BusinessUnitDraft};
+use ats_core::candidates;
 use ats_core::country_packs::DistanceUnit;
-use ats_core::extensions::pii::{PiiField, PiiMasker, Viewer};
+use ats_core::extensions::pii::PiiField;
 use ats_core::ids::BusinessUnitId;
 use ats_core::repo;
 use ats_core::repo::business_units::{BusinessUnit, WriteError};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -23,6 +24,8 @@ use crate::app::AppState;
 use crate::auth::{AuthContext, BusinessUnitScope};
 use crate::error::{ApiError, ApiJson, FieldError, ProblemDetails};
 use crate::routes::auth::DistanceUnitName;
+use crate::routes::masking::PersonMasker;
+use crate::routes::patch::present;
 
 const NAME_TAKEN: &str = "Another active business unit of this organization has this name.";
 const LAST_ACTIVE_UNIT: &str =
@@ -78,6 +81,9 @@ pub struct BusinessUnitBody {
     /// `true` when the unit is an RPO agency's external client.
     pub is_external_client: bool,
     pub branding_config: BrandingConfigBody,
+    /// The address notices show as the controller's privacy contact, or `null`: notices then
+    /// point to the privacy portal's review request.
+    pub privacy_contact_email: Option<String>,
     pub archived: bool,
     #[schema(format = "date-time")]
     pub archived_at: Option<String>,
@@ -148,12 +154,10 @@ pub struct UpdateBusinessUnit {
     #[serde(default)]
     #[schema(nullable = false)]
     pub branding_config: Option<BrandingConfigBody>,
-}
-
-/// A member that is present, possibly `null`: `Some(None)` for `null`, `Some(Some(_))` for a
-/// value. A missing member stays `None` through `#[serde(default)]`.
-fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(deserializer).map(Some)
+    /// The controller's privacy contact shown in notices; stored lowercased. `null` removes it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>)]
+    pub privacy_contact_email: Option<Option<String>>,
 }
 
 /// Query parameters of the list.
@@ -190,6 +194,7 @@ fn body(unit: BusinessUnit) -> BusinessUnitBody {
         distance_unit: distance_name(unit.distance_unit),
         is_external_client: unit.is_external_client,
         branding_config: unit.branding_config.into(),
+        privacy_contact_email: unit.privacy_contact_email,
         archived_at: unit.archived_at.map(|at| at.to_string()),
         created_at: unit.created_at.to_string(),
     }
@@ -295,6 +300,7 @@ pub async fn create_business_unit(
         distance_unit: request.distance_unit.map(distance),
         is_external_client: request.is_external_client.unwrap_or(false),
         branding_config: request.branding_config.unwrap_or_default().into(),
+        privacy_contact_email: None,
     })?;
     let mut tx = ctx.tenant_tx().await?;
     let unit =
@@ -328,7 +334,8 @@ pub async fn get_business_unit(scope: BusinessUnitScope) -> Json<BusinessUnitBod
 
 /// Update a business unit.
 ///
-/// Needs `business_units.manage`. Any field may change; missing fields keep their values.
+/// Needs `business_units.manage`. Any field may change; missing fields keep their values. A
+/// country change recomputes the retention date of the unit's candidates.
 #[utoipa::path(
     patch,
     path = "/v1/business-units/{business_unit_id}",
@@ -342,7 +349,7 @@ pub async fn get_business_unit(scope: BusinessUnitScope) -> Json<BusinessUnitBod
         (status = 403, description = "Forbidden: the role lacks `business_units.manage`; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not Found: no such unit in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Conflict: another active business unit has this name, or `is_external_client` becomes `false` while the unit has `client_reviewer` members.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 422, description = "Validation Failed, with the codes of `createBusinessUnit`. A country change re-validates the stored tax ID.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation Failed, with the codes of `createBusinessUnit` and `privacy_contact_email.invalid`. A country change re-validates the stored tax ID.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
 )]
 pub async fn update_business_unit(
@@ -351,7 +358,16 @@ pub async fn update_business_unit(
     ApiJson(request): ApiJson<UpdateBusinessUnit>,
 ) -> Result<Json<BusinessUnitBody>, ApiError> {
     let mut tx = ctx.tenant_tx().await?;
-    let current = managed_unit(&ctx, &mut tx, &raw_id).await?;
+    let id = managed_unit(&ctx, &mut tx, &raw_id).await?.id;
+    // Every unit `PATCH` takes the organization lock first and reads the unit only after it, so
+    // a concurrent `PATCH` has committed by then and this one starts from its result: a stale
+    // read would write the old country back and skip the candidates' recompute. The unit row
+    // lock comes after the organization lock and before the candidates', in that order only.
+    repo::organizations::lock(&mut tx).await?;
+    let current = repo::business_units::get_for_update(&mut tx, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let previous_country = current.country_code.clone();
     let is_external_client = request
         .is_external_client
         .unwrap_or(current.is_external_client);
@@ -371,8 +387,10 @@ pub async fn update_business_unit(
             .branding_config
             .map(Into::into)
             .unwrap_or(current.branding_config),
+        privacy_contact_email: request
+            .privacy_contact_email
+            .unwrap_or(current.privacy_contact_email),
     })?;
-    repo::organizations::lock(&mut tx).await?;
     if current.is_external_client
         && !is_external_client
         && repo::memberships::count_role_in_unit(
@@ -391,6 +409,16 @@ pub async fn update_business_unit(
         .await
         .map_err(write_error)?
         .ok_or(ApiError::NotFound)?;
+    if unit.country_code != previous_country {
+        // The unit's country selects its candidates' privacy profile (consent and privacy spec
+        // §6.3): their retention dates follow it.
+        repo::candidates::recompute_retention(
+            &mut tx,
+            unit.id,
+            candidates::retention_days_for(valid.country),
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(Json(body(unit)))
 }
@@ -600,33 +628,4 @@ pub async fn list_business_unit_members(
             })
             .collect(),
     }))
-}
-
-/// Passes the PII fields of the people shown in one business unit through the build's masker
-/// (spec §9.1), for one caller.
-struct PersonMasker<'a> {
-    masker: &'a dyn PiiMasker,
-    viewer: Viewer<'a>,
-    business_unit: BusinessUnitId,
-}
-
-impl PersonMasker<'_> {
-    /// The value to serialize as `name`: `None` when masked, with `name` added to
-    /// `masked_fields`.
-    fn field(
-        &self,
-        field: PiiField,
-        name: &'static str,
-        value: &str,
-        masked_fields: &mut Vec<String>,
-    ) -> Option<String> {
-        let view = self
-            .masker
-            .mask(self.viewer, self.business_unit, field, value)
-            .into_option();
-        if view.is_none() {
-            masked_fields.push(name.to_owned());
-        }
-        view
-    }
 }

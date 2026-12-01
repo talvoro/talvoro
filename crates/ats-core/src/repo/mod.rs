@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use jiff::Timestamp;
 
 pub mod business_units;
+pub mod candidates;
 pub mod invitations;
 pub mod llm_credentials;
 pub mod memberships;

@@ -25,7 +25,7 @@ use crate::app::AppState;
 use crate::error::{PROBLEM_JSON, ProblemDetails};
 use crate::health;
 use crate::routes::{
-    auth, business_units, countries, files, invitations, llm_credentials, organization,
+    auth, business_units, candidates, countries, files, invitations, llm_credentials, organization,
     password_reset, roles, users,
 };
 
@@ -49,6 +49,7 @@ use crate::routes::{
         (name = "countries", description = "Country reference data: packs, regional defaults, tax ID kinds, and privacy profiles."),
         (name = "organization", description = "The caller's organization."),
         (name = "business-units", description = "Business units: subsidiaries, country offices, and external clients."),
+        (name = "candidates", description = "Candidate records of a business unit, with retention dates from the effective privacy profile."),
         (name = "roles", description = "The built-in roles and the role matrix."),
         (name = "team", description = "Invitations, users, roles, and business unit memberships."),
         (name = "llm-credentials", description = "The organization's own LLM provider configuration and key (bring your own key)."),
@@ -86,6 +87,14 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(business_units::archive_business_unit))
         .routes(routes!(business_units::unarchive_business_unit))
         .routes(routes!(business_units::list_business_unit_members))
+        .routes(routes!(
+            candidates::list_candidates,
+            candidates::create_candidate
+        ))
+        .routes(routes!(
+            candidates::get_candidate,
+            candidates::update_candidate
+        ))
         .routes(routes!(roles::get_roles))
         .routes(routes!(
             invitations::list_invitations,

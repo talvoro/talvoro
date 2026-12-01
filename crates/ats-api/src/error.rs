@@ -118,6 +118,10 @@ pub enum ApiError {
     /// submitted value.
     #[error("conflict")]
     Conflict { detail: &'static str },
+    /// A write targets a candidate whose personal data was erased (consent and privacy spec
+    /// §4).
+    #[error("candidate anonymized")]
+    CandidateAnonymized,
     #[error("rate limited")]
     RateLimited { retry_after: Duration },
     #[error("budget exhausted")]
@@ -177,6 +181,7 @@ impl ApiError {
             Self::EnterpriseFeature => &ENTERPRISE_FEATURE,
             Self::InvalidToken => &INVALID_TOKEN,
             Self::Conflict { .. } => &CONFLICT,
+            Self::CandidateAnonymized => &CANDIDATE_ANONYMIZED,
             Self::RateLimited { .. } => &RATE_LIMITED,
             Self::BudgetExhausted { .. } => &BUDGET_EXHAUSTED,
             Self::NotReady { .. } => &NOT_READY,
@@ -325,6 +330,8 @@ kinds! {
         "The link is not valid. It may have expired, been used, or been replaced by a newer one.";
     CONFLICT: "conflict", CONFLICT, "Conflict",
         "The request conflicts with the current state of the resource.";
+    CANDIDATE_ANONYMIZED: "candidate-anonymized", GONE, "Candidate Anonymized",
+        "This candidate's personal data was erased; the record can no longer change.";
     RATE_LIMITED: "rate-limited", TOO_MANY_REQUESTS, "Rate Limited",
         "Too many requests. Retry after the time given in the Retry-After header.";
     BUDGET_EXHAUSTED: "budget-exhausted", TOO_MANY_REQUESTS, "Budget Exhausted",

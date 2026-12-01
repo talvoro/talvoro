@@ -28,6 +28,8 @@ pub struct BusinessUnit {
     pub distance_unit: DistanceUnit,
     pub is_external_client: bool,
     pub branding_config: BrandingConfig,
+    /// The controller's privacy contact shown in notices, lowercased.
+    pub privacy_contact_email: Option<String>,
     pub archived_at: Option<Timestamp>,
     pub created_at: Timestamp,
 }
@@ -63,7 +65,7 @@ impl From<sqlx::Error> for WriteError {
 macro_rules! columns {
     () => {
         "id, name, country_code, tax_id, currency_code, distance_unit, is_external_client,
-       branding_config::text AS branding_config,
+       branding_config::text AS branding_config, privacy_contact_email,
        (extract(epoch FROM archived_at) * 1000000)::bigint AS archived_at,
        (extract(epoch FROM created_at) * 1000000)::bigint AS created_at"
     };
@@ -87,16 +89,25 @@ FROM business_units
 WHERE /*tenant*/organization_id = $1 AND id = $2"
 );
 
+const GET_FOR_UPDATE: &str = concat!(
+    "SELECT ",
+    columns!(),
+    "
+FROM business_units
+WHERE /*tenant*/organization_id = $1 AND id = $2
+FOR UPDATE"
+);
+
 const INSERT: &str = "\
 INSERT INTO business_units (
     id, organization_id, name, country_code, tax_id, currency_code, distance_unit,
-    is_external_client, branding_config, created_at
-) VALUES ($2, $1, $3, $4, $5, $6, $7, $8, $9::jsonb, to_timestamp($10::float8 / 1000000))";
+    is_external_client, branding_config, privacy_contact_email, created_at
+) VALUES ($2, $1, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, to_timestamp($11::float8 / 1000000))";
 
 const UPDATE: &str = "\
 UPDATE business_units
 SET name = $3, country_code = $4, tax_id = $5, currency_code = $6, distance_unit = $7,
-    is_external_client = $8, branding_config = $9::jsonb
+    is_external_client = $8, branding_config = $9::jsonb, privacy_contact_email = $10
 WHERE /*tenant*/organization_id = $1 AND id = $2";
 
 const ARCHIVE: &str = "\
@@ -107,13 +118,31 @@ const UNARCHIVE: &str = "\
 UPDATE business_units SET archived_at = NULL
 WHERE /*tenant*/organization_id = $1 AND id = $2 AND archived_at IS NOT NULL";
 
+const COUNTRY: &str = "\
+SELECT country_code FROM business_units
+WHERE /*tenant*/organization_id = $1 AND id = $2";
+
+const COUNTRY_FOR_SHARE: &str = "\
+SELECT country_code FROM business_units
+WHERE /*tenant*/organization_id = $1 AND id = $2
+FOR SHARE";
+
 const COUNT_ACTIVE: &str = "\
 SELECT count(*) FROM business_units
 WHERE /*tenant*/organization_id = $1 AND archived_at IS NULL";
 
 /// The queries that address one unit by its ID. The REL-01 test runs each of them through this
 /// module's functions and proves they filter on both the organization and the unit.
-pub const UNIT_QUERIES: [&str; 5] = [GET, INSERT, UPDATE, ARCHIVE, UNARCHIVE];
+pub const UNIT_QUERIES: [&str; 8] = [
+    GET,
+    GET_FOR_UPDATE,
+    INSERT,
+    UPDATE,
+    ARCHIVE,
+    UNARCHIVE,
+    COUNTRY,
+    COUNTRY_FOR_SHARE,
+];
 
 fn read(row: PgRow) -> Result<BusinessUnit, DbError> {
     let unit: String = row.try_get("distance_unit")?;
@@ -130,6 +159,7 @@ fn read(row: PgRow) -> Result<BusinessUnit, DbError> {
         is_external_client: row.try_get("is_external_client")?,
         branding_config: serde_json::from_str(&branding)
             .map_err(|_| DbError::Query(Box::new(UnknownValue("branding_config"))))?,
+        privacy_contact_email: row.try_get("privacy_contact_email")?,
         archived_at: archived_at.map(from_micros),
         created_at: from_micros(row.try_get("created_at")?),
     })
@@ -159,13 +189,62 @@ pub async fn list(
 /// One unit of the transaction's organization, archived or not, or `None` (also for a unit of
 /// another organization).
 pub async fn get(tx: &mut TenantTx, id: BusinessUnitId) -> Result<Option<BusinessUnit>, DbError> {
+    fetch_unit(tx, GET, id).await
+}
+
+/// [`get`], with the unit's row locked until the transaction ends: it waits for an uncommitted
+/// change of the unit and reads the unit as that change left it.
+pub async fn get_for_update(
+    tx: &mut TenantTx,
+    id: BusinessUnitId,
+) -> Result<Option<BusinessUnit>, DbError> {
+    fetch_unit(tx, GET_FOR_UPDATE, id).await
+}
+
+async fn fetch_unit(
+    tx: &mut TenantTx,
+    query: &'static str,
+    id: BusinessUnitId,
+) -> Result<Option<BusinessUnit>, DbError> {
     let organization_id = tx.organization_id();
-    let row = sqlx::query(&tenant_sql(GET))
+    let row = sqlx::query(&tenant_sql(query))
         .bind(organization_id.as_uuid())
         .bind(id.as_uuid())
         .fetch_optional(tx.conn())
         .await?;
     row.map(read).transpose()
+}
+
+/// The country code of one unit of the transaction's organization, or `None`, read as of now
+/// without a lock.
+pub async fn country_code(
+    tx: &mut TenantTx,
+    id: BusinessUnitId,
+) -> Result<Option<String>, DbError> {
+    fetch_country(tx, COUNTRY, id).await
+}
+
+/// [`country_code`], with the unit's row held in `FOR SHARE` mode until the transaction ends: a
+/// concurrent [`update`] of the unit waits for this transaction, and this read waits for an
+/// uncommitted one.
+pub async fn country_code_for_share(
+    tx: &mut TenantTx,
+    id: BusinessUnitId,
+) -> Result<Option<String>, DbError> {
+    fetch_country(tx, COUNTRY_FOR_SHARE, id).await
+}
+
+async fn fetch_country(
+    tx: &mut TenantTx,
+    query: &'static str,
+    id: BusinessUnitId,
+) -> Result<Option<String>, DbError> {
+    let organization_id = tx.organization_id();
+    Ok(sqlx::query_scalar(&tenant_sql(query))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await?)
 }
 
 /// Creates a unit in the transaction's organization.
@@ -187,6 +266,7 @@ pub async fn create(
         .bind(unit.distance_unit.as_str())
         .bind(unit.is_external_client)
         .bind(branding_json(&unit.branding_config))
+        .bind(unit.privacy_contact_email.as_deref())
         .bind(micros(now))
         .execute(tx.conn())
         .await?;
@@ -211,6 +291,7 @@ pub async fn update(
         .bind(unit.distance_unit.as_str())
         .bind(unit.is_external_client)
         .bind(branding_json(&unit.branding_config))
+        .bind(unit.privacy_contact_email.as_deref())
         .execute(tx.conn())
         .await?;
     if result.rows_affected() == 0 {

@@ -2,12 +2,15 @@
 
 pub mod auth;
 pub mod business_units;
+pub mod candidates;
 pub mod countries;
 pub mod files;
 pub mod invitations;
 pub mod llm_credentials;
+pub(crate) mod masking;
 pub mod organization;
 pub mod password_reset;
+pub(crate) mod patch;
 pub mod roles;
 pub mod team;
 pub mod users;
