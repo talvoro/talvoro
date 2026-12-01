@@ -163,22 +163,12 @@ impl Run {
         };
 
         let _ = writeln!(self.out, "< {status} {content_type}");
-        let mut session_cookie = None;
-        let mut portal_cookie = None;
         for header in &set_cookie {
             let shown = self.normalizer.set_cookie(header);
             let _ = writeln!(self.out, "< set-cookie: {shown}");
-            session_cookie = header
-                .strip_prefix("__Host-talvoro_session=")
-                .and_then(|rest| rest.split(';').next())
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned);
-            portal_cookie = header
-                .strip_prefix("__Host-talvoro_portal=")
-                .and_then(|rest| rest.split(';').next())
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned);
         }
+        let session_cookie = cookie_value(&set_cookie, "__Host-talvoro_session");
+        let portal_cookie = cookie_value(&set_cookie, "__Host-talvoro_portal");
         if !body.is_null() {
             self.json_lines("< ", &body);
         }
@@ -222,6 +212,21 @@ impl Run {
             let _ = writeln!(self.out, "| {shown}");
         }
     }
+}
+
+/// The value of the first non-empty `name` cookie among `set_cookie` headers.
+///
+/// A response may set several cookies; a later header for another cookie
+/// never clears a value found earlier.
+fn cookie_value(set_cookie: &[String], name: &str) -> Option<String> {
+    set_cookie.iter().find_map(|header| {
+        header
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+            .and_then(|rest| rest.split(';').next())
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    })
 }
 
 fn id(value: &Value) -> String {
@@ -851,4 +856,34 @@ pub async fn run(binary: &Binary) -> String {
     // Stops the server.
     run.server = None;
     run.out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cookie_value;
+
+    #[test]
+    fn both_cookies_of_one_response_are_kept() {
+        let headers = vec![
+            "__Host-talvoro_session=s3ss; Path=/; Secure; HttpOnly".to_owned(),
+            "__Host-talvoro_portal=p0rt; Path=/; Secure; HttpOnly".to_owned(),
+        ];
+        assert_eq!(
+            cookie_value(&headers, "__Host-talvoro_session").as_deref(),
+            Some("s3ss")
+        );
+        assert_eq!(
+            cookie_value(&headers, "__Host-talvoro_portal").as_deref(),
+            Some("p0rt")
+        );
+    }
+
+    #[test]
+    fn a_cleared_cookie_has_no_value_and_names_match_exactly() {
+        let headers = vec![
+            "__Host-talvoro_session=; Max-Age=0; Path=/".to_owned(),
+            "__Host-talvoro_session_other=x; Path=/".to_owned(),
+        ];
+        assert_eq!(cookie_value(&headers, "__Host-talvoro_session"), None);
+    }
 }
