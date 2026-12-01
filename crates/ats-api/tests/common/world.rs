@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ats_core::auth::OrgRole;
 use ats_core::auth::permissions::BusinessUnitRole;
-use ats_core::ids::{BusinessUnitId, InvitationId, OrganizationId, UserId};
+use ats_core::ids::{BusinessUnitId, CandidateId, InvitationId, OrganizationId, UserId};
 use ats_core::testing;
 use proptest::prelude::*;
 use sqlx::PgPool;
@@ -38,6 +38,8 @@ pub struct TenantSpec {
     pub invitations: Vec<InvitationSpec>,
     /// Whether the first user has an unused password reset token.
     pub reset_token: bool,
+    /// Candidates, by unit index (wrapping around the tenant's units), created by the first user.
+    pub candidates: Vec<usize>,
 }
 
 pub fn org_role() -> impl Strategy<Value = OrgRole> {
@@ -66,27 +68,31 @@ pub fn tenant() -> impl Strategy<Value = TenantSpec> {
             0..=2,
         ),
         any::<bool>(),
+        prop::collection::vec(0usize..3, 0..=3),
     )
-        .prop_map(|(units, users, invitations, reset_token)| TenantSpec {
-            units: units
-                .into_iter()
-                .enumerate()
-                // The first unit stays active: an organization always has one.
-                .map(|(i, (archived, external))| UnitSpec {
-                    archived: archived && i > 0,
-                    external,
-                })
-                .collect(),
-            users: users
-                .into_iter()
-                .map(|(role, memberships)| UserSpec { role, memberships })
-                .collect(),
-            invitations: invitations
-                .into_iter()
-                .map(|(role, memberships)| InvitationSpec { role, memberships })
-                .collect(),
-            reset_token,
-        })
+        .prop_map(
+            |(units, users, invitations, reset_token, candidates)| TenantSpec {
+                units: units
+                    .into_iter()
+                    .enumerate()
+                    // The first unit stays active: an organization always has one.
+                    .map(|(i, (archived, external))| UnitSpec {
+                        archived: archived && i > 0,
+                        external,
+                    })
+                    .collect(),
+                users: users
+                    .into_iter()
+                    .map(|(role, memberships)| UserSpec { role, memberships })
+                    .collect(),
+                invitations: invitations
+                    .into_iter()
+                    .map(|(role, memberships)| InvitationSpec { role, memberships })
+                    .collect(),
+                reset_token,
+                candidates,
+            },
+        )
 }
 
 #[derive(Debug, Clone)]
@@ -112,12 +118,19 @@ pub struct Invitation {
 }
 
 #[derive(Debug, Clone)]
+pub struct Candidate {
+    pub id: CandidateId,
+    pub unit: BusinessUnitId,
+}
+
+#[derive(Debug, Clone)]
 pub struct Tenant {
     pub id: OrganizationId,
     pub slug: String,
     pub units: Vec<Unit>,
     pub users: Vec<User>,
     pub invitations: Vec<Invitation>,
+    pub candidates: Vec<Candidate>,
 }
 
 impl Tenant {
@@ -127,6 +140,7 @@ impl Tenant {
         ids.extend(self.units.iter().map(|unit| unit.id.to_string()));
         ids.extend(self.users.iter().map(|user| user.id.to_string()));
         ids.extend(self.invitations.iter().map(|i| i.id.to_string()));
+        ids.extend(self.candidates.iter().map(|c| c.id.to_string()));
         ids
     }
 }
@@ -210,11 +224,30 @@ pub async fn create(pool: &PgPool, spec: &TenantSpec) -> Tenant {
     if spec.reset_token {
         testing::insert_password_reset(pool, id, users[0].id, now).await;
     }
+    let mut candidates = Vec::new();
+    for (n, &index) in spec.candidates.iter().enumerate() {
+        let unit = units[index % units.len()].id;
+        let candidate = testing::insert_candidate(
+            pool,
+            id,
+            unit,
+            users[0].id,
+            &format!("Candidate {n}"),
+            &format!("{}@example.com", uuid::Uuid::new_v4().simple()),
+            now,
+        )
+        .await;
+        candidates.push(Candidate {
+            id: candidate,
+            unit,
+        });
+    }
     Tenant {
         id,
         slug,
         units,
         users,
         invitations,
+        candidates,
     }
 }

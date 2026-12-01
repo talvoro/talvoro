@@ -486,6 +486,7 @@ exit 0
 <       "id": "<id-6>",
 <       "is_external_client": false,
 <       "name": "Acme Recruiting",
+<       "privacy_contact_email": null,
 <       "tax_id": null
 <     }
 <   ]
@@ -512,6 +513,7 @@ exit 0
 <   "id": "<id-8>",
 <   "is_external_client": true,
 <   "name": "Acme Client Agency",
+<   "privacy_contact_email": null,
 <   "tax_id": null
 < }
 
@@ -535,6 +537,7 @@ exit 0
 <   "id": "<id-8>",
 <   "is_external_client": true,
 <   "name": "Acme Client Agency Brazil",
+<   "privacy_contact_email": null,
 <   "tax_id": null
 < }
 
@@ -558,6 +561,7 @@ exit 0
 <   "id": "<id-9>",
 <   "is_external_client": false,
 <   "name": "Acme Engineering",
+<   "privacy_contact_email": null,
 <   "tax_id": null
 < }
 
@@ -712,7 +716,221 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   ]
 < }
 
-## 18. move the recruiter to the external-client unit as an interviewer
+## 18. the recruiter creates a candidate
+
+> POST /v1/business-units/<id-9>/candidates
+> cookie: session
+> {
+>   "country_code": "DE",
+>   "email": "Carla@Candidates.example",
+>   "full_name": "Carla Candidate",
+>   "phone": "+14155550123"
+> }
+< 201 application/json
+< {
+<   "anonymized_at": null,
+<   "business_unit_id": "<id-9>",
+<   "country_code": "DE",
+<   "created_at": "<timestamp>",
+<   "email": "carla@candidates.example",
+<   "full_name": "Carla Candidate",
+<   "id": "<id-12>",
+<   "last_activity_at": "<timestamp>",
+<   "locale": "en-US",
+<   "masked_fields": [],
+<   "phone": "+14155550123",
+<   "retention_until": "<timestamp>"
+< }
+
+## 19. 409: the same email again in the unit
+
+> POST /v1/business-units/<id-9>/candidates
+> cookie: session
+> {
+>   "email": "carla@candidates.example",
+>   "full_name": "Carla Again"
+> }
+< 409 application/problem+json
+< {
+<   "detail": "Another candidate of this business unit who is not anonymized has this email.",
+<   "instance": "/v1/business-units/<id-9>/candidates",
+<   "status": 409,
+<   "title": "Conflict",
+<   "trace_id": "<id-13>",
+<   "type": "urn:talvoro:problem:conflict"
+< }
+
+## 20. 422: a candidate with invalid fields
+
+> POST /v1/business-units/<id-9>/candidates
+> cookie: session
+> {
+>   "email": "nope",
+>   "full_name": " ",
+>   "phone": "123"
+> }
+< 422 application/problem+json
+< {
+<   "detail": "One or more fields are invalid. See errors for details.",
+<   "errors": [
+<     {
+<       "code": "full_name.invalid_length",
+<       "message": "Enter 1 to 200 characters.",
+<       "pointer": "/full_name"
+<     },
+<     {
+<       "code": "email.invalid",
+<       "message": "Enter a valid email address.",
+<       "pointer": "/email"
+<     },
+<     {
+<       "code": "phone.invalid_format",
+<       "message": "Enter the number in E.164 format, such as +14155550123.",
+<       "pointer": "/phone"
+<     }
+<   ],
+<   "instance": "/v1/business-units/<id-9>/candidates",
+<   "status": 422,
+<   "title": "Validation Failed",
+<   "trace_id": "<id-14>",
+<   "type": "urn:talvoro:problem:validation-failed"
+< }
+
+## 21. the recruiter lists the unit's candidates
+
+> GET /v1/business-units/<id-9>/candidates
+> cookie: session
+< 200 application/json
+< {
+<   "items": [
+<     {
+<       "anonymized_at": null,
+<       "business_unit_id": "<id-9>",
+<       "country_code": "DE",
+<       "created_at": "<timestamp>",
+<       "email": "carla@candidates.example",
+<       "full_name": "Carla Candidate",
+<       "id": "<id-12>",
+<       "last_activity_at": "<timestamp>",
+<       "locale": "en-US",
+<       "masked_fields": [],
+<       "phone": "+14155550123",
+<       "retention_until": "<timestamp>"
+<     }
+<   ],
+<   "next_cursor": null
+< }
+
+## 22. the recruiter reads the candidate
+
+> GET /v1/business-units/<id-9>/candidates/<id-12>
+> cookie: session
+< 200 application/json
+< {
+<   "anonymized_at": null,
+<   "business_unit_id": "<id-9>",
+<   "country_code": "DE",
+<   "created_at": "<timestamp>",
+<   "email": "carla@candidates.example",
+<   "full_name": "Carla Candidate",
+<   "id": "<id-12>",
+<   "last_activity_at": "<timestamp>",
+<   "locale": "en-US",
+<   "masked_fields": [],
+<   "phone": "+14155550123",
+<   "retention_until": "<timestamp>"
+< }
+
+## 23. the recruiter updates the candidate
+
+> PATCH /v1/business-units/<id-9>/candidates/<id-12>
+> cookie: session
+> {
+>   "country_code": null,
+>   "locale": "pt-BR",
+>   "phone": null
+> }
+< 200 application/json
+< {
+<   "anonymized_at": null,
+<   "business_unit_id": "<id-9>",
+<   "country_code": null,
+<   "created_at": "<timestamp>",
+<   "email": "carla@candidates.example",
+<   "full_name": "Carla Candidate",
+<   "id": "<id-12>",
+<   "last_activity_at": "<timestamp>",
+<   "locale": "pt-BR",
+<   "masked_fields": [],
+<   "phone": null,
+<   "retention_until": "<timestamp>"
+< }
+
+## 24. the same person as a candidate of the external-client unit
+
+> POST /v1/business-units/<id-8>/candidates
+> cookie: session
+> {
+>   "email": "carla@candidates.example",
+>   "full_name": "Carla Candidate",
+>   "phone": "+5511987654321"
+> }
+< 201 application/json
+< {
+<   "anonymized_at": null,
+<   "business_unit_id": "<id-8>",
+<   "country_code": null,
+<   "created_at": "<timestamp>",
+<   "email": "carla@candidates.example",
+<   "full_name": "Carla Candidate",
+<   "id": "<id-15>",
+<   "last_activity_at": "<timestamp>",
+<   "locale": "en-US",
+<   "masked_fields": [],
+<   "phone": "+5511987654321",
+<   "retention_until": "<timestamp>"
+< }
+
+## 25. the owner lists the external-client unit's candidates
+
+> GET /v1/business-units/<id-8>/candidates?limit=10
+> cookie: session
+< 200 application/json
+< {
+<   "items": [
+<     {
+<       "anonymized_at": null,
+<       "business_unit_id": "<id-8>",
+<       "country_code": null,
+<       "created_at": "<timestamp>",
+<       "email": "carla@candidates.example",
+<       "full_name": "Carla Candidate",
+<       "id": "<id-15>",
+<       "last_activity_at": "<timestamp>",
+<       "locale": "en-US",
+<       "masked_fields": [],
+<       "phone": "+5511987654321",
+<       "retention_until": "<timestamp>"
+<     }
+<   ],
+<   "next_cursor": null
+< }
+
+## 26. 404: a candidate of another unit
+
+> GET /v1/business-units/<id-9>/candidates/<id-15>
+> cookie: session
+< 404 application/problem+json
+< {
+<   "detail": "The requested resource does not exist.",
+<   "instance": "/v1/business-units/<id-9>/candidates/<id-15>",
+<   "status": 404,
+<   "title": "Not Found",
+<   "trace_id": "<id-16>",
+<   "type": "urn:talvoro:problem:not-found"
+< }
+
+## 27. move the recruiter to the external-client unit as an interviewer
 
 > PUT /v1/users/<id-11>/memberships
 > cookie: session
@@ -739,7 +957,7 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   "status": "active"
 < }
 
-## 19. an interviewer reads the external-client unit's member directory
+## 28. an interviewer reads the external-client unit's member directory
 
 > GET /v1/business-units/<id-8>/members
 > cookie: session
@@ -763,7 +981,7 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   ]
 < }
 
-## 20. the owner reads the external-client unit's member directory
+## 29. the owner reads the external-client unit's member directory
 
 > GET /v1/business-units/<id-8>/members
 > cookie: session
@@ -787,7 +1005,7 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   ]
 < }
 
-## 21. the member's view of themselves
+## 30. the member's view of themselves
 
 > GET /v1/me
 > cookie: session
@@ -833,7 +1051,7 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   }
 < }
 
-## 22. the users of the organization
+## 31. the users of the organization
 
 > GET /v1/users
 > cookie: session
@@ -868,7 +1086,7 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   ]
 < }
 
-## 23. 403: a member reads a unit they no longer have a role in
+## 32. 403: a member reads a unit they no longer have a role in
 
 > GET /v1/business-units/<id-9>/members
 > cookie: session
@@ -878,11 +1096,11 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   "instance": "/v1/business-units/<id-9>/members",
 <   "status": 403,
 <   "title": "Forbidden",
-<   "trace_id": "<id-12>",
+<   "trace_id": "<id-17>",
 <   "type": "urn:talvoro:problem:forbidden"
 < }
 
-## 24. 403: a member reads a unit they never had a role in
+## 33. 403: a member reads a unit they never had a role in
 
 > GET /v1/business-units/<id-6>/members
 > cookie: session
@@ -892,11 +1110,42 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   "instance": "/v1/business-units/<id-6>/members",
 <   "status": 403,
 <   "title": "Forbidden",
-<   "trace_id": "<id-13>",
+<   "trace_id": "<id-18>",
 <   "type": "urn:talvoro:problem:forbidden"
 < }
 
-## 25. 403: a member changes the organization
+## 34. 403: an interviewer lists the external-client unit's candidates
+
+> GET /v1/business-units/<id-8>/candidates
+> cookie: session
+< 403 application/problem+json
+< {
+<   "detail": "Your role does not allow this in this organization or business unit.",
+<   "instance": "/v1/business-units/<id-8>/candidates",
+<   "status": 403,
+<   "title": "Forbidden",
+<   "trace_id": "<id-19>",
+<   "type": "urn:talvoro:problem:forbidden"
+< }
+
+## 35. 403: a member updates a candidate of a unit they no longer have a role in
+
+> PATCH /v1/business-units/<id-9>/candidates/<id-12>
+> cookie: session
+> {
+>   "full_name": "Taken Over"
+> }
+< 403 application/problem+json
+< {
+<   "detail": "Your role does not allow this in this organization or business unit.",
+<   "instance": "/v1/business-units/<id-9>/candidates/<id-12>",
+<   "status": 403,
+<   "title": "Forbidden",
+<   "trace_id": "<id-20>",
+<   "type": "urn:talvoro:problem:forbidden"
+< }
+
+## 36. 403: a member changes the organization
 
 > PATCH /v1/organization
 > cookie: session
@@ -909,11 +1158,11 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   "instance": "/v1/organization",
 <   "status": 403,
 <   "title": "Forbidden",
-<   "trace_id": "<id-14>",
+<   "trace_id": "<id-21>",
 <   "type": "urn:talvoro:problem:forbidden"
 < }
 
-## 26. 403: a member invites someone
+## 37. 403: a member invites someone
 
 > POST /v1/invitations
 > cookie: session
@@ -928,11 +1177,11 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   "instance": "/v1/invitations",
 <   "status": 403,
 <   "title": "Forbidden",
-<   "trace_id": "<id-15>",
+<   "trace_id": "<id-22>",
 <   "type": "urn:talvoro:problem:forbidden"
 < }
 
-## 27. sign-in as the other organization's owner
+## 38. sign-in as the other organization's owner
 
 > POST /v1/auth/sessions
 > {
@@ -949,7 +1198,7 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <       "country_code": "BR",
 <       "currency_code": "BRL",
 <       "distance_unit": "km",
-<       "id": "<id-16>",
+<       "id": "<id-23>",
 <       "is_external_client": false,
 <       "name": "Globex Staffing",
 <       "role": null
@@ -963,7 +1212,7 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   },
 <   "permissions": {
 <     "business_units": {
-<       "<id-16>": [
+<       "<id-23>": [
 <         "business_unit.read",
 <         "jobs.read",
 <         "jobs.manage",
@@ -988,12 +1237,12 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   "user": {
 <     "display_name": "Gabriel Globex",
 <     "email": "owner@globex.example",
-<     "id": "<id-17>",
+<     "id": "<id-24>",
 <     "org_role": "owner"
 <   }
 < }
 
-## 28. the other organization's business units
+## 39. the other organization's business units
 
 > GET /v1/business-units
 > cookie: session
@@ -1008,43 +1257,72 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <       "created_at": "<timestamp>",
 <       "currency_code": "BRL",
 <       "distance_unit": "km",
-<       "id": "<id-16>",
+<       "id": "<id-23>",
 <       "is_external_client": false,
 <       "name": "Globex Staffing",
+<       "privacy_contact_email": null,
 <       "tax_id": null
 <     }
 <   ]
 < }
 
-## 29. 404: a unit of another organization
+## 40. 404: a unit of another organization
 
-> GET /v1/business-units/<id-16>
+> GET /v1/business-units/<id-23>
 > cookie: session
 < 404 application/problem+json
 < {
 <   "detail": "The requested resource does not exist.",
-<   "instance": "/v1/business-units/<id-16>",
+<   "instance": "/v1/business-units/<id-23>",
 <   "status": 404,
 <   "title": "Not Found",
-<   "trace_id": "<id-18>",
+<   "trace_id": "<id-25>",
 <   "type": "urn:talvoro:problem:not-found"
 < }
 
-## 30. 404: the member directory of another organization's unit
+## 41. 404: the member directory of another organization's unit
 
-> GET /v1/business-units/<id-16>/members
+> GET /v1/business-units/<id-23>/members
 > cookie: session
 < 404 application/problem+json
 < {
 <   "detail": "The requested resource does not exist.",
-<   "instance": "/v1/business-units/<id-16>/members",
+<   "instance": "/v1/business-units/<id-23>/members",
 <   "status": 404,
 <   "title": "Not Found",
-<   "trace_id": "<id-19>",
+<   "trace_id": "<id-26>",
 <   "type": "urn:talvoro:problem:not-found"
 < }
 
-## 31. 404: a user of another organization
+## 42. 404: the candidates of another organization's unit
+
+> GET /v1/business-units/<id-23>/candidates
+> cookie: session
+< 404 application/problem+json
+< {
+<   "detail": "The requested resource does not exist.",
+<   "instance": "/v1/business-units/<id-23>/candidates",
+<   "status": 404,
+<   "title": "Not Found",
+<   "trace_id": "<id-27>",
+<   "type": "urn:talvoro:problem:not-found"
+< }
+
+## 43. 404: a candidate of another organization
+
+> GET /v1/business-units/<id-23>/candidates/<id-12>
+> cookie: session
+< 404 application/problem+json
+< {
+<   "detail": "The requested resource does not exist.",
+<   "instance": "/v1/business-units/<id-23>/candidates/<id-12>",
+<   "status": 404,
+<   "title": "Not Found",
+<   "trace_id": "<id-28>",
+<   "type": "urn:talvoro:problem:not-found"
+< }
+
+## 44. 404: a user of another organization
 
 > PATCH /v1/users/<id-11>
 > cookie: session
@@ -1057,18 +1335,18 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   "instance": "/v1/users/<id-11>",
 <   "status": 404,
 <   "title": "Not Found",
-<   "trace_id": "<id-20>",
+<   "trace_id": "<id-29>",
 <   "type": "urn:talvoro:problem:not-found"
 < }
 
-## 32. sign out
+## 45. sign out
 
 > DELETE /v1/auth/sessions/current
 > cookie: session
 < 204 -
 < set-cookie: __Host-talvoro_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0
 
-## 33. the ended session is refused
+## 46. the ended session is refused
 
 > GET /v1/me
 > cookie: session
@@ -1078,6 +1356,6 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   "instance": "/v1/me",
 <   "status": 401,
 <   "title": "Unauthenticated",
-<   "trace_id": "<id-21>",
+<   "trace_id": "<id-30>",
 <   "type": "urn:talvoro:problem:unauthenticated"
 < }

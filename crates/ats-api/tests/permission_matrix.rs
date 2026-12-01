@@ -32,10 +32,10 @@ enum Requirement {
     Unit(UnitPermission),
 }
 
-/// The permission each documented operation checks, as spec §7.3 to §7.8 list them, and the
-/// request to make: on the caller's unit `{u}`, a member user `{target}`, and pending member
-/// invitations `{inv}` (resent) and `{revoked}` of the caller's organization; `{k}` is unique per
-/// request.
+/// The permission each documented operation checks, as spec §7.3 to §7.8 (and consent and
+/// privacy spec §7.1) list them, and the request to make: on the caller's unit `{u}`, a candidate
+/// `{c}` of that unit, a member user `{target}`, and pending member invitations `{inv}` (resent)
+/// and `{revoked}` of the caller's organization; `{k}` is unique per request.
 fn requirement(
     method: &str,
     path: &str,
@@ -121,6 +121,30 @@ fn requirement(
             "GET",
             "/v1/business-units/{u}/members",
             None,
+        ),
+        ("get", "/v1/business-units/{business_unit_id}/candidates") => (
+            Unit(UnitPermission::CandidatesRead),
+            "GET",
+            "/v1/business-units/{u}/candidates",
+            None,
+        ),
+        ("post", "/v1/business-units/{business_unit_id}/candidates") => (
+            Unit(UnitPermission::CandidatesManage),
+            "POST",
+            "/v1/business-units/{u}/candidates",
+            Some(json!({ "full_name": "Candidate {k}", "email": "{k}@example.com" })),
+        ),
+        ("get", "/v1/business-units/{business_unit_id}/candidates/{candidate_id}") => (
+            Unit(UnitPermission::CandidatesRead),
+            "GET",
+            "/v1/business-units/{u}/candidates/{c}",
+            None,
+        ),
+        ("patch", "/v1/business-units/{business_unit_id}/candidates/{candidate_id}") => (
+            Unit(UnitPermission::CandidatesManage),
+            "PATCH",
+            "/v1/business-units/{u}/candidates/{c}",
+            Some(json!({ "full_name": "Renamed {k}" })),
         ),
         // Every signed-in user changes their own password; a wrong current one is `401`.
         ("post", "/v1/me/password") => (
@@ -272,6 +296,16 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
         None,
     )
     .await;
+    let candidate = ats_core::testing::insert_candidate(
+        &app.pool,
+        tenant.id,
+        unit.id,
+        tenant.users[0].id,
+        "Matrix Candidate",
+        &format!("candidate-{n}@example.com"),
+        common::start_time(),
+    )
+    .await;
     let mut invitations = Vec::new();
     for kind in ["resent", "revoked"] {
         let (invitation, _) = ats_core::testing::insert_invitation(
@@ -291,6 +325,7 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
         let (needs, verb, uri, body) = requirement(method, &path).expect("a requirement");
         let uri = uri
             .replace("{u}", &unit.id.to_string())
+            .replace("{c}", &candidate.to_string())
             .replace("{target}", &target.to_string())
             .replace("{inv}", &invitations[0])
             .replace("{revoked}", &invitations[1]);
@@ -323,7 +358,9 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
                     let allowed = spec_matrix::user_holds_in(user.role, membership, permission);
                     assert_eq!(response.status == 403, !allowed, "{what}");
                     if allowed {
-                        assert_eq!(response.status, 200, "{what}");
+                        // `201` for a creation.
+                        let expected = if verb == "POST" { 201 } else { 200 };
+                        assert_eq!(response.status, expected, "{what}");
                     }
                 }
             }

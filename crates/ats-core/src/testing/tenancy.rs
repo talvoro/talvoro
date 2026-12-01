@@ -457,3 +457,81 @@ pub async fn insert_password_reset(
     tx.commit().await.expect("commit");
     token
 }
+
+/// Stores a candidate of `business_unit_id`, created by `created_by` at `now`, kept for a year.
+/// Returns its ID.
+pub async fn insert_candidate(
+    pool: &PgPool,
+    organization_id: OrganizationId,
+    business_unit_id: BusinessUnitId,
+    created_by: UserId,
+    full_name: &str,
+    email: &str,
+    now: jiff::Timestamp,
+) -> crate::ids::CandidateId {
+    let id = crate::ids::CandidateId::new();
+    let mut tx = SystemTx::begin(pool).await.expect("begin");
+    sqlx::query(
+        "INSERT INTO candidates (id, organization_id, business_unit_id, full_name, email,
+             created_by, last_activity_at, retention_until, created_at)
+         VALUES ($1, $2, $3, $4, $5, jsonb_build_object('kind', 'user', 'id', $6::text),
+             to_timestamp($7::float8 / 1000000), to_timestamp($8::float8 / 1000000),
+             to_timestamp($7::float8 / 1000000))",
+    )
+    .bind(id.as_uuid())
+    .bind(organization_id.as_uuid())
+    .bind(business_unit_id.as_uuid())
+    .bind(full_name)
+    .bind(email)
+    .bind(created_by.to_string())
+    .bind(micros(now))
+    .bind(micros(crate::candidates::retention_until(now, 365)))
+    .execute(tx.conn())
+    .await
+    .expect("insert candidate");
+    tx.commit().await.expect("commit");
+    id
+}
+
+/// Anonymizes a candidate at `now` as erasure will: every PII field becomes null.
+pub async fn anonymize_candidate(
+    pool: &PgPool,
+    candidate_id: crate::ids::CandidateId,
+    now: jiff::Timestamp,
+) {
+    let mut tx = SystemTx::begin(pool).await.expect("begin");
+    sqlx::query(
+        "UPDATE candidates
+         SET full_name = NULL, email = NULL, phone = NULL,
+             anonymized_at = to_timestamp($2::float8 / 1000000)
+         WHERE id = $1",
+    )
+    .bind(candidate_id.as_uuid())
+    .bind(micros(now))
+    .execute(tx.conn())
+    .await
+    .expect("anonymize candidate");
+    tx.commit().await.expect("commit");
+}
+
+/// Runs `sql` with `$1` and `$2` bound in the transaction. Returns the rows affected, or the
+/// database's SQLSTATE and message. Lets a schema test try what no repository function does.
+pub async fn try_execute(
+    tx: &mut TenantTx,
+    sql: &str,
+    first: uuid::Uuid,
+    second: uuid::Uuid,
+) -> Result<u64, String> {
+    sqlx::query(sql)
+        .bind(first)
+        .bind(second)
+        .execute(tx.conn())
+        .await
+        .map(|result| result.rows_affected())
+        .map_err(|err| match &err {
+            sqlx::Error::Database(db) => {
+                format!("{}: {}", db.code().unwrap_or_default(), db.message())
+            }
+            other => other.to_string(),
+        })
+}

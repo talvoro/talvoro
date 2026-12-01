@@ -28,6 +28,8 @@ pub struct BusinessUnit {
     pub distance_unit: DistanceUnit,
     pub is_external_client: bool,
     pub branding_config: BrandingConfig,
+    /// The controller's privacy contact shown in notices, lowercased.
+    pub privacy_contact_email: Option<String>,
     pub archived_at: Option<Timestamp>,
     pub created_at: Timestamp,
 }
@@ -63,7 +65,7 @@ impl From<sqlx::Error> for WriteError {
 macro_rules! columns {
     () => {
         "id, name, country_code, tax_id, currency_code, distance_unit, is_external_client,
-       branding_config::text AS branding_config,
+       branding_config::text AS branding_config, privacy_contact_email,
        (extract(epoch FROM archived_at) * 1000000)::bigint AS archived_at,
        (extract(epoch FROM created_at) * 1000000)::bigint AS created_at"
     };
@@ -90,13 +92,13 @@ WHERE /*tenant*/organization_id = $1 AND id = $2"
 const INSERT: &str = "\
 INSERT INTO business_units (
     id, organization_id, name, country_code, tax_id, currency_code, distance_unit,
-    is_external_client, branding_config, created_at
-) VALUES ($2, $1, $3, $4, $5, $6, $7, $8, $9::jsonb, to_timestamp($10::float8 / 1000000))";
+    is_external_client, branding_config, privacy_contact_email, created_at
+) VALUES ($2, $1, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, to_timestamp($11::float8 / 1000000))";
 
 const UPDATE: &str = "\
 UPDATE business_units
 SET name = $3, country_code = $4, tax_id = $5, currency_code = $6, distance_unit = $7,
-    is_external_client = $8, branding_config = $9::jsonb
+    is_external_client = $8, branding_config = $9::jsonb, privacy_contact_email = $10
 WHERE /*tenant*/organization_id = $1 AND id = $2";
 
 const ARCHIVE: &str = "\
@@ -130,6 +132,7 @@ fn read(row: PgRow) -> Result<BusinessUnit, DbError> {
         is_external_client: row.try_get("is_external_client")?,
         branding_config: serde_json::from_str(&branding)
             .map_err(|_| DbError::Query(Box::new(UnknownValue("branding_config"))))?,
+        privacy_contact_email: row.try_get("privacy_contact_email")?,
         archived_at: archived_at.map(from_micros),
         created_at: from_micros(row.try_get("created_at")?),
     })
@@ -187,6 +190,7 @@ pub async fn create(
         .bind(unit.distance_unit.as_str())
         .bind(unit.is_external_client)
         .bind(branding_json(&unit.branding_config))
+        .bind(unit.privacy_contact_email.as_deref())
         .bind(micros(now))
         .execute(tx.conn())
         .await?;
@@ -211,6 +215,7 @@ pub async fn update(
         .bind(unit.distance_unit.as_str())
         .bind(unit.is_external_client)
         .bind(branding_json(&unit.branding_config))
+        .bind(unit.privacy_contact_email.as_deref())
         .execute(tx.conn())
         .await?;
     if result.rows_affected() == 0 {
