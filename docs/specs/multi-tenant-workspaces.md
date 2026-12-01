@@ -311,8 +311,16 @@ For an active user with that slug and email, an email goes through the shared `E
 | Operation | Permission | Notes |
 | :--- | :--- | :--- |
 | `GET /v1/llm-credentials` | `llm_credentials.manage` | `{ provider, base_url, model, embedding_model, api_key_set: bool, updated_at, updated_by }` or `404` when none. Never the key. |
-| `PUT /v1/llm-credentials` | `llm_credentials.manage` | Full configuration. `api_key` may be omitted to keep the stored one. When `SECRETS_ENCRYPTION_KEYS` is not set, it fails with `503 encryption-not-configured` and stores nothing, never plain text; the settings page shows the translated message. |
+| `PUT /v1/llm-credentials` | `llm_credentials.manage` | Full configuration. `api_key` may be omitted to keep the stored one, unless the endpoint changes (below). When `SECRETS_ENCRYPTION_KEYS` is not set, it fails with `503 encryption-not-configured` and stores nothing, never plain text; the settings page shows the translated message. |
 | `DELETE /v1/llm-credentials` | `llm_credentials.manage` | Removes it; the next gateway call for that organization fails `NotConfigured`. |
+
+**Changing the endpoint.** A stored key is only ever sent to the endpoint it was saved for. A `PUT` changes the endpoint when its `provider` differs from the stored one, or its `base_url` differs from the stored one after the normalization the save already applies (adding, removing, or changing `base_url` all count). On such a `PUT`:
+
+- with an `api_key`, the new key is stored, as for any save;
+- without one, when the new provider needs a key, it fails with `422 validation-failed`, pointer `/api_key`, code `api_key.required`, and nothing is stored;
+- without one, when the new provider needs no key (`ollama`), the save succeeds and the stored key is removed (`api_key_set: false`).
+
+A `PUT` that changes neither (for example only `model` or `embedding_model`) keeps the stored key when `api_key` is omitted. Without this rule, anyone with `llm_credentials.manage` could point `base_url` at a host they control and receive, on the next gateway call, the plaintext of a key the API never returns, or send one provider's key to another provider.
 
 `DbCredentialResolver` implements the shared core `CredentialResolver`: the organization's stored configuration, else `NotConfigured`. A stored key that fails to decrypt (for example a ciphertext copied from another organization's row) also gives `NotConfigured` and logs an event with the organization ID, never the value. When `LLM_CREDENTIALS_FALLBACK=env` is set, an organization without stored configuration uses the environment configuration (for single-company self-hosting); the default is no fallback.
 
@@ -405,6 +413,7 @@ The Board also decided on ADR 0003: **1a**, the API refuses superuser and `BYPAS
 | P8 | Session defaults: 12-hour idle timeout, 7-day absolute lifetime. |
 | P9 | Sign-in limits: 5 failures per (slug, email) and 50 failures per IP, per 15-minute window; successful sign-ins never count toward the per-IP limit. Password reset: 3 emails per (slug, email) and 20 requests per IP, per hour. |
 | P10 | Without `SECRETS_ENCRYPTION_KEYS`, the API still starts, and saving a BYOK key fails with `503 encryption-not-configured`. |
+| P11 | A stored BYOK key never follows an endpoint change: a `PUT` that changes `provider` or `base_url` must carry the key again, or, for a provider that needs no key, the stored key is removed (§7.9). |
 
 ### 10.3 Architecture (ADR 0003, CTO)
 
@@ -422,7 +431,7 @@ Dependencies cleared by the CTO: `argon2` (RustCrypto), `ring::aead` (already in
 
 ## 11. Slices and acceptance criteria
 
-Each slice is one ticket and one pull request. Order: **S1 → S2** (demoable sign-in in the browser), with S3 alongside S2 → S4 → S5 → S6 → S7 → S8a, S9a (backend) → S8b, S9b (frontend) → S10 → S11 (OIDC). S2s (the Board demo on staging) follows S2 and also waits for the maintainer-applied staging deployment change described in S2s. The backend engineer takes S1, then S3, then S4. Tickets are filed after ADR 0003 is merged.
+Each slice is one ticket and one pull request. Order: **S1 → S2** (demoable sign-in in the browser), with S3 alongside S2 → S4 → S5 → S6 → S7 → S8a, S9a, S9c (backend) → S8b, S9b (frontend) → S10 → S11 (OIDC). S2s (the Board demo on staging) follows S2 and also waits for the maintainer-applied staging deployment change described in S2s. The backend engineer takes S1, then S3, then S4. Tickets are filed after ADR 0003 is merged.
 
 ### S1. Tenant foundation, sign-in API, and first organization (backend only)
 
@@ -560,12 +569,23 @@ Depends on: S4.
 5. Without `SECRETS_ENCRYPTION_KEYS`, `PUT /v1/llm-credentials` with an `api_key` returns `503 encryption-not-configured`, and the table holds no row with the key in any form (test).
 6. **Proptest, zero cross-tenant access** extended to the credentials table.
 
+### S9c. Re-require the API key when the endpoint changes (backend only)
+
+Depends on: S9a. Added after S9a's review found that an omitted `api_key` kept the stored key across a `base_url` or `provider` change (§7.9, Changing the endpoint). No migration and no new error code.
+
+1. With a stored configuration, a `PUT /v1/llm-credentials` that changes `provider` or `base_url` (after normalization; added, removed, or changed) and omits `api_key` returns `422 validation-failed` with pointer `/api_key` and code `api_key.required` when the new provider needs a key, and the stored row is unchanged (test).
+2. The same change to a provider that needs no key (`ollama`) succeeds and removes the stored key: `GET` shows `api_key_set: false`, and the next gateway call receives no key (fake provider records the configuration it received) (test).
+3. The same change with a new `api_key` succeeds and stores the new key (test).
+4. A `PUT` that changes neither keeps the stored key when `api_key` is omitted: a change of `model` or `embedding_model` only, and a `base_url` that differs only in what normalization removes (surrounding spaces, a trailing slash) (test).
+5. The OpenAPI description of `PUT /v1/llm-credentials` states the rule, and the committed document is regenerated.
+
 ### S9b. AI provider settings page (frontend)
 
-Depends on: S5, and S9a merged (or its OpenAPI operations fixed in the committed document).
+Depends on: S5, S9a, and S9c merged (or their OpenAPI operations fixed in the committed document).
 
 1. `/settings/ai` shows the provider, base URL, models, and whether a key is set; saves and removes the configuration; the key field is write-only.
-2. Playwright E2E (`frontend/e2e/llm-credentials.spec.ts`): save a configuration, reload and see "key set" without the key, remove it; `en-US` and `pt-BR`, Light and Dark.
+2. When the user changes the provider or the base URL of a stored configuration, the key field becomes required for a provider that needs a key, and the page says that a new endpoint needs the key again; a `422 api_key.required` from the API shows on the key field, translated. Changing only a model keeps the stored key without asking.
+3. Playwright E2E (`frontend/e2e/llm-credentials.spec.ts`): save a configuration, reload and see "key set" without the key; change the base URL without a key and see the key required; remove the configuration; `en-US` and `pt-BR`, Light and Dark.
 
 ### S10. External-client PII masking and edition parity (EE backend)
 
@@ -604,6 +624,7 @@ Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its
 | S8a | `cargo test -p ats-api` (API key auth, cross-tenant proptest) | Backend only |
 | S8b | `frontend/e2e/api-keys.spec.ts` | Full (UI) |
 | S9a | `cargo test -p ats-core -p ats-api` (credential resolver, encryption, cross-tenant proptest) | Backend only |
+| S9c | `cargo test -p ats-core -p ats-api` (endpoint change re-requires the key) | Backend only |
 | S9b | `frontend/e2e/llm-credentials.spec.ts` | Full (UI) |
 | S10 | Community and Enterprise test runs (PII masking proptest, member directory integration tests, edition parity transcript over `ats-api` and `talvoro-ee`) | Backend only |
 | S11 | defined with the slice (OIDC, local test identity provider) | Full (UI) |
