@@ -80,6 +80,7 @@ name = "ats-api"
 version = "0.1.0"
 dependencies = [
  "ats-core",
+ "ats-diff-oracle",
  "ats-workers",
  "axum",
  "base64 0.22.1",
@@ -138,7 +139,14 @@ dependencies = [
 name = "ats-diff-oracle"
 version = "0.1.0"
 dependencies = [
- "ats-core",
+ "axum",
+ "jiff",
+ "proptest",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -147,12 +155,17 @@ version = "0.1.0"
 dependencies = [
  "ats-api",
  "ats-core",
+ "ats-diff-oracle",
  "axum",
  "http-body-util",
  "jiff",
+ "proptest",
  "serde_json",
+ "sqlx",
  "tokio",
  "tower",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

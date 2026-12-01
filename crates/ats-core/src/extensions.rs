@@ -3,7 +3,15 @@
 //! A binary passes one [`Extensions`] value to the shared command-line entry of `ats-api`: the
 //! Community binary passes [`Extensions::community`], and the Enterprise binary builds its own
 //! value. Every route is defined once and behaves according to this value, so both builds serve
-//! one API contract. The extension traits (SSO, PII masking) join this value in their slices.
+//! one API contract. The extension traits join this value in their slices: PII masking
+//! ([`pii::PiiMasker`]) now, SSO later.
+
+pub mod pii;
+
+use std::fmt;
+use std::sync::Arc;
+
+use pii::{CommunityMasker, PiiMasker};
 
 /// The build's edition, reported as `edition` in `Me`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -31,17 +39,29 @@ impl Edition {
 }
 
 /// The implementations a binary composes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Extensions {
     pub edition: Edition,
+    /// Masks the PII of people shown in a business unit (spec §9.1).
+    pub pii_masker: Arc<dyn PiiMasker>,
 }
 
 impl Extensions {
-    /// The Community Edition.
+    /// The Community Edition: no PII is masked, as no role that triggers masking can be granted.
     pub fn community() -> Self {
         Self {
             edition: Edition::Community,
+            pii_masker: Arc::new(CommunityMasker),
         }
+    }
+}
+
+impl fmt::Debug for Extensions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Extensions")
+            .field("edition", &self.edition)
+            .field("pii_masker", &self.pii_masker)
+            .finish()
     }
 }
 
@@ -54,5 +74,9 @@ mod tests {
         let extensions = Extensions::community();
         assert_eq!(extensions.edition.as_str(), "community");
         assert_eq!(extensions.edition.product_name(), crate::edition_name());
+        assert_eq!(
+            format!("{extensions:?}"),
+            "Extensions { edition: Community, pii_masker: CommunityMasker }"
+        );
     }
 }

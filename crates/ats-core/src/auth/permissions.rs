@@ -155,16 +155,35 @@ impl BusinessUnitRole {
         }
     }
 
-    /// Whether a build of `edition` grants this role, by invitation or assignment. No build
-    /// grants `client_reviewer` yet: it is an Enterprise role (spec §9.1), but until its PII
-    /// masking exists a client reviewer would read unmasked names and emails in the unit
-    /// member directory (§7.6). The masking slice lifts this for the Enterprise edition.
-    pub fn grantable_in(self, edition: Edition) -> bool {
-        match self {
-            Self::ClientReviewer => false,
-            _ => self.edition() == Edition::Community || edition == Edition::Enterprise,
+    /// The one rule for granting this role in a unit, by invitation, by assignment, or at the
+    /// acceptance of an invitation (spec §9.1): `client_reviewer` only in the Enterprise build
+    /// and only in an external-client unit, whose PII the Enterprise masker hides from it; every
+    /// other role in both editions and in every unit.
+    ///
+    /// The edition is checked first: the Community build refuses `client_reviewer` as an
+    /// Enterprise feature whatever the unit.
+    pub fn grantable_in(
+        self,
+        edition: Edition,
+        external_client_unit: bool,
+    ) -> Result<(), NotGrantable> {
+        if self.edition() == Edition::Enterprise && edition != Edition::Enterprise {
+            return Err(NotGrantable::EnterpriseOnly);
         }
+        if self == Self::ClientReviewer && !external_client_unit {
+            return Err(NotGrantable::NotExternalClient);
+        }
+        Ok(())
     }
+}
+
+/// Why a build does not grant a business unit role in a unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotGrantable {
+    /// The role is Enterprise only and this is the Community build: `403 enterprise-feature`.
+    EnterpriseOnly,
+    /// `client_reviewer` in a unit that is not an external client: `422 validation-failed`.
+    NotExternalClient,
 }
 
 /// What an API key may do (spec §5.5): organization-wide `admin`, or one business unit role in

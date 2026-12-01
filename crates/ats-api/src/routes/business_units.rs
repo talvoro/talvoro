@@ -8,6 +8,7 @@
 use ats_core::auth::permissions::{BusinessUnitRole, OrgPermission};
 use ats_core::business_units::{self, BrandingConfig, BusinessUnitDraft};
 use ats_core::country_packs::DistanceUnit;
+use ats_core::extensions::pii::{PiiField, PiiMasker, Viewer};
 use ats_core::ids::BusinessUnitId;
 use ats_core::repo;
 use ats_core::repo::business_units::{BusinessUnit, WriteError};
@@ -509,7 +510,10 @@ pub struct MemberBody {
     /// `null` when masked for the caller (listed in `masked_fields`).
     pub email: Option<String>,
     pub access: MemberAccess,
-    /// The fields masked for the caller. Always empty in the Community Edition.
+    /// The fields masked for the caller, written as `null`. Always empty in the Community
+    /// Edition; in the Enterprise Edition a `client_reviewer` of an external-client unit gets
+    /// `email` here and a `display_name` shortened to the given name and the last name's
+    /// initial.
     pub masked_fields: Vec<String>,
 }
 
@@ -548,7 +552,7 @@ fn access(access: repo::users::UnitAccess) -> MemberAccess {
 ///
 /// The active people who can act in the unit: owners and admins (`access: organization`) and
 /// users with a membership there (`access` is their role), by name. Needs `business_unit.read`
-/// in the unit.
+/// in the unit. Every person field passes through the build's PII masker.
 #[utoipa::path(
     get,
     path = "/v1/business-units/{business_unit_id}/members",
@@ -563,21 +567,66 @@ fn access(access: repo::users::UnitAccess) -> MemberAccess {
     ),
 )]
 pub async fn list_business_unit_members(
+    State(state): State<AppState>,
     scope: BusinessUnitScope,
 ) -> Result<Json<MemberList>, ApiError> {
     let mut tx = scope.ctx.tenant_tx().await?;
     let members = repo::users::members_of_unit(&mut tx, scope.business_unit.id).await?;
     tx.commit().await?;
+    let masker = PersonMasker {
+        masker: state.extensions.pii_masker.as_ref(),
+        viewer: scope.ctx.viewer(),
+        business_unit: scope.business_unit.id,
+    };
     Ok(Json(MemberList {
         members: members
             .into_iter()
-            .map(|(user, unit_access)| MemberBody {
-                user_id: user.id.as_uuid(),
-                display_name: Some(user.display_name),
-                email: Some(user.email),
-                access: access(unit_access),
-                masked_fields: Vec::new(),
+            .map(|(user, unit_access)| {
+                let mut masked_fields = Vec::new();
+                let display_name = masker.field(
+                    PiiField::FullName,
+                    "display_name",
+                    &user.display_name,
+                    &mut masked_fields,
+                );
+                let email = masker.field(PiiField::Email, "email", &user.email, &mut masked_fields);
+                MemberBody {
+                    user_id: user.id.as_uuid(),
+                    display_name,
+                    email,
+                    access: access(unit_access),
+                    masked_fields,
+                }
             })
             .collect(),
     }))
+}
+
+/// Passes the PII fields of the people shown in one business unit through the build's masker
+/// (spec §9.1), for one caller.
+struct PersonMasker<'a> {
+    masker: &'a dyn PiiMasker,
+    viewer: Viewer<'a>,
+    business_unit: BusinessUnitId,
+}
+
+impl PersonMasker<'_> {
+    /// The value to serialize as `name`: `None` when masked, with `name` added to
+    /// `masked_fields`.
+    fn field(
+        &self,
+        field: PiiField,
+        name: &'static str,
+        value: &str,
+        masked_fields: &mut Vec<String>,
+    ) -> Option<String> {
+        let view = self
+            .masker
+            .mask(self.viewer, self.business_unit, field, value)
+            .into_option();
+        if view.is_none() {
+            masked_fields.push(name.to_owned());
+        }
+        view
+    }
 }

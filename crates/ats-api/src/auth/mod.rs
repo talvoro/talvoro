@@ -15,6 +15,7 @@ use ats_core::auth::permissions::{
     AuthError, BusinessUnitFilter, BusinessUnitRole, OrgPermission, Permissions, UnitPermission,
 };
 use ats_core::auth::sessions::{self, SessionPrincipal, SessionToken};
+use ats_core::extensions::pii::Viewer;
 use ats_core::ids::{BusinessUnitId, OrganizationId, SessionId, UserId};
 use ats_core::repo;
 use ats_core::tenancy::TenantTx;
@@ -178,6 +179,11 @@ impl AuthContext {
         permission: UnitPermission,
     ) -> Result<(), AuthError> {
         self.permissions.require_in(business_unit, permission)
+    }
+
+    /// The caller as the PII masker sees it (spec §9.1): its business unit role per unit.
+    pub fn viewer(&self) -> Viewer<'_> {
+        Viewer::new(&self.memberships)
     }
 
     /// The business units the caller may read.

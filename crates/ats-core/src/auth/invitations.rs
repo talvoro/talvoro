@@ -174,8 +174,9 @@ pub struct Accepted {
 }
 
 /// The memberships an invitation still grants at acceptance: none for owners and admins, and
-/// for members those whose unit is still active, with a role the build grants and, for
-/// `client_reviewer`, a unit that is still an external client. A unit archived since the
+/// for members those whose unit is still active, with a role the build grants in that unit
+/// ([`BusinessUnitRole::grantable_in`]: `client_reviewer` only in the Enterprise build and in a
+/// unit that is still an external client). A unit archived since the
 /// invitation was sent refuses new memberships, so its membership is dropped rather than
 /// failing the acceptance.
 async fn grantable_memberships(
@@ -192,9 +193,7 @@ async fn grantable_memberships(
         let Some(unit) = repo::business_units::get(tx, unit_id).await? else {
             continue;
         };
-        let reviewer_allowed = role.grantable_in(edition)
-            && (role != BusinessUnitRole::ClientReviewer || unit.is_external_client);
-        if !unit.is_archived() && reviewer_allowed {
+        if !unit.is_archived() && role.grantable_in(edition, unit.is_external_client).is_ok() {
             granted.insert(unit_id, role);
         }
     }

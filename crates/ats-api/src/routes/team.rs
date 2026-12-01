@@ -6,15 +6,15 @@
 //! 1. every ID in the path and the body is resolved in the caller's organization: an ID of
 //!    another organization, or none at all, is `404 not-found`, whatever the caller's role;
 //! 2. the permission (`403 forbidden`);
-//! 3. the edition: a role the build does not grant (`client_reviewer`, in every build until its
-//!    PII masking exists) is `403 enterprise-feature`;
+//! 3. the edition: a role the build does not grant (`client_reviewer` in the Community build)
+//!    is `403 enterprise-feature`;
 //! 4. validation (`422 validation-failed`);
 //! 5. the organization's invariants (`409 conflict`).
 
 use std::collections::BTreeMap;
 
 use ats_core::auth::OrgRole;
-use ats_core::auth::permissions::BusinessUnitRole;
+use ats_core::auth::permissions::{BusinessUnitRole, NotGrantable};
 use ats_core::extensions::Edition;
 use ats_core::ids::BusinessUnitId;
 use ats_core::repo;
@@ -34,8 +34,8 @@ use crate::routes::roles::{unit_role, unit_role_name};
 pub struct MembershipBody {
     #[schema(value_type = String, format = "uuid")]
     pub business_unit_id: Uuid,
-    /// `client_reviewer` is Enterprise only, and only in an external-client unit. No build
-    /// grants it until its PII masking exists.
+    /// `client_reviewer` is Enterprise only, and only in an external-client unit, where the
+    /// Enterprise build masks the PII it reads.
     pub role: BusinessUnitRoleName,
 }
 
@@ -77,25 +77,27 @@ pub async fn resolve_memberships(
 
 impl ResolvedMemberships {
     /// Step 3: every requested role must be one `edition` grants (spec §9.1, see
-    /// [`BusinessUnitRole::grantable_in`]).
+    /// [`BusinessUnitRole::grantable_in`]). A role refused only because of its unit is left to
+    /// step 4.
     pub fn check_edition(&self, edition: Edition) -> Result<(), ApiError> {
-        if self
-            .items
-            .iter()
-            .all(|(_, role)| role.grantable_in(edition))
-        {
-            Ok(())
-        } else {
+        let enterprise_only = self.items.iter().any(|(unit, role)| {
+            role.grantable_in(edition, unit.is_external_client) == Err(NotGrantable::EnterpriseOnly)
+        });
+        if enterprise_only {
             Err(ApiError::EnterpriseFeature)
+        } else {
+            Ok(())
         }
     }
 
     /// Step 4: only `member` users have memberships, one per unit, never in an archived unit,
-    /// and `client_reviewer` only in an external-client unit. `pointer` is the JSON Pointer of
-    /// the membership array in the request body.
+    /// and each with a role `edition` grants in that unit: `client_reviewer` only in an
+    /// external-client unit ([`BusinessUnitRole::grantable_in`]). `pointer` is the JSON Pointer
+    /// of the membership array in the request body.
     pub fn validate(
         self,
         org_role: OrgRole,
+        edition: Edition,
         pointer: &str,
     ) -> Result<BTreeMap<BusinessUnitId, BusinessUnitRole>, Vec<FieldError>> {
         let mut errors = Vec::new();
@@ -125,7 +127,9 @@ impl ResolvedMemberships {
                     "The business unit is archived and takes no new memberships.",
                 ));
             }
-            if role == BusinessUnitRole::ClientReviewer && !unit.is_external_client {
+            if role.grantable_in(edition, unit.is_external_client)
+                == Err(NotGrantable::NotExternalClient)
+            {
                 errors.push(FieldError::with_code(
                     format!("{at}/role"),
                     "memberships.client_reviewer_not_external",
