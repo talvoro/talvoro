@@ -225,6 +225,56 @@
         ],
         "type": "object"
       },
+      "CountryPrivacyProfile": {
+        "description": "A country's privacy profile, without notice texts.",
+        "properties": {
+          "country_code": {
+            "description": "ISO 3166-1 alpha-2, such as `DE`.",
+            "type": "string"
+          },
+          "legal_hold_days": {
+            "description": "Days after last activity during which records must be kept. An erasure requested in this\nperiod is scheduled for its end.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notices": {
+            "description": "The privacy notice and one notice per consent purpose, in that order.",
+            "items": {
+              "$ref": "#/components/schemas/NoticeVersion"
+            },
+            "type": "array"
+          },
+          "pack_id": {
+            "description": "The country pack that holds the country's rules: `us`, `eu`, `br`, or `generic`.",
+            "type": "string"
+          },
+          "response_days": {
+            "$ref": "#/components/schemas/RightsResponseDays",
+            "description": "How many calendar days a request for each right may take to answer."
+          },
+          "retention": {
+            "$ref": "#/components/schemas/RetentionDays",
+            "description": "How long a candidate's data is kept after their last activity."
+          },
+          "talent_pool_validity_months": {
+            "description": "How many months a talent pool consent lasts before the candidate must renew it.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "country_code",
+          "pack_id",
+          "response_days",
+          "retention",
+          "legal_hold_days",
+          "talent_pool_validity_months",
+          "notices"
+        ],
+        "type": "object"
+      },
       "CreateBusinessUnit": {
         "additionalProperties": false,
         "description": "A new business unit.",
@@ -721,6 +771,78 @@
         ],
         "type": "object"
       },
+      "NoticeKindName": {
+        "description": "Which notice.",
+        "enum": [
+          "privacy",
+          "ai_scoring",
+          "interview_recording",
+          "talent_pool"
+        ],
+        "type": "string"
+      },
+      "NoticeLocaleHash": {
+        "description": "The identity of one notice text.",
+        "properties": {
+          "locale": {
+            "$ref": "#/components/schemas/NoticeLocaleName"
+          },
+          "sha256": {
+            "description": "The SHA-256 of the notice template in this locale, as 64 lowercase hex characters. It is\nthe same for every organization: placeholders are filled after hashing.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "locale",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "NoticeLocaleName": {
+        "description": "A locale every notice is written in.",
+        "enum": [
+          "en-US",
+          "pt-BR"
+        ],
+        "type": "string"
+      },
+      "NoticeVersion": {
+        "description": "The current version of one notice and the hash of its text in each locale.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/NoticeKindName",
+            "description": "`privacy`, or the consent purpose the notice is for."
+          },
+          "locales": {
+            "description": "One entry per locale, `en-US` first.",
+            "items": {
+              "$ref": "#/components/schemas/NoticeLocaleHash"
+            },
+            "type": "array"
+          },
+          "min_valid_version": {
+            "description": "For a purpose notice: a consent granted for an older version is not active. `null` for\nthe privacy notice, which no consent refers to.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "The current version.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "version",
+          "locales"
+        ],
+        "type": "object"
+      },
       "OrgRoleName": {
         "description": "An organization role.",
         "enum": [
@@ -950,6 +1072,61 @@
           "ready"
         ],
         "type": "string"
+      },
+      "RetentionDays": {
+        "description": "Retention after last activity, in days. Always `min_days <= default_days <= max_days`.",
+        "properties": {
+          "default_days": {
+            "description": "The retention of a business unit that has not chosen one.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_days": {
+            "description": "The longest retention a business unit may choose.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min_days": {
+            "description": "The shortest retention a business unit may choose.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "default_days",
+          "min_days",
+          "max_days"
+        ],
+        "type": "object"
+      },
+      "RightsResponseDays": {
+        "description": "Response deadlines per right, in calendar days.",
+        "properties": {
+          "erasure": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "export": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "review": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "export",
+          "erasure",
+          "review"
+        ],
+        "type": "object"
       },
       "RoleMatrix": {
         "description": "The built-in roles and what each may do. The same in both editions.",
@@ -2161,6 +2338,59 @@
           }
         },
         "summary": "List countries.",
+        "tags": [
+          "countries"
+        ]
+      }
+    },
+    "/v1/countries/{country_code}/privacy-profile": {
+      "get": {
+        "description": "The privacy rules of the country's pack: response deadlines per right, the retention rule,\nthe legal hold, the talent pool validity, and the current notice versions with their hashes,\nwithout notice texts. Needs no credential.",
+        "operationId": "getCountryPrivacyProfile",
+        "parameters": [
+          {
+            "description": "An officially assigned ISO 3166-1 alpha-2 code, uppercase, such as `DE`.",
+            "in": "path",
+            "name": "country_code",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CountryPrivacyProfile"
+                }
+              }
+            },
+            "description": "The country's privacy profile."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: not an assigned ISO 3166-1 alpha-2 code in uppercase."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Get a country's privacy profile.",
         "tags": [
           "countries"
         ]
@@ -3494,7 +3724,7 @@
       "name": "auth"
     },
     {
-      "description": "Country reference data: packs, regional defaults, and tax ID kinds.",
+      "description": "Country reference data: packs, regional defaults, tax ID kinds, and privacy profiles.",
       "name": "countries"
     },
     {

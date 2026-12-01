@@ -100,3 +100,33 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **BYOK credentials**: an organization's stored LLM provider configuration and encrypted key, read by the `DbCredentialResolver`.
 - **Member directory**: `GET /v1/business-units/{id}/members`, the people who can act in one business unit; the first response that applies PII masking.
 - **Edition parity transcript**: the committed request and response record that the Community and Enterprise builds must both reproduce.
+
+## Privacy and AI audit
+
+- **Candidate**: a person being considered for a role, owned by one business unit; the data subject of every privacy operation.
+- **Consent purpose**: one of `ai_scoring`, `interview_recording`, or `talent_pool`; each needs the candidate's own opt-in.
+- **Consent ledger (`privacy_consents`)**: the append-only record of every consent grant, withdrawal, and expiry, with the notice the candidate saw.
+- **Active consent**: a grant that is the latest ledger entry for its candidate and purpose, not expired, for a notice version still valid, on a candidate not anonymized.
+- **Consent receipt**: the record a candidate can keep of one consent action, including the exact notice text.
+- **Notice**: a versioned, hashed, candidate-facing text in a Country Pack: the privacy notice or a purpose notice.
+- **Privacy profile**: a Country Pack's privacy rules: notices, rights deadlines, retention rule, legal hold, and talent pool validity.
+- **Effective privacy profile**: the combination of the business unit's and the candidate's country's privacy profiles that governs one candidate.
+- **Consent guard**: `require_active_consent`, the check every AI path passes before it uses a candidate's data.
+- **Consent proof**: the value the consent guard returns, bound to its transaction, which an AI path must hold to read candidate data for AI and to store an AI result.
+- **Consent ticket**: an owned copy of a consent proof's identity that authorizes one AI gateway call with candidate data, between the read and the commit.
+- **AI audit log (`ai_scoring_audit_logs`)**: the append-only, hash-chained record of every AI operation on a candidate's data, without PII.
+- **AI audit payload**: the erasable outcome of one AI evaluation, kept next to its AI audit log row and deleted by erasure.
+- **Hash chain**: the link from each AI audit row to the previous one of its organization by hash, so a changed, removed, or inserted row is detectable.
+- **Candidate data provider**: a module's registered export and erase functions for the tables where it stores candidate data.
+- **Compliance audit trail (`audit_logs`)**: the append-only record of privacy-relevant actions by staff, candidates, and the system.
+- **Privacy portal**: the candidate's self-service pages at `/privacy/{organization_slug}`, reached by magic link.
+- **Magic link**: a single-use, 24-hour email link that opens a portal session for one candidate.
+- **Portal session**: a candidate's sign-in to the privacy portal, separate from staff sessions.
+- **Privacy request**: an export, erasure, human review, or dispute request, with a due date from the effective profile.
+- **Human review request**: a candidate's request that a person review an AI evaluation about them.
+- **Dispute**: a candidate's statement that data held about them is wrong.
+- **Anonymization (erasure)**: removing every piece of a candidate's PII while keeping the rows that counts depend on.
+- **Legal hold**: the period a Country Pack requires records to be kept; erasure requested during it is scheduled for its end.
+- **Retention sweeper**: the daily job that expires consents, runs scheduled erasures, and anonymizes candidates past their retention date.
+- **PII canary**: a unique marker string placed in every PII field in tests, to prove that erasure leaves no copy behind.
+- **Compliance export pack**: an Enterprise export for a data protection officer or a regulation (the EU AI Act now; FCRA with the background check epic).

@@ -131,6 +131,9 @@ fn plans(method: &str, path: &str, own: &Tenant, target: &Tenant, n: u32) -> Opt
         ("get", "/readyz") => vec![Plan::own("GET", "/readyz", None)],
         ("get", "/openapi.json") => vec![Plan::own("GET", "/openapi.json", None)],
         ("get", "/v1/countries") => vec![Plan::own("GET", "/v1/countries", None)],
+        ("get", "/v1/countries/{country_code}/privacy-profile") => {
+            vec![Plan::own("GET", "/v1/countries/DE/privacy-profile", None)]
+        }
         ("get", "/v1/files/{token}") => {
             vec![Plan::own("GET", format!("/v1/files/{}", target.id), None)]
         }

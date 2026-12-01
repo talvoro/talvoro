@@ -14,8 +14,11 @@ mod checksums;
 #[cfg(test)]
 mod tests;
 
+mod privacy;
+
 use std::sync::LazyLock;
 
+use super::privacy::PrivacyProfile;
 use super::{CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject};
 
 impl TaxIdKind {
@@ -74,6 +77,10 @@ impl CountryPack for EuPack {
 
     fn countries(&self) -> &'static [CountryCode] {
         &COUNTRIES
+    }
+
+    fn privacy_profile(&self, _country: CountryCode) -> PrivacyProfile {
+        privacy::privacy_profile()
     }
 
     fn tax_id_kinds(&self, country: CountryCode) -> &'static [TaxIdKind] {

@@ -11,6 +11,9 @@
 //! are all identical is rejected with `InvalidValue`, also when its check digits match (for
 //! example `111.111.111-11`).
 
+mod privacy;
+
+use super::privacy::PrivacyProfile;
 use super::{CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject};
 
 #[cfg(test)]
@@ -38,6 +41,10 @@ impl CountryPack for BrPack {
 
     fn countries(&self) -> &'static [CountryCode] {
         &COUNTRIES
+    }
+
+    fn privacy_profile(&self, _country: CountryCode) -> PrivacyProfile {
+        privacy::privacy_profile()
     }
 
     fn tax_id_kinds(&self, country: CountryCode) -> &'static [TaxIdKind] {

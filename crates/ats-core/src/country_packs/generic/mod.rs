@@ -4,8 +4,11 @@
 //! organization tax ID is free text: 1 to 32 characters after normalization, `A`–`Z` and `0`–`9`
 //! only, with no checksum. There is no person tax ID.
 
+mod privacy;
+
 use std::sync::LazyLock;
 
+use super::privacy::PrivacyProfile;
 use super::{
     CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject, dedicated_packs,
 };
@@ -40,6 +43,10 @@ impl CountryPack for GenericPack {
 
     fn countries(&self) -> &'static [CountryCode] {
         &COUNTRIES
+    }
+
+    fn privacy_profile(&self, _country: CountryCode) -> PrivacyProfile {
+        privacy::privacy_profile()
     }
 
     fn tax_id_kinds(&self, country: CountryCode) -> &'static [TaxIdKind] {

@@ -284,6 +284,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/countries/{country_code}/privacy-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a country's privacy profile.
+         * @description The privacy rules of the country's pack: response deadlines per right, the retention rule,
+         *     the legal hold, the talent pool validity, and the current notice versions with their hashes,
+         *     without notice texts. Needs no credential.
+         */
+        get: operations["getCountryPrivacyProfile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/files/{token}": {
         parameters: {
             query?: never;
@@ -700,6 +722,30 @@ export interface components {
             /** @description In alphabetical order of `code`. */
             countries: components["schemas"]["Country"][];
         };
+        /** @description A country's privacy profile, without notice texts. */
+        CountryPrivacyProfile: {
+            /** @description ISO 3166-1 alpha-2, such as `DE`. */
+            country_code: string;
+            /**
+             * Format: int32
+             * @description Days after last activity during which records must be kept. An erasure requested in this
+             *     period is scheduled for its end.
+             */
+            legal_hold_days: number;
+            /** @description The privacy notice and one notice per consent purpose, in that order. */
+            notices: components["schemas"]["NoticeVersion"][];
+            /** @description The country pack that holds the country's rules: `us`, `eu`, `br`, or `generic`. */
+            pack_id: string;
+            /** @description How many calendar days a request for each right may take to answer. */
+            response_days: components["schemas"]["RightsResponseDays"];
+            /** @description How long a candidate's data is kept after their last activity. */
+            retention: components["schemas"]["RetentionDays"];
+            /**
+             * Format: int32
+             * @description How many months a talent pool consent lasts before the candidate must renew it.
+             */
+            talent_pool_validity_months: number;
+        };
         /** @description A new business unit. */
         CreateBusinessUnit: {
             branding_config?: null | components["schemas"]["BrandingConfigBody"];
@@ -887,6 +933,43 @@ export interface components {
             role: components["schemas"]["BusinessUnitRoleName"];
         };
         /**
+         * @description Which notice.
+         * @enum {string}
+         */
+        NoticeKindName: "privacy" | "ai_scoring" | "interview_recording" | "talent_pool";
+        /** @description The identity of one notice text. */
+        NoticeLocaleHash: {
+            locale: components["schemas"]["NoticeLocaleName"];
+            /**
+             * @description The SHA-256 of the notice template in this locale, as 64 lowercase hex characters. It is
+             *     the same for every organization: placeholders are filled after hashing.
+             */
+            sha256: string;
+        };
+        /**
+         * @description A locale every notice is written in.
+         * @enum {string}
+         */
+        NoticeLocaleName: "en-US" | "pt-BR";
+        /** @description The current version of one notice and the hash of its text in each locale. */
+        NoticeVersion: {
+            /** @description `privacy`, or the consent purpose the notice is for. */
+            kind: components["schemas"]["NoticeKindName"];
+            /** @description One entry per locale, `en-US` first. */
+            locales: components["schemas"]["NoticeLocaleHash"][];
+            /**
+             * Format: int32
+             * @description For a purpose notice: a consent granted for an older version is not active. `null` for
+             *     the privacy notice, which no consent refers to.
+             */
+            min_valid_version?: number | null;
+            /**
+             * Format: int32
+             * @description The current version.
+             */
+            version: number;
+        };
+        /**
          * @description An organization role.
          * @enum {string}
          */
@@ -981,6 +1064,33 @@ export interface components {
         };
         /** @enum {string} */
         ReadyStatus: "ready";
+        /** @description Retention after last activity, in days. Always `min_days <= default_days <= max_days`. */
+        RetentionDays: {
+            /**
+             * Format: int32
+             * @description The retention of a business unit that has not chosen one.
+             */
+            default_days: number;
+            /**
+             * Format: int32
+             * @description The longest retention a business unit may choose.
+             */
+            max_days: number;
+            /**
+             * Format: int32
+             * @description The shortest retention a business unit may choose.
+             */
+            min_days: number;
+        };
+        /** @description Response deadlines per right, in calendar days. */
+        RightsResponseDays: {
+            /** Format: int32 */
+            erasure: number;
+            /** Format: int32 */
+            export: number;
+            /** Format: int32 */
+            review: number;
+        };
         /** @description The built-in roles and what each may do. The same in both editions. */
         RoleMatrix: {
             /** @description One per membership, for `member` users only. */
@@ -1879,6 +1989,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CountryList"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getCountryPrivacyProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description An officially assigned ISO 3166-1 alpha-2 code, uppercase, such as `DE`. */
+                country_code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The country's privacy profile. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CountryPrivacyProfile"];
+                };
+            };
+            /** @description Not Found: not an assigned ISO 3166-1 alpha-2 code in uppercase. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
             /** @description Internal Error: the server could not complete the request. */

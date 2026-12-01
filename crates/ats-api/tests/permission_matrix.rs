@@ -46,6 +46,9 @@ fn requirement(
         ("get", "/readyz") => (Nothing, "GET", "/readyz", None),
         ("get", "/openapi.json") => (Nothing, "GET", "/openapi.json", None),
         ("get", "/v1/countries") => (Nothing, "GET", "/v1/countries", None),
+        ("get", "/v1/countries/{country_code}/privacy-profile") => {
+            (Nothing, "GET", "/v1/countries/BR/privacy-profile", None)
+        }
         ("get", "/v1/files/{token}") => (Nothing, "GET", "/v1/files/unknown-token", None),
         ("post", "/v1/auth/sessions") => (
             Nothing,
