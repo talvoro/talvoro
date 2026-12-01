@@ -26,8 +26,9 @@ use ats_core::portal::throttle::PortalLinkThrottle;
 use ats_core::portal::{message_domain, open_path};
 use ats_core::privacy::audit::{LinkReason, TraceId};
 use ats_core::privacy::consents::{ConsentState, ConsentStatus};
-use axum::extract::{Path, State};
+use axum::extract::{FromRequestParts, Path, State};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, SET_COOKIE};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
@@ -360,12 +361,20 @@ fn audit_trace_id(request_id: &Option<Extension<RequestId>>) -> Option<TraceId> 
     TraceId::parse(trace_id(request_id))
 }
 
-/// A portal request never carries a Bearer key (ADR 0004 §6).
-fn refuse_authorization(headers: &HeaderMap) -> Result<(), ApiError> {
-    if headers.contains_key(AUTHORIZATION) {
-        return Err(ApiError::Unauthenticated);
+/// Refuses a request with an `Authorization` header: a portal request never carries a Bearer key
+/// (ADR 0004 §6). An extractor from the request parts, so it answers before the body is read and
+/// a Bearer key gets `401` whatever the body.
+pub struct NoAuthorization;
+
+impl<S: Send + Sync> FromRequestParts<S> for NoAuthorization {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        if parts.headers.contains_key(AUTHORIZATION) {
+            return Err(ApiError::Unauthenticated);
+        }
+        Ok(Self)
     }
-    Ok(())
 }
 
 /// Request a privacy portal link.
@@ -400,10 +409,9 @@ pub async fn request_portal_link(
     State(state): State<AppState>,
     request_id: Option<Extension<RequestId>>,
     ClientIp(client_ip): ClientIp,
-    headers: HeaderMap,
+    _: NoAuthorization,
     ApiJson(request): ApiJson<PortalLinkRequest>,
 ) -> Result<StatusCode, ApiError> {
-    refuse_authorization(&headers)?;
     let trace = trace_id(&request_id).to_owned();
     let email = validate::email(&request.email).map_err(|reason| {
         ApiError::Validation(vec![invalid_field(
@@ -558,10 +566,9 @@ pub async fn request_portal_link(
 pub async fn create_portal_session(
     State(state): State<AppState>,
     request_id: Option<Extension<RequestId>>,
-    headers: HeaderMap,
+    _: NoAuthorization,
     ApiJson(request): ApiJson<PortalSessionRequest>,
 ) -> Result<Response, ApiError> {
-    refuse_authorization(&headers)?;
     let trace = trace_id(&request_id).to_owned();
     let token = LinkToken::parse(&request.token).ok_or(ApiError::InvalidToken)?;
     let now = state.clock.now();

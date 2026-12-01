@@ -1,0 +1,717 @@
+//! ATS-002 S3 AC 2, 3, 4, and 6: privacy portal sign-in by magic link (consent and privacy spec
+//! §7.3, decisions B1 and P9; ADR 0004 §6).
+//!
+//! - AC 2: the link arrives in Mailpit (found by the Message-ID Talvoro stored on the link) with
+//!   its token in the fragment; it opens one session, once, for 24 hours; sessions end after 30
+//!   minutes idle or 2 hours, on the injectable clock; every unsafe portal request needs the
+//!   public `Origin`; two concurrent redemptions of one token open exactly one session.
+//! - AC 3 (B1): every link request answers the same, whatever the account, before any lookup or
+//!   email; no log line names the email; the address counter counts submitted values.
+//! - AC 4: creating a candidate emails the privacy notice with a working link.
+//! - AC 6: a portal session never opens a staff route, a staff session never opens a portal
+//!   route, and a portal request with a Bearer key is refused, over every documented operation.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use ats_api::openapi;
+use ats_core::email::{
+    BoxFuture, EmailError, EmailSender, OutboundEmail, RecordingEmailSender, SentEmail,
+};
+use ats_core::portal::throttle::address_counter_key;
+use ats_core::testing;
+use axum::body::Body;
+use axum::http::Request;
+use common::portal::{
+    create_candidate, open_path, portal_call, portal_request, redeem, request_link,
+};
+use common::team::{MAIL_WAIT, MailpitSender, Org, link_token, org};
+use common::{AuthApp, CapturedLogs, TestResponse};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, Semaphore};
+
+/// A distinct client address per request, so the per-IP limit never answers instead.
+fn next_peer() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    format!("203.0.{}.{}", (n >> 8) & 255, n & 255)
+}
+
+fn unique_email(prefix: &str) -> String {
+    format!("{prefix}-{}@example.com", uuid::Uuid::new_v4().simple())
+}
+
+/// A candidate of `unit`, created through the staff API.
+async fn candidate(
+    app: &AuthApp,
+    org: &Org,
+    unit: ats_core::ids::BusinessUnitId,
+    email: &str,
+) -> String {
+    let response = create_candidate(
+        app,
+        &org.owner_token,
+        unit,
+        json!({ "full_name": "Ana Souza", "email": email }),
+    )
+    .await;
+    assert_eq!(response.status, 201, "{}", response.text);
+    response.json()["id"].as_str().unwrap().to_owned()
+}
+
+/// The link token of the last message a recording sender stored.
+fn last_token(sender: &RecordingEmailSender, slug: &str) -> String {
+    common::team::recorded_token(sender, &open_path(slug))
+}
+
+#[tokio::test]
+async fn a_link_arrives_by_its_message_id_and_opens_one_session_once() {
+    let sender = MailpitSender::new();
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let email = unique_email("ana");
+    let id = candidate(&app, &acme, acme.unit, &email).await;
+
+    let response = request_link(&app, " ACME ", &email.to_uppercase(), &next_peer()).await;
+    assert_eq!(response.status, 202, "{}", response.text);
+    assert_eq!(response.text, "");
+    let (message_id, to) = sender.sent().pop().expect("the link email");
+    assert_eq!(to, email);
+    let message = sender
+        .mailpit
+        .find_by_message_id(&message_id, MAIL_WAIT)
+        .await;
+    assert_eq!(message.subject, "Your privacy portal link for acme Inc.");
+    assert_eq!(message.message_id, message_id);
+    // The Message-ID is the one Talvoro generated and stored on the link (the evidence).
+    let links = testing::snapshot(&app.pool, "portal_links").await;
+    assert!(
+        links.iter().any(|row| row.contains(&message_id)),
+        "{links:?}"
+    );
+    assert!(message_id.ends_with("@ats.talvoro.test"), "{message_id}");
+    let token = link_token(&message.text, &open_path("acme"));
+
+    let opened = redeem(&app.router, &token).await;
+    assert_eq!(opened.status, 200, "{}", opened.text);
+    let cookie = opened.portal_cookie();
+    assert_eq!(
+        opened.set_cookie(),
+        format!("__Host-talvoro_portal={cookie}; HttpOnly; Secure; SameSite=Lax; Path=/")
+    );
+    let me = opened.json();
+    assert_eq!(me["candidate"]["email"], email);
+    assert_eq!(me["candidate"]["full_name"], "Ana Souza");
+    assert_eq!(me["controller"]["organization_name"], "acme Inc.");
+    assert_eq!(me["controller"]["country_code"], "BR");
+    assert_eq!(me["profile"]["response_days"]["export"], 15);
+    for purpose in ["ai_scoring", "interview_recording", "talent_pool"] {
+        assert_eq!(me["consents"][purpose]["status"], "none", "{purpose}");
+        assert_eq!(me["notices"][purpose]["version"], 1, "{purpose}");
+    }
+    assert!(
+        me["notices"]["privacy"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("acme Inc.")
+    );
+    assert_eq!(me["ai_evaluations"], json!([]));
+    assert_eq!(me["requests"], json!([]));
+    let read = portal_call(&app.router, "GET", "/v1/portal/me", &cookie, None).await;
+    assert_eq!(read.status, 200, "{}", read.text);
+    assert_eq!(read.json()["candidate"]["email"], email);
+
+    // Single use.
+    let again = redeem(&app.router, &token).await;
+    common::team::assert_problem(&again, 400, "invalid-token");
+
+    // `portal.signed_in` names the candidate and the session only.
+    let trail = testing::snapshot(&app.pool, "audit_logs").await;
+    let signed_in: Vec<_> = trail
+        .iter()
+        .filter(|row| row.contains("portal.signed_in"))
+        .collect();
+    assert_eq!(signed_in.len(), 1, "{trail:?}");
+    assert!(signed_in[0].contains(&id));
+
+    // Sign-out ends the session and clears the cookie.
+    let out = common::send(
+        &app.router,
+        portal_request(
+            "DELETE",
+            "/v1/portal/sessions/current",
+            Some(&cookie),
+            None,
+            common::PEER,
+        ),
+    )
+    .await;
+    assert_eq!(out.status, 204, "{}", out.text);
+    assert!(out.set_cookie().contains("Max-Age=0"));
+    let gone = portal_call(&app.router, "GET", "/v1/portal/me", &cookie, None).await;
+    common::team::assert_problem(&gone, 401, "unauthenticated");
+}
+
+#[tokio::test]
+async fn creating_a_candidate_emails_the_privacy_notice_with_a_working_link() {
+    let sender = MailpitSender::new();
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let email = unique_email("notice");
+    let response = create_candidate(
+        &app,
+        &acme.owner_token,
+        acme.unit,
+        json!({ "full_name": "Ana Souza", "email": email, "locale": "pt-BR" }),
+    )
+    .await;
+    assert_eq!(response.status, 201, "{}", response.text);
+    let id = response.json()["id"].as_str().unwrap().to_owned();
+
+    let (message_id, to) = sender.sent().pop().expect("the privacy notice");
+    assert_eq!(to, email);
+    let message = sender
+        .mailpit
+        .find_by_message_id(&message_id, MAIL_WAIT)
+        .await;
+    assert_eq!(
+        message.subject,
+        "Como acme Inc. trata os seus dados pessoais"
+    );
+    // The `br` pack's privacy notice in the candidate's locale, filled for this controller.
+    assert!(
+        message.text.contains("Aviso de privacidade"),
+        "{}",
+        message.text
+    );
+    let token = link_token(&message.text, &open_path("acme"));
+    let opened = redeem(&app.router, &token).await;
+    assert_eq!(opened.status, 200, "{}", opened.text);
+    assert_eq!(opened.json()["candidate"]["locale"], "pt-BR");
+
+    let trail = testing::snapshot(&app.pool, "audit_logs").await;
+    let sent: Vec<_> = trail
+        .iter()
+        .filter(|row| row.contains("portal.link_sent") && row.contains("privacy_notice"))
+        .collect();
+    assert_eq!(sent.len(), 1, "{trail:?}");
+    assert!(sent[0].contains(&id));
+}
+
+#[tokio::test]
+async fn links_last_24_hours_and_sessions_follow_the_clock() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let email = unique_email("clock");
+    candidate(&app, &acme, acme.unit, &email).await;
+
+    // A link 24 hours old no longer works.
+    request_link(&app, "acme", &email, &next_peer()).await;
+    let expired = last_token(&sender, "acme");
+    app.clock.advance(Duration::from_secs(24 * 3600));
+    common::team::assert_problem(&redeem(&app.router, &expired).await, 400, "invalid-token");
+
+    // 30 minutes without use end a session; use extends it.
+    request_link(&app, "acme", &email, &next_peer()).await;
+    let cookie = redeem(&app.router, &last_token(&sender, "acme"))
+        .await
+        .portal_cookie();
+    let me = |cookie: String| {
+        let router = app.router.clone();
+        async move {
+            portal_call(&router, "GET", "/v1/portal/me", &cookie, None)
+                .await
+                .status
+        }
+    };
+    app.clock.advance(Duration::from_secs(29 * 60));
+    assert_eq!(me(cookie.clone()).await, 200);
+    app.clock.advance(Duration::from_secs(29 * 60));
+    assert_eq!(me(cookie.clone()).await, 200);
+    app.clock.advance(Duration::from_secs(30 * 60));
+    assert_eq!(me(cookie.clone()).await, 401);
+
+    // 2 hours end a session however active.
+    request_link(&app, "acme", &email, &next_peer()).await;
+    let cookie = redeem(&app.router, &last_token(&sender, "acme"))
+        .await
+        .portal_cookie();
+    for _ in 0..4 {
+        app.clock.advance(Duration::from_secs(29 * 60));
+        assert_eq!(me(cookie.clone()).await, 200);
+    }
+    app.clock.advance(Duration::from_secs(5 * 60));
+    assert_eq!(me(cookie.clone()).await, 401);
+}
+
+#[tokio::test]
+async fn two_concurrent_redemptions_of_one_token_open_exactly_one_session() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let email = unique_email("race");
+    let id = candidate(&app, &acme, acme.unit, &email).await;
+    request_link(&app, "acme", &email, &next_peer()).await;
+    let token = last_token(&sender, "acme");
+
+    // Hold the link's row so both redemptions reach it before either can use it.
+    let mut holder = testing::tenant_tx(&app.pool, acme.id).await;
+    let candidate_id = uuid::Uuid::parse_str(&id).unwrap();
+    testing::try_execute(
+        &mut holder,
+        "SELECT 1 FROM portal_links WHERE organization_id = $1 AND candidate_id = $2
+           AND used_at IS NULL FOR UPDATE",
+        acme.id.as_uuid(),
+        candidate_id,
+    )
+    .await
+    .expect("lock the link");
+    let pid = testing::backend_pid(&mut holder).await;
+    let racers: Vec<_> = (0..2)
+        .map(|_| {
+            let router = app.router.clone();
+            let token = token.clone();
+            tokio::spawn(async move { redeem(&router, &token).await.status.as_u16() })
+        })
+        .collect();
+    testing::until_waiters_on(&app.pool, pid, 2).await;
+    holder.commit().await.unwrap();
+    let mut statuses = Vec::new();
+    for racer in racers {
+        statuses.push(racer.await.unwrap());
+    }
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 400]);
+    let sessions = testing::snapshot(&app.pool, "portal_sessions").await;
+    assert_eq!(
+        sessions.iter().filter(|row| row.contains(&id)).count(),
+        1,
+        "{sessions:?}"
+    );
+}
+
+#[tokio::test]
+async fn every_unsafe_portal_request_needs_the_public_origin() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let email = unique_email("csrf");
+    candidate(&app, &acme, acme.unit, &email).await;
+    request_link(&app, "acme", &email, &next_peer()).await;
+    let token = last_token(&sender, "acme");
+    let sent_before = sender.sent().len();
+
+    let without_origin = |method: &str, uri: &str, cookie: Option<&str>, body: Option<Value>| {
+        let mut builder = Request::builder()
+            .method(axum::http::Method::from_bytes(method.as_bytes()).unwrap())
+            .uri(uri)
+            .header("content-type", "application/json");
+        if let Some(cookie) = cookie {
+            builder = builder.header("cookie", format!("__Host-talvoro_portal={cookie}"));
+        }
+        let request = builder
+            .body(Body::from(body.unwrap_or(json!({})).to_string()))
+            .unwrap();
+        common::from_peer(request, &next_peer())
+    };
+    let link = common::send(
+        &app.router,
+        without_origin(
+            "POST",
+            "/v1/portal/links",
+            None,
+            Some(json!({ "organization_slug": "acme", "email": email })),
+        ),
+    )
+    .await;
+    common::team::assert_problem(&link, 403, "csrf-rejected");
+    app.background.idle().await;
+    assert_eq!(sender.sent().len(), sent_before, "nothing was sent");
+    let session = common::send(
+        &app.router,
+        without_origin(
+            "POST",
+            "/v1/portal/sessions",
+            None,
+            Some(json!({ "token": token })),
+        ),
+    )
+    .await;
+    common::team::assert_problem(&session, 403, "csrf-rejected");
+
+    // The link still works; the session's unsafe requests need the origin too.
+    let cookie = redeem(&app.router, &token).await.portal_cookie();
+    for (method, uri, body) in [
+        (
+            "PUT",
+            "/v1/portal/consents/ai_scoring",
+            Some(json!({ "action": "withdraw", "notice_version": 1, "notice_sha256": "x" })),
+        ),
+        ("DELETE", "/v1/portal/sessions/current", None),
+    ] {
+        let response = common::send(
+            &app.router,
+            without_origin(method, uri, Some(&cookie), body),
+        )
+        .await;
+        common::team::assert_problem(&response, 403, "csrf-rejected");
+    }
+    let still = portal_call(&app.router, "GET", "/v1/portal/me", &cookie, None).await;
+    assert_eq!(still.status, 200, "{}", still.text);
+}
+
+#[tokio::test]
+async fn link_requests_are_limited_per_client_address() {
+    let app = AuthApp::with_email(Arc::new(RecordingEmailSender::new())).await;
+    let peer = next_peer();
+    for _ in 0..20 {
+        let response = request_link(&app, "nobody", &unique_email("x"), &peer).await;
+        assert_eq!(response.status, 202, "{}", response.text);
+    }
+    let limited = request_link(&app, "nobody", &unique_email("x"), &peer).await;
+    common::team::assert_problem(&limited, 429, "rate-limited");
+    assert!(limited.headers.contains_key("retry-after"));
+    let other = request_link(&app, "nobody", &unique_email("x"), &next_peer()).await;
+    assert_eq!(other.status, 202);
+}
+
+/// The response with its headers apart from `Date` and the trace ID.
+fn comparable(response: &TestResponse) -> (u16, BTreeMap<String, String>, String) {
+    let headers = response
+        .headers
+        .iter()
+        .filter(|(name, _)| !matches!(name.as_str(), "date" | "x-request-id"))
+        .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+        .collect();
+    (response.status.as_u16(), headers, response.text.clone())
+}
+
+/// AC 3: five cases, one answer, and no log line with an email.
+#[tokio::test]
+async fn every_link_request_answers_the_same_whatever_the_account() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let second_unit = testing::create_business_unit(&app.pool, acme.id, "Acme Two").await;
+    let anonymized = unique_email("gone");
+    let shared = unique_email("shared");
+    let limited = unique_email("limited");
+    let unknown = unique_email("unknown");
+    let gone_id = candidate(&app, &acme, acme.unit, &anonymized).await;
+    testing::anonymize_candidate(
+        &app.pool,
+        ats_core::ids::CandidateId::from_uuid(uuid::Uuid::parse_str(&gone_id).unwrap()),
+        common::start_time(),
+    )
+    .await;
+    candidate(&app, &acme, acme.unit, &shared).await;
+    candidate(&app, &acme, second_unit, &shared).await;
+    candidate(&app, &acme, acme.unit, &limited).await;
+    for _ in 0..3 {
+        request_link(&app, "acme", &limited, &next_peer()).await;
+    }
+    let sent_before = sender.sent().len();
+
+    let logs = CapturedLogs::default();
+    let responses = {
+        let _guard = logs.install();
+        let mut responses = Vec::new();
+        for (slug, email) in [
+            ("nobody", unknown.as_str()),
+            ("acme", unknown.as_str()),
+            ("acme", anonymized.as_str()),
+            ("acme", shared.as_str()),
+            ("acme", limited.as_str()),
+        ] {
+            responses.push(request_link(&app, slug, email, &next_peer()).await);
+        }
+        responses
+    };
+    let first = comparable(&responses[0]);
+    assert_eq!(first.0, 202);
+    assert_eq!(first.2, "");
+    for response in &responses {
+        assert_eq!(comparable(response), first);
+    }
+    // Only the shared address got links: one per unit.
+    let sent = sender.sent();
+    let new: Vec<String> = sent[sent_before..]
+        .iter()
+        .map(|r| r.email.to()[0].address().to_owned())
+        .collect();
+    assert_eq!(new, [shared.clone(), shared.clone()]);
+
+    let logs = logs.contents();
+    assert!(logs.contains("portal.link.requested"), "{logs}");
+    for email in [&unknown, &anonymized, &shared, &limited] {
+        assert!(
+            !logs.contains(email.as_str()),
+            "a log line names {email}:\n{logs}"
+        );
+        let local = email.split('@').next().unwrap();
+        assert!(!logs.contains(local), "a log line names {local}:\n{logs}");
+    }
+}
+
+/// Waits on a test-controlled gate before sending, and says when a send began.
+struct GatedSender {
+    gate: Semaphore,
+    entered: Notify,
+    inner: RecordingEmailSender,
+}
+
+impl EmailSender for GatedSender {
+    fn send(&self, email: OutboundEmail) -> BoxFuture<'_, Result<SentEmail, EmailError>> {
+        Box::pin(async move {
+            self.entered.notify_one();
+            let _permit = self.gate.acquire().await.expect("the gate stays open");
+            self.inner.send(email).await
+        })
+    }
+}
+
+/// AC 3: the `202` arrives while the email of an existing candidate cannot be sent yet, so the
+/// response time cannot depend on the account.
+#[tokio::test]
+async fn the_answer_comes_before_the_lookup_and_the_email_finish() {
+    let sender = Arc::new(GatedSender {
+        gate: Semaphore::new(0),
+        entered: Notify::new(),
+        inner: RecordingEmailSender::new(),
+    });
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let email = unique_email("slow");
+    // The privacy notice of the new candidate is the first send: let it through.
+    sender.gate.add_permits(1);
+    candidate(&app, &acme, acme.unit, &email).await;
+    assert_eq!(sender.inner.sent().len(), 1);
+
+    let body = json!({ "organization_slug": "acme", "email": email });
+    let response = common::send(
+        &app.router,
+        portal_request("POST", "/v1/portal/links", None, Some(&body), &next_peer()),
+    )
+    .await;
+    assert_eq!(response.status, 202, "{}", response.text);
+    assert_eq!(response.text, "");
+    // The background work reached the sender and is held there.
+    sender.entered.notified().await;
+    assert_eq!(app.background.running(), 1);
+    assert_eq!(
+        sender.inner.sent().len(),
+        1,
+        "nothing sent before the release"
+    );
+
+    sender.gate.add_permits(1);
+    app.background.idle().await;
+    assert_eq!(sender.inner.sent().len(), 2);
+}
+
+/// The count of the address counter of (`slug`, `email`), read in the window table.
+async fn address_count(app: &AuthApp, slug: &str, email: &str) -> u64 {
+    let key: String = address_counter_key(slug, email)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    testing::snapshot(&app.pool, "password_reset_windows")
+        .await
+        .iter()
+        .map(|row| serde_json::from_str::<Value>(row).unwrap())
+        .find(|row| row["key_hash"].as_str() == Some(&format!("\\x{key}")))
+        .map_or(0, |row| row["count"].as_u64().unwrap())
+}
+
+/// AC 3: an unknown address reaches its hourly limit after exactly as many requests as a known
+/// one, because the counter is keyed on what was submitted.
+#[tokio::test]
+async fn unknown_and_known_addresses_reach_the_limit_after_the_same_requests() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let known = unique_email("known");
+    let unknown = unique_email("unknown");
+    candidate(&app, &acme, acme.unit, &known).await;
+    let notices = sender.sent().len();
+
+    for round in 1..=5u64 {
+        request_link(&app, "acme", &known, &next_peer()).await;
+        request_link(&app, "acme", &unknown, &next_peer()).await;
+        let expected = round.min(3);
+        assert_eq!(
+            address_count(&app, "acme", &known).await,
+            expected,
+            "round {round}"
+        );
+        assert_eq!(
+            address_count(&app, "acme", &unknown).await,
+            expected,
+            "round {round}"
+        );
+    }
+    assert_eq!(
+        sender.sent().len() - notices,
+        3,
+        "three links to the known address"
+    );
+}
+
+/// The operations that need no credential (as in `auth_coverage.rs`).
+const PUBLIC: [(&str, &str); 15] = [
+    ("get", "/healthz"),
+    ("get", "/readyz"),
+    ("get", "/openapi.json"),
+    ("get", "/v1/files/{token}"),
+    ("post", "/v1/auth/sessions"),
+    ("delete", "/v1/auth/sessions/current"),
+    ("post", "/v1/auth/password-reset"),
+    ("post", "/v1/auth/password-reset/confirm"),
+    ("post", "/v1/invitations/lookup"),
+    ("post", "/v1/invitations/accept"),
+    ("get", "/v1/countries"),
+    ("get", "/v1/countries/{country_code}/privacy-profile"),
+    ("post", "/v1/portal/links"),
+    ("post", "/v1/portal/sessions"),
+    ("delete", "/v1/portal/sessions/current"),
+];
+
+const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
+
+/// AC 6, over every operation of the OpenAPI document.
+#[tokio::test]
+async fn portal_and_staff_sessions_never_open_each_others_routes() {
+    let app = AuthApp::with_email(Arc::new(RecordingEmailSender::new())).await;
+    let acme = org(&app, "acme").await;
+    let candidate_id = ats_core::ids::CandidateId::from_uuid(
+        uuid::Uuid::parse_str(&candidate(&app, &acme, acme.unit, &unique_email("sep")).await)
+            .unwrap(),
+    );
+    let (_, portal) = testing::insert_portal_session(
+        &app.pool,
+        acme.id,
+        acme.unit,
+        candidate_id,
+        "evidence@ats.talvoro.test",
+        common::start_time(),
+    )
+    .await;
+    let portal = portal.cookie_value().to_owned();
+    let staff = acme.owner_token.clone();
+
+    let doc: Value = serde_json::from_str(&openapi::to_json()).unwrap();
+    let mut checked = 0;
+    for (path, item) in doc["paths"].as_object().unwrap() {
+        for method in METHODS {
+            if item.get(method).is_none() {
+                continue;
+            }
+            let uri = path.replace("{purpose}", "ai_scoring");
+            let uri = uri
+                .split('/')
+                .map(|s| {
+                    if s.starts_with('{') {
+                        "00000000-0000-4000-8000-000000000000"
+                    } else {
+                        s
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            let is_portal = path.starts_with("/v1/portal/");
+            let public = PUBLIC.contains(&(method, path.as_str()));
+            let request = |cookies: &[(&str, &str)], bearer: bool| {
+                let mut builder = Request::builder()
+                    .method(
+                        axum::http::Method::from_bytes(method.to_uppercase().as_bytes()).unwrap(),
+                    )
+                    .uri(&uri)
+                    .header("origin", common::ORIGIN)
+                    .header("content-type", "application/json");
+                let cookie = cookies
+                    .iter()
+                    .map(|(name, value)| format!("{name}={value}"))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                if !cookie.is_empty() {
+                    builder = builder.header("cookie", cookie);
+                }
+                if bearer {
+                    builder = builder.header("authorization", "Bearer tlv_not_a_key");
+                }
+                common::from_peer(builder.body(Body::from("{}")).unwrap(), &next_peer())
+            };
+            let what = format!("{method} {path}");
+            if is_portal && !public {
+                // A staff session is not a portal session.
+                let response = common::send(
+                    &app.router,
+                    request(&[("__Host-talvoro_session", &staff)], false),
+                )
+                .await;
+                common::team::assert_problem(&response, 401, "unauthenticated");
+                // A portal session opens it, but never with a Bearer key.
+                let response = common::send(
+                    &app.router,
+                    request(&[("__Host-talvoro_portal", &portal)], false),
+                )
+                .await;
+                assert_ne!(response.status, 401, "{what}: {}", response.text);
+                let response = common::send(
+                    &app.router,
+                    request(&[("__Host-talvoro_portal", &portal)], true),
+                )
+                .await;
+                common::team::assert_problem(&response, 401, "unauthenticated");
+                checked += 1;
+            } else if is_portal {
+                // The public portal routes refuse a Bearer key too (sign-out always succeeds).
+                let response = common::send(
+                    &app.router,
+                    request(&[("__Host-talvoro_portal", &portal)], true),
+                )
+                .await;
+                if method == "delete" {
+                    assert_eq!(response.status, 204, "{what}");
+                } else {
+                    common::team::assert_problem(&response, 401, "unauthenticated");
+                }
+                checked += 1;
+            } else if !public {
+                // A portal session is not a staff session.
+                let response = common::send(
+                    &app.router,
+                    request(&[("__Host-talvoro_portal", &portal)], false),
+                )
+                .await;
+                assert_eq!(response.status, 401, "{what}: {}", response.text);
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 30, "{checked}");
+    app.background.idle().await;
+
+    // Neither session ended the other: a portal sign-out leaves the staff session alone.
+    let staff_me = common::me(&app.router, &staff).await;
+    assert_eq!(staff_me.status, 200, "{}", staff_me.text);
+    let out = common::send(
+        &app.router,
+        portal_request(
+            "DELETE",
+            "/v1/portal/sessions/current",
+            None,
+            None,
+            common::PEER,
+        ),
+    )
+    .await;
+    assert_eq!(out.status, 204);
+    let portal_me = portal_call(&app.router, "GET", "/v1/portal/me", &portal, None).await;
+    assert_eq!(portal_me.status, 200, "{}", portal_me.text);
+}
