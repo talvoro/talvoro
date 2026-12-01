@@ -1,0 +1,372 @@
+//! Password reset by email (spec §7.4) and the signed-in user's password change (spec §7.3).
+//!
+//! A reset request answers `202` with the same empty body whatever the account: the lookup, the
+//! token, and the email happen in a background task, so neither the body nor the response time
+//! shows whether the organization or the address exists. Only the per-IP limit answers
+//! differently (`429`), and it does not depend on the account either.
+//!
+//! Security events (spec §4) are logged at `info` with IDs only: never a slug, an email, or a
+//! token.
+
+use ats_core::auth::link_token::LinkToken;
+use ats_core::auth::password::Verification;
+use ats_core::auth::password_reset::{self, ConfirmError, RESET_PATH, ResetThrottle};
+use ats_core::auth::throttle::{AttemptKeys, LoginThrottle};
+use ats_core::auth::validate;
+use ats_core::repo;
+use ats_core::secret::Secret;
+use axum::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
+use serde::Deserialize;
+use utoipa::ToSchema;
+
+use crate::app::AppState;
+use crate::auth::{AuthContext, ClientIp};
+use crate::emails;
+use crate::error::{ApiError, ApiJson, ProblemDetails};
+use crate::request_id::RequestId;
+use crate::routes::auth::trace_id;
+use crate::routes::team::invalid_field;
+
+/// A password reset request.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordResetRequest {
+    /// The organization's slug, as the user types it.
+    pub organization_slug: String,
+    /// Compared case-insensitively after trimming.
+    pub email: String,
+}
+
+impl std::fmt::Debug for PasswordResetRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PasswordResetRequest([REDACTED])")
+    }
+}
+
+/// A new password set with a reset link.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordResetConfirmation {
+    /// From the link's fragment.
+    pub token: String,
+    /// 12 to 128 characters, not trimmed, not the email address.
+    pub new_password: String,
+}
+
+impl std::fmt::Debug for PasswordResetConfirmation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PasswordResetConfirmation([REDACTED])")
+    }
+}
+
+/// A password change by the signed-in user.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordChange {
+    pub current_password: String,
+    /// 12 to 128 characters, not trimmed, not the email address.
+    pub new_password: String,
+}
+
+impl std::fmt::Debug for PasswordChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PasswordChange([REDACTED])")
+    }
+}
+
+/// Request a password reset link.
+///
+/// When the organization has an active user with this email, a single-use link to
+/// `/auth/reset-password` that works for one hour is emailed, and any earlier link stops
+/// working. At most 3 links per organization and email per hour. The response is the same
+/// `202` in every case. The request must carry `Origin` equal to the public origin.
+#[utoipa::path(
+    post,
+    path = "/v1/auth/password-reset",
+    tag = "auth",
+    operation_id = "requestPasswordReset",
+    request_body = PasswordResetRequest,
+    responses(
+        (status = 202, description = "Accepted. The same empty response whether or not the account exists."),
+        (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation Failed. Code: `email.invalid`; or a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
+        (
+            status = 429,
+            description = "Rate Limited: too many reset requests from this address (20 per hour).",
+            body = ProblemDetails,
+            content_type = "application/problem+json",
+            headers(("Retry-After" = u64, description = "Seconds until the limit resets.")),
+        ),
+    ),
+)]
+pub async fn request_password_reset(
+    State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
+    ClientIp(client_ip): ClientIp,
+    ApiJson(request): ApiJson<PasswordResetRequest>,
+) -> Result<StatusCode, ApiError> {
+    let trace_id = trace_id(&request_id).to_owned();
+    let email = validate::email(&request.email).map_err(|reason| {
+        ApiError::Validation(vec![invalid_field(
+            "/email",
+            "email",
+            reason,
+            "The email address",
+        )])
+    })?;
+    let now = state.clock.now();
+    if let Err(retry_after) = ResetThrottle::new(state.pool.clone())
+        .take_ip(client_ip, now)
+        .await?
+    {
+        tracing::info!(
+            event = "auth.password_reset.rate_limited",
+            outcome = "rate_limited",
+            limit = "ip",
+            retry_after_secs = retry_after.as_secs(),
+            trace_id,
+            "security event"
+        );
+        return Err(ApiError::RateLimited { retry_after });
+    }
+    let (Some(sender), Some(origin)) = (state.email.clone(), state.auth.public_origin.clone())
+    else {
+        tracing::warn!(
+            event = "auth.password_reset.requested",
+            outcome = "email_not_configured",
+            trace_id,
+            "security event"
+        );
+        return Ok(StatusCode::ACCEPTED);
+    };
+    let pool = state.pool.clone();
+    let slug = request.organization_slug;
+    state.background.spawn(async move {
+        let link = match password_reset::prepare(&pool, &slug, &email, now).await {
+            Ok(Some(link)) => link,
+            Ok(None) => {
+                tracing::info!(
+                    event = "auth.password_reset.requested",
+                    outcome = "not_sent",
+                    trace_id,
+                    "security event"
+                );
+                return;
+            }
+            Err(err) => {
+                tracing::error!(
+                    event = "auth.password_reset.requested",
+                    outcome = "database_error",
+                    error = %err,
+                    trace_id,
+                    "security event"
+                );
+                return;
+            }
+        };
+        let url = link.token.link(&origin, RESET_PATH);
+        let sent = match emails::password_reset(&emails::PasswordReset {
+            user_id: link.user_id,
+            to: &link.email,
+            display_name: &link.display_name,
+            organization_name: &link.organization_name,
+            link: &url,
+            sent_at: now,
+        }) {
+            Ok(email) => sender.send(email).await.map(|_| ()),
+            Err(err) => Err(err),
+        };
+        match sent {
+            Ok(()) => tracing::info!(
+                event = "auth.password_reset.requested",
+                outcome = "sent",
+                organization_id = %link.organization_id,
+                user_id = %link.user_id,
+                trace_id,
+                "security event"
+            ),
+            Err(err) => tracing::warn!(
+                event = "auth.password_reset.requested",
+                outcome = err.kind(),
+                organization_id = %link.organization_id,
+                user_id = %link.user_id,
+                trace_id,
+                "security event"
+            ),
+        }
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Set a new password with a reset link.
+///
+/// The link works once. Every session of the user ends; the user is not signed in. The request
+/// must carry `Origin` equal to the public origin.
+#[utoipa::path(
+    post,
+    path = "/v1/auth/password-reset/confirm",
+    tag = "auth",
+    operation_id = "confirmPasswordReset",
+    request_body = PasswordResetConfirmation,
+    responses(
+        (status = 204, description = "The password is set and every session of the user has ended."),
+        (status = 400, description = "Invalid Token: the link is unknown, expired, used, or replaced by a newer one.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin. Nothing changes and the link still works.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation Failed. Codes: `new_password.too_short`, `new_password.too_long`, `new_password.equals_email`; or a field is missing, unknown, or of the wrong type. The link still works.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn confirm_password_reset(
+    State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
+    ApiJson(request): ApiJson<PasswordResetConfirmation>,
+) -> Result<StatusCode, ApiError> {
+    let token = LinkToken::parse(&request.token).ok_or(ApiError::InvalidToken)?;
+    let confirmed = password_reset::confirm(
+        &state.pool,
+        state.passwords.clone(),
+        &token,
+        Secret::new(request.new_password),
+        state.clock.now(),
+    )
+    .await
+    .map_err(|err| match err {
+        ConfirmError::InvalidToken => ApiError::InvalidToken,
+        ConfirmError::InvalidPassword(reason) => ApiError::Validation(vec![invalid_field(
+            "/new_password",
+            "new_password",
+            reason,
+            "The new password",
+        )]),
+        ConfirmError::Hashing => ApiError::internal(ConfirmError::Hashing),
+        ConfirmError::Database(err) => err.into(),
+    })?;
+    tracing::info!(
+        event = "auth.password_reset.confirmed",
+        outcome = "success",
+        organization_id = %confirmed.organization_id,
+        user_id = %confirmed.user_id,
+        sessions_ended = confirmed.sessions_ended,
+        trace_id = trace_id(&request_id),
+        "security event"
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Change the password.
+///
+/// Needs the current password; a wrong one counts toward the sign-in limits of the user's
+/// organization and email, and of the client address. Every other session of the user ends;
+/// this one stays.
+#[utoipa::path(
+    post,
+    path = "/v1/me/password",
+    tag = "auth",
+    operation_id = "changePassword",
+    request_body = PasswordChange,
+    responses(
+        (status = 204, description = "The password is changed; every other session of the user has ended."),
+        (status = 401, description = "Unauthenticated: no session, or it expired or ended; or Invalid Credentials: the current password is wrong.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation Failed. Codes: `new_password.too_short`, `new_password.too_long`, `new_password.equals_email`; or a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
+        (
+            status = 429,
+            description = "Rate Limited: too many failed attempts for this account or from this address. The password was not checked.",
+            body = ProblemDetails,
+            content_type = "application/problem+json",
+            headers(("Retry-After" = u64, description = "Seconds until the limit resets.")),
+        ),
+    ),
+)]
+pub async fn change_password(
+    State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
+    ClientIp(client_ip): ClientIp,
+    ctx: AuthContext,
+    ApiJson(request): ApiJson<PasswordChange>,
+) -> Result<StatusCode, ApiError> {
+    let trace_id = trace_id(&request_id);
+    let session = *ctx.session();
+    let mut tx = ctx.tenant_tx().await?;
+    let organization = repo::organizations::current(&mut tx)
+        .await?
+        .ok_or(ApiError::Unauthenticated)?;
+    let user = repo::users::get(&mut tx, session.user_id)
+        .await?
+        .ok_or(ApiError::Unauthenticated)?;
+    let stored = repo::users::password_hash(&mut tx, session.user_id)
+        .await?
+        .ok_or(ApiError::Unauthenticated)?;
+    tx.commit().await?;
+    validate::new_password(&request.new_password, &user.email).map_err(|reason| {
+        ApiError::Validation(vec![invalid_field(
+            "/new_password",
+            "new_password",
+            reason,
+            "The new password",
+        )])
+    })?;
+
+    let throttle = LoginThrottle::new(state.pool.clone());
+    let keys = AttemptKeys::new(&organization.slug, &user.email, client_ip);
+    let reservation = match throttle.reserve(keys, state.clock.now()).await? {
+        Ok(reservation) => reservation,
+        Err(throttled) => {
+            tracing::info!(
+                event = "auth.password.change_rate_limited",
+                outcome = "rate_limited",
+                limit = throttled.limit.as_str(),
+                organization_id = %session.organization_id(),
+                user_id = %session.user_id,
+                trace_id,
+                "security event"
+            );
+            return Err(ApiError::RateLimited {
+                retry_after: throttled.retry_after,
+            });
+        }
+    };
+    let passwords = state.passwords.clone();
+    let current = Secret::new(request.current_password);
+    let new_password = Secret::new(request.new_password);
+    let (verification, hash) = tokio::task::spawn_blocking(move || {
+        let verification: Verification = passwords.verify(current.expose(), stored.as_deref());
+        let hash = verification
+            .matched
+            .then(|| passwords.hash(new_password.expose()));
+        (verification, hash)
+    })
+    .await
+    .map_err(ApiError::internal)?;
+    if !verification.matched {
+        tracing::info!(
+            event = "auth.password.changed",
+            outcome = "failure",
+            organization_id = %session.organization_id(),
+            user_id = %session.user_id,
+            trace_id,
+            "security event"
+        );
+        return Err(ApiError::InvalidCredentials);
+    }
+    let hash = hash
+        .expect("hashed when the current password matched")
+        .map_err(ApiError::internal)?;
+    let mut tx = ctx.tenant_tx().await?;
+    repo::users::set_password_hash(&mut tx, session.user_id, &hash).await?;
+    let sessions_ended =
+        repo::sessions::delete_for_user(&mut tx, session.user_id, Some(session.session_id)).await?;
+    tx.commit().await?;
+    throttle.succeeded(reservation).await?;
+    tracing::info!(
+        event = "auth.password.changed",
+        outcome = "success",
+        organization_id = %session.organization_id(),
+        user_id = %session.user_id,
+        sessions_ended,
+        trace_id,
+        "security event"
+    );
+    Ok(StatusCode::NO_CONTENT)
+}

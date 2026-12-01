@@ -154,6 +154,17 @@ impl BusinessUnitRole {
             _ => Edition::Community,
         }
     }
+
+    /// Whether a build of `edition` grants this role, by invitation or assignment. No build
+    /// grants `client_reviewer` yet: it is an Enterprise role (spec §9.1), but until its PII
+    /// masking exists a client reviewer would read unmasked names and emails in the unit
+    /// member directory (§7.6). The masking slice lifts this for the Enterprise edition.
+    pub fn grantable_in(self, edition: Edition) -> bool {
+        match self {
+            Self::ClientReviewer => false,
+            _ => self.edition() == Edition::Community || edition == Edition::Enterprise,
+        }
+    }
 }
 
 /// What an API key may do (spec §5.5): organization-wide `admin`, or one business unit role in

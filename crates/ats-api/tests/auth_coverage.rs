@@ -12,13 +12,17 @@ use serde_json::Value;
 /// Spec §7.1: the operations that need no credential. `DELETE /v1/auth/sessions/current` is
 /// listed too: AC 7 requires `204` without a session. Routes of later slices join their
 /// entries here.
-const PUBLIC: [(&str, &str); 7] = [
+const PUBLIC: [(&str, &str); 11] = [
     ("get", "/healthz"),
     ("get", "/readyz"),
     ("get", "/openapi.json"),
     ("get", "/v1/files/{token}"),
     ("post", "/v1/auth/sessions"),
     ("delete", "/v1/auth/sessions/current"),
+    ("post", "/v1/auth/password-reset"),
+    ("post", "/v1/auth/password-reset/confirm"),
+    ("post", "/v1/invitations/lookup"),
+    ("post", "/v1/invitations/accept"),
     ("get", "/v1/countries"),
 ];
 

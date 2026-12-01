@@ -2,7 +2,9 @@
 
 pub mod app;
 pub mod auth;
+pub mod background;
 pub mod cli;
+pub mod emails;
 pub mod error;
 pub mod health;
 pub mod openapi;

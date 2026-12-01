@@ -30,6 +30,10 @@ INSERT INTO sessions (
 
 const DELETE: &str = "DELETE FROM sessions WHERE /*tenant*/organization_id = $1 AND id = $2";
 
+const DELETE_FOR_USER: &str = "\
+DELETE FROM sessions
+WHERE /*tenant*/organization_id = $1 AND user_id = $2 AND ($3::uuid IS NULL OR id <> $3)";
+
 /// Stores a new session of a user of the transaction's organization.
 pub async fn create(tx: &mut TenantTx, session: &NewSession) -> Result<(), DbError> {
     let organization_id = tx.organization_id();
@@ -55,4 +59,21 @@ pub async fn delete(tx: &mut TenantTx, id: SessionId) -> Result<bool, DbError> {
         .execute(tx.conn())
         .await?;
     Ok(result.rows_affected() == 1)
+}
+
+/// Deletes every session of one user of the transaction's organization, except `keep` when it
+/// is set. Returns how many ended.
+pub async fn delete_for_user(
+    tx: &mut TenantTx,
+    user_id: UserId,
+    keep: Option<SessionId>,
+) -> Result<u64, DbError> {
+    let organization_id = tx.organization_id();
+    Ok(sqlx::query(&tenant_sql(DELETE_FOR_USER))
+        .bind(organization_id.as_uuid())
+        .bind(user_id.as_uuid())
+        .bind(keep.map(SessionId::as_uuid))
+        .execute(tx.conn())
+        .await?
+        .rows_affected())
 }

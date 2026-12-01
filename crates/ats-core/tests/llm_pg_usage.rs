@@ -546,9 +546,10 @@ async fn no_migration_adds_a_vector_column_or_stores_provider_keys() {
     .unwrap();
     // ATS-001 stores one-way hashes of Talvoro's own credentials (ADR 0003 §2-§3), never a
     // provider key: the Argon2id password hash, the SHA-256 of a session token, and the SHA-256
-    // key of a login throttling counter. Nothing else may match.
+    // keys of the login and password reset throttling counters. Nothing else may match.
     let hashes = [
         "login_throttle_windows.key_hash",
+        "password_reset_windows.key_hash",
         "sessions.token_hash",
         "users.password_hash",
     ];

@@ -1,0 +1,176 @@
+//! The invitation and password reset emails (spec §7.4, §7.5).
+//!
+//! Each link carries its token in the URL fragment, which browsers never send to a server, so it
+//! cannot land in an access log. The idempotency key holds IDs only, because senders log it.
+
+use ats_core::email::{EmailError, EmailTag, IdempotencyKey, Mailbox, OutboundEmail};
+use ats_core::ids::{InvitationId, UserId};
+use jiff::Timestamp;
+
+use crate::error::ApiError;
+
+/// An invitation to join an organization.
+pub struct Invitation<'a> {
+    pub id: InvitationId,
+    pub to: &'a str,
+    pub organization_name: &'a str,
+    pub inviter_name: &'a str,
+    /// `{PUBLIC_ORIGIN}/auth/accept-invitation#token=…`.
+    pub link: &'a str,
+    pub sent_at: Timestamp,
+    pub expires_at: Timestamp,
+}
+
+/// The invitation email. The idempotency key is the invitation's ID with the time this link was
+/// sent: a resend is a new message with a new link.
+pub fn invitation(invitation: &Invitation<'_>) -> Result<OutboundEmail, EmailError> {
+    let text = format!(
+        "Hello,\n\n\
+         {inviter} invited you to join {organization} on Talvoro.\n\n\
+         Accept the invitation and choose your password here:\n{link}\n\n\
+         This link works once and expires on {expires} (UTC). If you did not expect this \
+         invitation, you can ignore this email.\n",
+        inviter = invitation.inviter_name,
+        organization = invitation.organization_name,
+        link = invitation.link,
+        expires = invitation.expires_at.strftime("%Y-%m-%d %H:%M"),
+    );
+    OutboundEmail::new(
+        vec![Mailbox::new(invitation.to)?],
+        format!("Join {} on Talvoro", invitation.organization_name),
+        text,
+        IdempotencyKey::new(&format!(
+            "invitation.{}.{}",
+            invitation.id,
+            invitation.sent_at.as_microsecond()
+        ))?,
+    )
+    .map(|email| {
+        email.with_tags(vec![
+            EmailTag::new("kind", "invitation").expect("a valid tag"),
+        ])
+    })
+}
+
+/// A password reset link.
+pub struct PasswordReset<'a> {
+    pub user_id: UserId,
+    pub to: &'a str,
+    pub display_name: &'a str,
+    pub organization_name: &'a str,
+    /// `{PUBLIC_ORIGIN}/auth/reset-password#token=…`.
+    pub link: &'a str,
+    pub sent_at: Timestamp,
+}
+
+/// The password reset email.
+pub fn password_reset(reset: &PasswordReset<'_>) -> Result<OutboundEmail, EmailError> {
+    let text = format!(
+        "Hello {name},\n\n\
+         Someone asked to reset the password of your Talvoro account in {organization}.\n\n\
+         Choose a new password here:\n{link}\n\n\
+         This link works once and expires in one hour. Setting a new password signs you out \
+         everywhere. If you did not ask for this, you can ignore this email; your password \
+         stays the same.\n",
+        name = reset.display_name,
+        organization = reset.organization_name,
+        link = reset.link,
+    );
+    OutboundEmail::new(
+        vec![Mailbox::new(reset.to)?],
+        "Reset your Talvoro password",
+        text,
+        IdempotencyKey::new(&format!(
+            "password-reset.{}.{}",
+            reset.user_id,
+            reset.sent_at.as_microsecond()
+        ))?,
+    )
+    .map(|email| {
+        email.with_tags(vec![
+            EmailTag::new("kind", "password_reset").expect("a valid tag"),
+        ])
+    })
+}
+
+/// How a failed send answers a request that had to send it: no sender configured is `503`, a
+/// failing provider is `502`, and anything else (an address the validation let through) is
+/// `500`.
+pub fn send_error(err: EmailError) -> ApiError {
+    match err {
+        EmailError::NotConfigured => ApiError::service_unavailable(err),
+        EmailError::Unavailable | EmailError::Rejected { .. } => ApiError::upstream_failed(err),
+        EmailError::InvalidAddress | EmailError::InvalidHeader => ApiError::internal(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINK: &str = "https://ats.example.com/auth/accept-invitation#token=SECRET";
+
+    #[test]
+    fn the_invitation_names_the_organization_and_carries_the_link() {
+        let id = InvitationId::new();
+        let sent_at: Timestamp = "2026-12-01T10:00:00Z".parse().unwrap();
+        let email = invitation(&Invitation {
+            id,
+            to: "ana@example.com",
+            organization_name: "Acme",
+            inviter_name: "Owner Name",
+            link: LINK,
+            sent_at,
+            expires_at: "2026-12-08T10:00:00Z".parse().unwrap(),
+        })
+        .unwrap();
+        assert_eq!(email.subject(), "Join Acme on Talvoro");
+        assert!(email.text_body().contains(LINK));
+        assert!(
+            email
+                .text_body()
+                .contains("Owner Name invited you to join Acme")
+        );
+        assert!(email.text_body().contains("2026-12-08 10:00"));
+        assert_eq!(
+            email.idempotency_key().as_str(),
+            format!("invitation.{id}.{}", sent_at.as_microsecond())
+        );
+        // The key is logged: it never holds the token or the address.
+        assert!(!email.idempotency_key().as_str().contains("SECRET"));
+        assert!(!email.idempotency_key().as_str().contains("ana"));
+    }
+
+    #[test]
+    fn the_reset_email_carries_the_link_and_a_key_without_personal_data() {
+        let user_id = UserId::new();
+        let email = password_reset(&PasswordReset {
+            user_id,
+            to: "ana@example.com",
+            display_name: "Ana",
+            organization_name: "Acme",
+            link: "https://ats.example.com/auth/reset-password#token=SECRET",
+            sent_at: "2026-12-01T10:00:00Z".parse().unwrap(),
+        })
+        .unwrap();
+        assert!(email.text_body().contains("#token=SECRET"));
+        assert!(
+            email
+                .idempotency_key()
+                .as_str()
+                .starts_with("password-reset.")
+        );
+        assert!(!email.idempotency_key().as_str().contains("SECRET"));
+    }
+
+    #[test]
+    fn send_errors_map_to_their_problem_types() {
+        assert_eq!(send_error(EmailError::NotConfigured).status(), 503);
+        assert_eq!(send_error(EmailError::Unavailable).status(), 502);
+        assert_eq!(
+            send_error(EmailError::Rejected { permanent: true }).status(),
+            502
+        );
+        assert_eq!(send_error(EmailError::InvalidAddress).status(), 500);
+    }
+}

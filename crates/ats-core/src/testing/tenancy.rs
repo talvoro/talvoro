@@ -376,3 +376,84 @@ impl<P: PasswordHasher> PasswordHasher for CountingPasswords<P> {
         self.inner.verify(password, stored)
     }
 }
+
+/// Stores a pending invitation of `organization_id`, sent by `invited_by` at `now`, valid for
+/// 7 days, with `memberships`. Returns its ID and its token.
+pub async fn insert_invitation(
+    pool: &PgPool,
+    organization_id: OrganizationId,
+    invited_by: UserId,
+    email: &str,
+    role: OrgRole,
+    memberships: &[(BusinessUnitId, BusinessUnitRole)],
+    now: jiff::Timestamp,
+) -> (crate::ids::InvitationId, crate::auth::link_token::LinkToken) {
+    let id = crate::ids::InvitationId::new();
+    let token = crate::auth::link_token::LinkToken::generate();
+    let mut tx = SystemTx::begin(pool).await.expect("begin");
+    sqlx::query(
+        "INSERT INTO invitations (id, organization_id, email, org_role, invited_by, token_hash,
+             created_at, sent_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7::float8 / 1000000),
+             to_timestamp($7::float8 / 1000000), to_timestamp($8::float8 / 1000000))",
+    )
+    .bind(id.as_uuid())
+    .bind(organization_id.as_uuid())
+    .bind(email)
+    .bind(role.as_str())
+    .bind(invited_by.as_uuid())
+    .bind(&token.hash()[..])
+    .bind(micros(now))
+    .bind(micros(crate::auth::invitations::expiry(now)))
+    .execute(tx.conn())
+    .await
+    .expect("insert invitation");
+    for (unit, role) in memberships {
+        sqlx::query(
+            "INSERT INTO invitation_memberships
+                 (organization_id, invitation_id, business_unit_id, role)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .bind(unit.as_uuid())
+        .bind(role.as_str())
+        .execute(tx.conn())
+        .await
+        .expect("insert invitation membership");
+    }
+    tx.commit().await.expect("commit");
+    (id, token)
+}
+
+/// Stores an unused password reset token of a user, created at `now` and valid for an hour.
+/// Returns the token.
+pub async fn insert_password_reset(
+    pool: &PgPool,
+    organization_id: OrganizationId,
+    user_id: UserId,
+    now: jiff::Timestamp,
+) -> crate::auth::link_token::LinkToken {
+    let token = crate::auth::link_token::LinkToken::generate();
+    let mut tx = SystemTx::begin(pool).await.expect("begin");
+    sqlx::query(
+        "INSERT INTO password_reset_tokens
+             (id, organization_id, user_id, token_hash, created_at, expires_at)
+         VALUES ($1, $2, $3, $4, to_timestamp($5::float8 / 1000000),
+             to_timestamp($6::float8 / 1000000))",
+    )
+    .bind(uuid::Uuid::new_v4())
+    .bind(organization_id.as_uuid())
+    .bind(user_id.as_uuid())
+    .bind(&token.hash()[..])
+    .bind(micros(now))
+    .bind(micros(crate::ai::clock::add(
+        now,
+        crate::auth::password_reset::VALIDITY,
+    )))
+    .execute(tx.conn())
+    .await
+    .expect("insert password reset token");
+    tx.commit().await.expect("commit");
+    token
+}

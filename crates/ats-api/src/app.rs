@@ -12,7 +12,7 @@ use ats_core::config::{
     ConfigError, DatabaseSettings, env_lookup, lookup_var, parse_origin, parse_var,
 };
 use ats_core::db::{self, DbError};
-use ats_core::email::EmailSettings;
+use ats_core::email::{EmailSender, EmailSettings};
 use ats_core::extensions::Extensions;
 use ats_core::storage::{ConfiguredStore, StorageError, StorageSettings};
 use ats_workers::{WorkerError, Workers};
@@ -25,6 +25,7 @@ use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tower_http::catch_panic::CatchPanicLayer;
 
+use crate::background::BackgroundTasks;
 use crate::error::{self, ApiError};
 use crate::health::ReadinessConfig;
 use crate::request_id::{self, RequestId};
@@ -202,6 +203,13 @@ pub struct AppState {
     pub clock: Arc<dyn Clock>,
     pub passwords: Arc<dyn PasswordHasher>,
     pub auth: AuthConfig,
+    /// Sends invitation and password reset emails. `None` when `EMAIL_BACKEND` is unset: then
+    /// no invitation can be sent (`503`), and a password reset request still answers `202` but
+    /// sends nothing.
+    pub email: Option<Arc<dyn EmailSender>>,
+    /// Work requests start without waiting for it (password reset emails). Shutdown waits for
+    /// it.
+    pub background: BackgroundTasks,
 }
 
 impl std::fmt::Debug for AppState {
@@ -211,6 +219,7 @@ impl std::fmt::Debug for AppState {
             .field("storage", &self.storage.is_some())
             .field("extensions", &self.extensions)
             .field("auth", &self.auth)
+            .field("email", &self.email.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -227,7 +236,14 @@ impl AppState {
             clock: Arc::new(SystemClock),
             passwords: Arc::new(Argon2Passwords::new()),
             auth: AuthConfig::default(),
+            email: None,
+            background: BackgroundTasks::new(),
         }
+    }
+
+    pub fn with_email(mut self, email: Arc<dyn EmailSender>) -> Self {
+        self.email = Some(email);
+        self
     }
 
     pub fn with_storage(mut self, storage: ConfiguredStore) -> Self {
@@ -322,6 +338,8 @@ pub enum StartupError {
     Workers(#[from] WorkerError),
     #[error("cannot set up the object store")]
     Storage(#[source] StorageError),
+    #[error("cannot set up the email sender")]
+    Email(#[source] ats_core::email::EmailError),
     /// The database role skips row-level security and `DATABASE_ALLOW_RLS_BYPASS` is not `true`.
     #[error(
         "the database role {0}, so row-level security would not apply; connect as a role \
@@ -387,6 +405,12 @@ impl PreparedApi {
             .map(|settings| settings.build(Arc::new(SystemClock)))
             .transpose()
             .map_err(StartupError::Storage)?;
+        let email = config
+            .email
+            .as_ref()
+            .map(EmailSettings::sender)
+            .transpose()
+            .map_err(StartupError::Email)?;
         let pool = db::connect(&config.database).await?;
         if let Err(err) = check_database_role(&pool, config.allow_rls_bypass).await {
             pool.close().await;
@@ -398,6 +422,7 @@ impl PreparedApi {
         }
         let mut state = AppState::new(pool).with_auth(config.auth.clone());
         state.storage = storage;
+        state.email = email;
         Ok(Self {
             state,
             layers: config.layers,
@@ -439,6 +464,8 @@ impl PreparedApi {
             .await
             .map_err(StartupError::Serve);
         let stopped = workers.shutdown().await.map_err(StartupError::from);
+        // Emails a request started, such as a password reset link, finish before the pool closes.
+        self.state.background.idle().await;
         self.state.pool.close().await;
         served.and(stopped)
     }

@@ -1,6 +1,7 @@
 //! Shared helpers for the API integration tests.
 #![allow(dead_code)]
 
+pub mod team;
 pub mod world;
 
 use std::io::Write;
@@ -154,10 +155,12 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
 use std::net::{IpAddr, SocketAddr};
 
 use ats_api::app::{AuthConfig, LayerConfig};
+use ats_api::background::BackgroundTasks;
 use ats_core::ai::ManualClock;
 use ats_core::auth::SessionSettings;
 use ats_core::auth::bootstrap::{BootstrapInput, Bootstrapped, bootstrap};
 use ats_core::auth::password::Argon2Passwords;
+use ats_core::email::EmailSender;
 use ats_core::secret::Secret;
 use ats_core::testing::{CountingPasswords, TestDatabase};
 use axum::extract::ConnectInfo;
@@ -178,14 +181,30 @@ pub struct AuthApp {
     pub router: Router,
     pub clock: Arc<ManualClock>,
     pub passwords: Arc<CountingPasswords<Argon2Passwords>>,
+    /// The router's background tasks: wait on [`BackgroundTasks::idle`] instead of sleeping.
+    pub background: BackgroundTasks,
+    /// The router's email sender, when it has one.
+    pub email: Option<Arc<dyn EmailSender>>,
 }
 
 impl AuthApp {
     pub async fn new() -> Self {
-        Self::with_proxies(Vec::new()).await
+        Self::build(Vec::new(), None).await
     }
 
     pub async fn with_proxies(trusted_proxies: Vec<ipnet::IpNet>) -> Self {
+        Self::build(trusted_proxies, None).await
+    }
+
+    /// An app that sends email through `email`.
+    pub async fn with_email(email: Arc<dyn EmailSender>) -> Self {
+        Self::build(Vec::new(), Some(email)).await
+    }
+
+    async fn build(
+        trusted_proxies: Vec<ipnet::IpNet>,
+        email: Option<Arc<dyn EmailSender>>,
+    ) -> Self {
         let test_db = TestDatabase::create().await;
         let pool = ats_core::db::connect(&test_db.settings())
             .await
@@ -193,23 +212,35 @@ impl AuthApp {
         ats_core::db::migrate(&pool).await.expect("migrate");
         let clock = Arc::new(ManualClock::new(start_time()));
         let passwords = CountingPasswords::new(Argon2Passwords::new());
-        let router = auth_router(&pool, clock.clone(), passwords.clone(), trusted_proxies);
+        let background = BackgroundTasks::new();
+        let router = router_with(
+            &pool,
+            clock.clone(),
+            passwords.clone(),
+            trusted_proxies,
+            email.clone(),
+            background.clone(),
+        );
         Self {
             test_db,
             pool,
             router,
             clock,
             passwords,
+            background,
+            email,
         }
     }
 
     /// Another API instance on the same database and clock.
     pub fn second_instance(&self) -> Router {
-        auth_router(
+        router_with(
             &self.pool,
             self.clock.clone(),
             self.passwords.clone(),
             Vec::new(),
+            self.email.clone(),
+            self.background.clone(),
         )
     }
 
@@ -239,7 +270,25 @@ pub fn auth_router(
     passwords: Arc<CountingPasswords<Argon2Passwords>>,
     trusted_proxies: Vec<ipnet::IpNet>,
 ) -> Router {
-    let state = AppState::new(pool.clone())
+    router_with(
+        pool,
+        clock,
+        passwords,
+        trusted_proxies,
+        None,
+        BackgroundTasks::new(),
+    )
+}
+
+fn router_with(
+    pool: &PgPool,
+    clock: Arc<ManualClock>,
+    passwords: Arc<CountingPasswords<Argon2Passwords>>,
+    trusted_proxies: Vec<ipnet::IpNet>,
+    email: Option<Arc<dyn EmailSender>>,
+    background: BackgroundTasks,
+) -> Router {
+    let mut state = AppState::new(pool.clone())
         .with_clock(clock)
         .with_passwords(passwords)
         .with_auth(AuthConfig {
@@ -247,6 +296,8 @@ pub fn auth_router(
             sessions: SessionSettings::default(),
             trusted_proxies,
         });
+    state.email = email;
+    state.background = background;
     ats_api::app::router(state, LayerConfig::default())
 }
 

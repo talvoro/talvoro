@@ -89,7 +89,7 @@ async fn every_tenant_table_has_forced_row_level_security_and_the_policy() {
 
     assert_eq!(tables_without_isolation(&pool).await, Vec::<String>::new());
 
-    // The tables S1 and S4 create are covered, `organizations` on `id`.
+    // The tables S1, S4, and S6 create are covered, `organizations` on `id`.
     let protected: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname::text FROM pg_class c JOIN pg_policy p ON p.polrelid = c.oid
          WHERE p.polname = 'tenant_isolation' ORDER BY 1",
@@ -102,7 +102,10 @@ async fn every_tenant_table_has_forced_row_level_security_and_the_policy() {
         [
             "business_unit_memberships",
             "business_units",
+            "invitation_memberships",
+            "invitations",
             "organizations",
+            "password_reset_tokens",
             "sessions",
             "users"
         ]
@@ -441,5 +444,77 @@ async fn cleanup_deletes_only_what_expired() {
         .map(|row| row.get(0))
         .collect();
     assert!(rows.is_empty());
+    pool.close().await;
+}
+
+/// ATS-001 S6: cleanup also deletes password reset tokens that expired or were used, and reset
+/// throttling windows that ended, and nothing else.
+#[tokio::test]
+async fn cleanup_deletes_expired_reset_tokens_and_windows() {
+    use ats_core::auth::password_reset::{self, ResetThrottle};
+
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let [(acme, _), (globex, _)] = two_tenants(&pool).await;
+    // A reset link for each owner at 10:00; acme's is used at once.
+    for slug in ["acme", "globex"] {
+        let link = password_reset::prepare(&pool, slug, "owner@example.com", now())
+            .await
+            .unwrap()
+            .expect("an active owner gets a link");
+        if slug == "acme" {
+            password_reset::confirm(
+                &pool,
+                Arc::new(Argon2Passwords::new()),
+                &link.token,
+                Secret::new("a brand new password".to_owned()),
+                now(),
+            )
+            .await
+            .unwrap();
+        }
+    }
+    let _ = (acme, globex);
+    ResetThrottle::new(pool.clone())
+        .take_ip("192.0.2.1".parse().unwrap(), now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        testing::snapshot(&pool, "password_reset_windows")
+            .await
+            .len(),
+        3
+    );
+
+    let report = ats_core::auth::cleanup::purge_expired(&pool, now())
+        .await
+        .unwrap();
+    assert_eq!(
+        (report.reset_tokens, report.reset_windows),
+        (1, 0),
+        "only the used token"
+    );
+    assert_eq!(
+        testing::snapshot(&pool, "password_reset_tokens")
+            .await
+            .len(),
+        1
+    );
+    let later: Timestamp = "2026-11-30T11:00:00Z".parse().unwrap();
+    let report = ats_core::auth::cleanup::purge_expired(&pool, later)
+        .await
+        .unwrap();
+    assert_eq!((report.reset_tokens, report.reset_windows), (1, 3));
+    assert!(
+        testing::snapshot(&pool, "password_reset_tokens")
+            .await
+            .is_empty()
+    );
+    assert!(
+        testing::snapshot(&pool, "password_reset_windows")
+            .await
+            .is_empty()
+    );
     pool.close().await;
 }

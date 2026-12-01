@@ -485,3 +485,99 @@ mod tests {
         assert!(serde_json::from_str::<UpdateBusinessUnit>(r#"{"slug":"x"}"#).is_err());
     }
 }
+
+/// How a person can act in one business unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberAccess {
+    /// An owner or admin: every permission in every unit of the organization.
+    Organization,
+    Recruiter,
+    HiringManager,
+    Interviewer,
+    ClientReviewer,
+}
+
+/// A person who can act in the business unit.
+#[derive(Serialize, ToSchema)]
+pub struct MemberBody {
+    #[schema(value_type = String, format = "uuid")]
+    pub user_id: Uuid,
+    /// `null` when masked for the caller (listed in `masked_fields`).
+    pub display_name: Option<String>,
+    // Personal data: never log it.
+    /// `null` when masked for the caller (listed in `masked_fields`).
+    pub email: Option<String>,
+    pub access: MemberAccess,
+    /// The fields masked for the caller. Always empty in the Community Edition.
+    pub masked_fields: Vec<String>,
+}
+
+impl std::fmt::Debug for MemberBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemberBody")
+            .field("user_id", &self.user_id)
+            .field("email", &"[REDACTED]")
+            .field("display_name", &"[REDACTED]")
+            .field("access", &self.access)
+            .field("masked_fields", &self.masked_fields)
+            .finish()
+    }
+}
+
+/// The member directory of one business unit.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MemberList {
+    /// By name.
+    pub members: Vec<MemberBody>,
+}
+
+fn access(access: repo::users::UnitAccess) -> MemberAccess {
+    match access {
+        repo::users::UnitAccess::Organization => MemberAccess::Organization,
+        repo::users::UnitAccess::Membership(role) => match role {
+            BusinessUnitRole::Recruiter => MemberAccess::Recruiter,
+            BusinessUnitRole::HiringManager => MemberAccess::HiringManager,
+            BusinessUnitRole::Interviewer => MemberAccess::Interviewer,
+            BusinessUnitRole::ClientReviewer => MemberAccess::ClientReviewer,
+        },
+    }
+}
+
+/// List a business unit's members.
+///
+/// The active people who can act in the unit: owners and admins (`access: organization`) and
+/// users with a membership there (`access` is their role), by name. Needs `business_unit.read`
+/// in the unit.
+#[utoipa::path(
+    get,
+    path = "/v1/business-units/{business_unit_id}/members",
+    tag = "business-units",
+    operation_id = "listBusinessUnitMembers",
+    params(("business_unit_id" = String, Path, format = "uuid", description = "The business unit's ID.")),
+    responses(
+        (status = 200, description = "The unit's members.", body = MemberList),
+        (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the caller may not read this unit.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Not Found: no such unit in the caller's organization, or it is archived and the caller lacks `business_units.manage`.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn list_business_unit_members(
+    scope: BusinessUnitScope,
+) -> Result<Json<MemberList>, ApiError> {
+    let mut tx = scope.ctx.tenant_tx().await?;
+    let members = repo::users::members_of_unit(&mut tx, scope.business_unit.id).await?;
+    tx.commit().await?;
+    Ok(Json(MemberList {
+        members: members
+            .into_iter()
+            .map(|(user, unit_access)| MemberBody {
+                user_id: user.id.as_uuid(),
+                display_name: Some(user.display_name),
+                email: Some(user.email),
+                access: access(unit_access),
+                masked_fields: Vec::new(),
+            })
+            .collect(),
+    }))
+}

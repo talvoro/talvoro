@@ -4,14 +4,16 @@ use std::fmt;
 
 use jiff::Timestamp;
 use sqlx::Row;
+use sqlx::postgres::PgRow;
 
+use crate::auth::permissions::BusinessUnitRole;
 use crate::auth::{OrgRole, UserStatus};
 use crate::db::DbError;
-use crate::ids::UserId;
+use crate::ids::{BusinessUnitId, UserId};
 use crate::repo::{from_micros, micros, tenant_sql};
 use crate::tenancy::TenantTx;
 
-/// A user of the caller's organization. `Debug` never shows the email.
+/// A user of the caller's organization. `Debug` never shows the email or the name.
 #[derive(Clone, PartialEq, Eq)]
 pub struct User {
     pub id: UserId,
@@ -21,6 +23,7 @@ pub struct User {
     pub org_role: OrgRole,
     pub status: UserStatus,
     pub last_sign_in_at: Option<Timestamp>,
+    pub created_at: Timestamp,
 }
 
 impl fmt::Debug for User {
@@ -32,21 +35,165 @@ impl fmt::Debug for User {
             .field("org_role", &self.org_role)
             .field("status", &self.status)
             .field("last_sign_in_at", &self.last_sign_in_at)
+            .field("created_at", &self.created_at)
             .finish()
     }
 }
 
-const GET: &str = "\
-SELECT id, email, display_name, org_role, status,
-       (extract(epoch FROM last_sign_in_at) * 1000000)::bigint AS last_sign_in_at
+/// A user to create. `email` is already normalized and `password_hash` is an Argon2id PHC
+/// string.
+pub struct NewUser<'a> {
+    pub id: UserId,
+    pub email: &'a str,
+    pub display_name: &'a str,
+    pub password_hash: &'a str,
+    pub org_role: OrgRole,
+    pub created_at: Timestamp,
+}
+
+/// How a person can act in one business unit (spec §7.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitAccess {
+    /// An owner or admin: every permission in every unit of the organization.
+    Organization,
+    /// A member with this role in the unit.
+    Membership(BusinessUnitRole),
+}
+
+/// Inserting a user failed.
+#[derive(Debug, thiserror::Error)]
+pub enum InsertError {
+    /// The organization already has a user with this email.
+    #[error("the email is already in use in this organization")]
+    EmailTaken,
+    #[error(transparent)]
+    Database(#[from] DbError),
+}
+
+impl From<sqlx::Error> for InsertError {
+    fn from(err: sqlx::Error) -> Self {
+        if let sqlx::Error::Database(db) = &err
+            && db.constraint() == Some("users_organization_id_email_key")
+        {
+            return Self::EmailTaken;
+        }
+        Self::Database(err.into())
+    }
+}
+
+/// The columns every `SELECT` of a user reads, in the shape [`read`] expects.
+macro_rules! columns {
+    ($prefix:literal) => {
+        concat!(
+            $prefix,
+            "id, ",
+            $prefix,
+            "email, ",
+            $prefix,
+            "display_name, ",
+            $prefix,
+            "org_role, ",
+            $prefix,
+            "status,
+       (extract(epoch FROM ",
+            $prefix,
+            "last_sign_in_at) * 1000000)::bigint AS last_sign_in_at,
+       (extract(epoch FROM ",
+            $prefix,
+            "created_at) * 1000000)::bigint AS created_at"
+        )
+    };
+}
+
+const GET: &str = concat!(
+    "SELECT ",
+    columns!(""),
+    "
 FROM users
-WHERE /*tenant*/organization_id = $1 AND id = $2";
+WHERE /*tenant*/organization_id = $1 AND id = $2"
+);
+
+const LIST: &str = concat!(
+    "SELECT ",
+    columns!(""),
+    "
+FROM users
+WHERE /*tenant*/organization_id = $1 AND ($2::text IS NULL OR status = $2)
+ORDER BY lower(display_name), id"
+);
 
 const RECORD_SIGN_IN: &str = "\
 UPDATE users
 SET last_sign_in_at = to_timestamp($3::float8 / 1000000),
     password_hash = COALESCE($4, password_hash)
 WHERE /*tenant*/organization_id = $1 AND id = $2";
+
+const EMAIL_TAKEN: &str = "\
+SELECT EXISTS (SELECT 1 FROM users WHERE /*tenant*/organization_id = $1 AND email = $2)";
+
+const INSERT: &str = "\
+INSERT INTO users (
+    id, organization_id, email, display_name, password_hash, org_role, status, last_sign_in_at,
+    created_at
+) VALUES (
+    $2, $1, $3, $4, $5, $6, 'active', to_timestamp($7::float8 / 1000000),
+    to_timestamp($7::float8 / 1000000)
+)";
+
+const UPDATE: &str = "\
+UPDATE users SET display_name = $3, org_role = $4
+WHERE /*tenant*/organization_id = $1 AND id = $2";
+
+const SET_STATUS: &str = "\
+UPDATE users SET status = $3
+WHERE /*tenant*/organization_id = $1 AND id = $2";
+
+const COUNT_ACTIVE_OWNERS: &str = "\
+SELECT count(*) FROM users
+WHERE /*tenant*/organization_id = $1 AND org_role = 'owner' AND status = 'active'";
+
+const PASSWORD_HASH: &str = "\
+SELECT password_hash FROM users
+WHERE /*tenant*/organization_id = $1 AND id = $2";
+
+const SET_PASSWORD_HASH: &str = "\
+UPDATE users SET password_hash = $3
+WHERE /*tenant*/organization_id = $1 AND id = $2";
+
+const MEMBERS_OF_UNIT: &str = concat!(
+    "SELECT ",
+    columns!("u."),
+    ", m.role AS membership_role
+FROM users u
+LEFT JOIN business_unit_memberships m
+    ON /*tenant*/m.organization_id = $1 AND m.business_unit_id = $2
+   AND m.user_id = u.id
+WHERE /*tenant*/u.organization_id = $1 AND u.status = 'active'
+  AND EXISTS (
+      SELECT 1 FROM business_units b WHERE /*tenant*/b.organization_id = $1 AND b.id = $2
+  )
+  AND (u.org_role IN ('owner', 'admin') OR (u.org_role = 'member' AND m.user_id IS NOT NULL))
+ORDER BY lower(u.display_name), u.id"
+);
+
+/// The queries that address one business unit by its ID: the REL-01 test proves they filter on
+/// both the organization and the unit (see [`crate::repo::business_units::UNIT_QUERIES`]).
+pub const UNIT_QUERIES: [&str; 1] = [MEMBERS_OF_UNIT];
+
+fn read(row: &PgRow) -> Result<User, DbError> {
+    let role: String = row.try_get("org_role")?;
+    let status: String = row.try_get("status")?;
+    let last_sign_in_at: Option<i64> = row.try_get("last_sign_in_at")?;
+    Ok(User {
+        id: UserId::from_uuid(row.try_get("id")?),
+        email: row.try_get("email")?,
+        display_name: row.try_get("display_name")?,
+        org_role: OrgRole::parse(&role).ok_or_else(|| unknown("org_role"))?,
+        status: UserStatus::parse(&status).ok_or_else(|| unknown("status"))?,
+        last_sign_in_at: last_sign_in_at.map(from_micros),
+        created_at: from_micros(row.try_get("created_at")?),
+    })
+}
 
 /// One user of the transaction's organization, or `None` (also for a user of another
 /// organization).
@@ -57,20 +204,18 @@ pub async fn get(tx: &mut TenantTx, id: UserId) -> Result<Option<User>, DbError>
         .bind(id.as_uuid())
         .fetch_optional(tx.conn())
         .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let role: String = row.try_get("org_role")?;
-    let status: String = row.try_get("status")?;
-    let last_sign_in_at: Option<i64> = row.try_get("last_sign_in_at")?;
-    Ok(Some(User {
-        id: UserId::from_uuid(row.try_get("id")?),
-        email: row.try_get("email")?,
-        display_name: row.try_get("display_name")?,
-        org_role: OrgRole::parse(&role).ok_or_else(|| unknown("org_role"))?,
-        status: UserStatus::parse(&status).ok_or_else(|| unknown("status"))?,
-        last_sign_in_at: last_sign_in_at.map(from_micros),
-    }))
+    row.as_ref().map(read).transpose()
+}
+
+/// The users of the transaction's organization, by name, optionally only those with `status`.
+pub async fn list(tx: &mut TenantTx, status: Option<UserStatus>) -> Result<Vec<User>, DbError> {
+    let organization_id = tx.organization_id();
+    let rows = sqlx::query(&tenant_sql(LIST))
+        .bind(organization_id.as_uuid())
+        .bind(status.map(UserStatus::as_str))
+        .fetch_all(tx.conn())
+        .await?;
+    rows.iter().map(read).collect()
 }
 
 /// Records a successful sign-in at `at` and, when `new_password_hash` is set, replaces the
@@ -90,6 +235,139 @@ pub async fn record_sign_in(
         .execute(tx.conn())
         .await?;
     Ok(result.rows_affected() == 1)
+}
+
+/// Whether the transaction's organization has a user with this (normalized) email, in any
+/// status.
+pub async fn email_taken(tx: &mut TenantTx, email: &str) -> Result<bool, DbError> {
+    let organization_id = tx.organization_id();
+    Ok(sqlx::query_scalar(&tenant_sql(EMAIL_TAKEN))
+        .bind(organization_id.as_uuid())
+        .bind(email)
+        .fetch_one(tx.conn())
+        .await?)
+}
+
+/// Creates an active user in the transaction's organization, signed in at `created_at`.
+pub async fn insert(tx: &mut TenantTx, user: &NewUser<'_>) -> Result<User, InsertError> {
+    let organization_id = tx.organization_id();
+    sqlx::query(INSERT)
+        .bind(organization_id.as_uuid())
+        .bind(user.id.as_uuid())
+        .bind(user.email)
+        .bind(user.display_name)
+        .bind(user.password_hash)
+        .bind(user.org_role.as_str())
+        .bind(micros(user.created_at))
+        .execute(tx.conn())
+        .await?;
+    get(tx, user.id)
+        .await?
+        .ok_or_else(|| InsertError::Database(unknown("id")))
+}
+
+/// Sets a user's display name and organization role. Returns the user after the change, or
+/// `None` when the organization has no such user.
+pub async fn update(
+    tx: &mut TenantTx,
+    id: UserId,
+    display_name: &str,
+    org_role: OrgRole,
+) -> Result<Option<User>, DbError> {
+    let organization_id = tx.organization_id();
+    let result = sqlx::query(&tenant_sql(UPDATE))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .bind(display_name)
+        .bind(org_role.as_str())
+        .execute(tx.conn())
+        .await?;
+    if result.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get(tx, id).await
+}
+
+/// Sets a user's status. Returns whether the organization has the user.
+pub async fn set_status(
+    tx: &mut TenantTx,
+    id: UserId,
+    status: UserStatus,
+) -> Result<bool, DbError> {
+    let organization_id = tx.organization_id();
+    let result = sqlx::query(&tenant_sql(SET_STATUS))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .bind(status.as_str())
+        .execute(tx.conn())
+        .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// How many active owners the transaction's organization has.
+pub async fn count_active_owners(tx: &mut TenantTx) -> Result<i64, DbError> {
+    let organization_id = tx.organization_id();
+    Ok(sqlx::query_scalar(&tenant_sql(COUNT_ACTIVE_OWNERS))
+        .bind(organization_id.as_uuid())
+        .fetch_one(tx.conn())
+        .await?)
+}
+
+/// A user's stored password hash: `None` without such a user, `Some(None)` before the user set
+/// a password.
+pub async fn password_hash(
+    tx: &mut TenantTx,
+    id: UserId,
+) -> Result<Option<Option<String>>, DbError> {
+    let organization_id = tx.organization_id();
+    Ok(sqlx::query_scalar(&tenant_sql(PASSWORD_HASH))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await?)
+}
+
+/// Replaces a user's password hash. Returns whether the organization has the user.
+pub async fn set_password_hash(tx: &mut TenantTx, id: UserId, hash: &str) -> Result<bool, DbError> {
+    let organization_id = tx.organization_id();
+    let result = sqlx::query(&tenant_sql(SET_PASSWORD_HASH))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .bind(hash)
+        .execute(tx.conn())
+        .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// The active people who can act in one unit of the transaction's organization (spec §7.6):
+/// owners and admins, and members with a membership there. By name. Empty when the
+/// organization has no such unit.
+pub async fn members_of_unit(
+    tx: &mut TenantTx,
+    business_unit_id: BusinessUnitId,
+) -> Result<Vec<(User, UnitAccess)>, DbError> {
+    let organization_id = tx.organization_id();
+    let rows = sqlx::query(&tenant_sql(MEMBERS_OF_UNIT))
+        .bind(organization_id.as_uuid())
+        .bind(business_unit_id.as_uuid())
+        .fetch_all(tx.conn())
+        .await?;
+    rows.iter()
+        .map(|row| {
+            let user = read(row)?;
+            let membership: Option<String> = row.try_get("membership_role")?;
+            let access = match user.org_role {
+                OrgRole::Owner | OrgRole::Admin => UnitAccess::Organization,
+                OrgRole::Member => UnitAccess::Membership(
+                    membership
+                        .as_deref()
+                        .and_then(BusinessUnitRole::parse)
+                        .ok_or_else(|| unknown("membership role"))?,
+                ),
+            };
+            Ok((user, access))
+        })
+        .collect()
 }
 
 /// A stored value outside its column's `CHECK` constraint: the schema and the code disagree.
