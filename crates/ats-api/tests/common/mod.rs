@@ -202,6 +202,14 @@ impl AuthApp {
         Self::build(Vec::new(), Some(email)).await
     }
 
+    /// An app behind the trusted proxies `trusted_proxies` that sends email through `email`.
+    pub async fn with_proxies_and_email(
+        trusted_proxies: Vec<ipnet::IpNet>,
+        email: Arc<dyn EmailSender>,
+    ) -> Self {
+        Self::build(trusted_proxies, Some(email)).await
+    }
+
     async fn build(
         trusted_proxies: Vec<ipnet::IpNet>,
         email: Option<Arc<dyn EmailSender>>,
