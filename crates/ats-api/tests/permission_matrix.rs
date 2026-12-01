@@ -32,8 +32,10 @@ enum Requirement {
     Unit(UnitPermission),
 }
 
-/// The permission each documented operation checks, as spec §7.6 and §7.8 list them, and the
-/// request to make on the caller's unit `{u}`.
+/// The permission each documented operation checks, as spec §7.3 to §7.8 list them, and the
+/// request to make: on the caller's unit `{u}`, a member user `{target}`, and pending member
+/// invitations `{inv}` (resent) and `{revoked}` of the caller's organization; `{k}` is unique per
+/// request.
 fn requirement(
     method: &str,
     path: &str,
@@ -111,6 +113,101 @@ fn requirement(
             "/v1/business-units/{u}/unarchive",
             None,
         ),
+        ("get", "/v1/business-units/{business_unit_id}/members") => (
+            Unit(UnitPermission::BusinessUnitRead),
+            "GET",
+            "/v1/business-units/{u}/members",
+            None,
+        ),
+        // Every signed-in user changes their own password; a wrong current one is `401`.
+        ("post", "/v1/me/password") => (
+            Nothing,
+            "POST",
+            "/v1/me/password",
+            Some(
+                json!({ "current_password": "wrong password", "new_password": "a long new password" }),
+            ),
+        ),
+        ("post", "/v1/auth/password-reset") => (
+            Nothing,
+            "POST",
+            "/v1/auth/password-reset",
+            Some(json!({ "organization_slug": "nobody", "email": "x@example.com" })),
+        ),
+        ("post", "/v1/auth/password-reset/confirm") => (
+            Nothing,
+            "POST",
+            "/v1/auth/password-reset/confirm",
+            Some(json!({ "token": "unknown", "new_password": "a long new password" })),
+        ),
+        ("post", "/v1/invitations/lookup") => (
+            Nothing,
+            "POST",
+            "/v1/invitations/lookup",
+            Some(json!({ "token": "unknown" })),
+        ),
+        ("post", "/v1/invitations/accept") => (
+            Nothing,
+            "POST",
+            "/v1/invitations/accept",
+            Some(
+                json!({ "token": "unknown", "display_name": "X", "password": "a long new password" }),
+            ),
+        ),
+        ("get", "/v1/invitations") => (
+            Organization(OrgPermission::UsersManage),
+            "GET",
+            "/v1/invitations",
+            None,
+        ),
+        ("post", "/v1/invitations") => (
+            Organization(OrgPermission::UsersManage),
+            "POST",
+            "/v1/invitations",
+            Some(json!({ "email": "{k}@example.com", "org_role": "member" })),
+        ),
+        ("post", "/v1/invitations/{invitation_id}/resend") => (
+            Organization(OrgPermission::UsersManage),
+            "POST",
+            "/v1/invitations/{inv}/resend",
+            None,
+        ),
+        ("delete", "/v1/invitations/{invitation_id}") => (
+            Organization(OrgPermission::UsersManage),
+            "DELETE",
+            "/v1/invitations/{revoked}",
+            None,
+        ),
+        ("get", "/v1/users") => (
+            Organization(OrgPermission::UsersRead),
+            "GET",
+            "/v1/users",
+            None,
+        ),
+        ("patch", "/v1/users/{user_id}") => (
+            Organization(OrgPermission::UsersManage),
+            "PATCH",
+            "/v1/users/{target}",
+            Some(json!({ "display_name": "Renamed" })),
+        ),
+        ("put", "/v1/users/{user_id}/memberships") => (
+            Organization(OrgPermission::UsersManage),
+            "PUT",
+            "/v1/users/{target}/memberships",
+            Some(json!([])),
+        ),
+        ("post", "/v1/users/{user_id}/deactivate") => (
+            Organization(OrgPermission::UsersManage),
+            "POST",
+            "/v1/users/{target}/deactivate",
+            None,
+        ),
+        ("post", "/v1/users/{user_id}/reactivate") => (
+            Organization(OrgPermission::UsersManage),
+            "POST",
+            "/v1/users/{target}/reactivate",
+            None,
+        ),
         _ => return None,
     })
 }
@@ -163,13 +260,43 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
     let roles: Vec<BusinessUnitRole> = user.memberships.values().copied().collect();
     let holds = |permission| spec_matrix::user_holds(user.role, &roles, permission);
     let membership = user.memberships.get(&unit.id).copied();
+    // A member user and a pending member invitation that the team operations act on.
+    let target = ats_core::testing::insert_user(
+        &app.pool,
+        tenant.id,
+        &format!("target-{n}@example.com"),
+        ats_core::auth::OrgRole::Member,
+        None,
+    )
+    .await;
+    let mut invitations = Vec::new();
+    for kind in ["resent", "revoked"] {
+        let (invitation, _) = ats_core::testing::insert_invitation(
+            &app.pool,
+            tenant.id,
+            tenant.users[0].id,
+            &format!("{kind}-{n}@example.com"),
+            ats_core::auth::OrgRole::Member,
+            &[],
+            common::start_time(),
+        )
+        .await;
+        invitations.push(invitation.to_string());
+    }
 
     for (i, (method, path)) in documented_operations().into_iter().enumerate() {
         let (needs, verb, uri, body) = requirement(method, &path).expect("a requirement");
-        let uri = uri.replace("{u}", &unit.id.to_string());
+        let uri = uri
+            .replace("{u}", &unit.id.to_string())
+            .replace("{target}", &target.to_string())
+            .replace("{inv}", &invitations[0])
+            .replace("{revoked}", &invitations[1]);
         let body = body.map(|body| {
-            serde_json::from_str(&body.to_string().replace("{n}", &format!("Unit {n}-{i}")))
-                .unwrap()
+            let text = body
+                .to_string()
+                .replace("{n}", &format!("Unit {n}-{i}"))
+                .replace("{k}", &format!("k{n}x{i}"));
+            serde_json::from_str(&text).unwrap()
         });
         let token = common::session_for(&app.pool, tenant.id, user.id).await;
         let response = common::call(&app.router, verb, &uri, &token, body).await;
@@ -179,6 +306,10 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
         );
         match needs {
             Requirement::Nothing => assert_ne!(response.status, 403, "{what}"),
+            // Every check passed: the operation itself succeeds.
+            Requirement::Organization(permission) if holds(permission) => {
+                assert!(response.status.is_success(), "{what}");
+            }
             Requirement::Organization(permission) => {
                 assert_eq!(response.status == 403, !holds(permission), "{what}");
             }
@@ -213,7 +344,8 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
 #[test]
 fn forbidden_exactly_when_the_matrix_denies() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let app = runtime.block_on(common::AuthApp::new());
+    let email = std::sync::Arc::new(ats_core::email::RecordingEmailSender::new());
+    let app = runtime.block_on(common::AuthApp::with_email(email));
     runtime.block_on(common::assert_rls_applies(&app.pool));
     let mut runner = TestRunner::new(Config {
         cases: 64,
