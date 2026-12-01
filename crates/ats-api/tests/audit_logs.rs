@@ -96,18 +96,21 @@ async fn every_action_of_the_slice_writes_one_row_listed_newest_first() {
         .iter()
         .map(|item| item["action"].as_str().unwrap())
         .collect();
+    // Newest first. Creating a candidate and emailing its privacy notice happen at the same
+    // time, so the order of those two follows their IDs.
     assert_eq!(
-        actions,
+        actions[..5],
         [
             "consent.withdrawn",
             "consent.granted",
             "portal.signed_in",
             "portal.link_sent",
             "candidate.updated",
-            "portal.link_sent",
-            "candidate.created",
         ]
     );
+    let mut oldest = actions[5..].to_vec();
+    oldest.sort_unstable();
+    assert_eq!(oldest, ["candidate.created", "portal.link_sent"]);
     let times: Vec<&str> = items
         .iter()
         .map(|item| item["occurred_at"].as_str().unwrap())
