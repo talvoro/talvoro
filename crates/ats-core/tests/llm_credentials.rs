@@ -408,7 +408,7 @@ async fn a_ciphertext_copied_to_another_organization_never_decrypts() {
     let resolver = DbCredentialResolver::new(pool.clone(), Some(keys.clone()));
     assert_eq!(resolver.resolve(b.id.as_uuid()).await.unwrap(), None);
     let provider = RecordingProvider::new(ProviderKind::OpenAiCompatible);
-    let gateway = gateway(resolver.clone(), &[provider.clone()]);
+    let gateway = gateway(resolver.clone(), std::slice::from_ref(&provider));
     assert!(matches!(
         call(&gateway, b.id).await,
         Err(LlmError::NotConfigured)
