@@ -1,143 +1,135 @@
-//! Spec §9.1 in the Enterprise build: until the PII masking of a later slice, no build grants
-//! `client_reviewer`. A client reviewer would otherwise read the unmasked names and emails of
-//! the unit member directory (§7.6). Inviting one, assigning one, and accepting an invitation
-//! that names one never create the membership, as in the Community build.
+//! ATS-001 S10 AC 2, spec §9.1 in the Enterprise build: `client_reviewer` is invited, assigned,
+//! and granted at acceptance in an external-client unit, and refused with `422` in any other
+//! unit. Invitation, assignment, and acceptance all apply the one rule,
+//! `BusinessUnitRole::grantable_in`. (The Community build refuses the role with
+//! `403 enterprise-feature`: `crates/ats-api/tests/invitations.rs`.)
 #![cfg(feature = "enterprise")]
 
-use std::sync::Arc;
+mod common;
 
-use ats_api::app::{AppState, AuthConfig, LayerConfig, router};
-use ats_core::ai::ManualClock;
 use ats_core::auth::OrgRole;
 use ats_core::auth::permissions::BusinessUnitRole;
-use ats_core::testing::{self, TestDatabase};
-use axum::Router;
-use axum::body::Body;
-use axum::http::Request;
-use http_body_util::BodyExt;
+use ats_core::testing;
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
-const ORIGIN: &str = "https://ats.talvoro.test";
+use common::{EnterpriseApp, assert_problem, error_codes, now};
 
-/// Sends a JSON request with the public `Origin` and, when given, a session cookie. Returns
-/// the status and the parsed body.
-async fn send(
-    app: &Router,
-    method: &str,
-    uri: &str,
-    session: Option<&str>,
-    body: Value,
-) -> (u16, Value) {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("origin", ORIGIN)
-        .header("content-type", "application/json");
-    if let Some(session) = session {
-        request = request.header("cookie", format!("__Host-talvoro_session={session}"));
-    }
-    let response = app
-        .clone()
-        .oneshot(request.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = response.status().as_u16();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    (status, body)
-}
-
-fn assert_enterprise_feature((status, body): &(u16, Value)) {
-    assert_eq!(*status, 403, "{body}");
-    assert_eq!(
-        body["type"], "urn:talvoro:problem:enterprise-feature",
-        "{body}"
-    );
+fn reviewer_in(unit: impl std::fmt::Display) -> Value {
+    json!([{ "business_unit_id": unit.to_string(), "role": "client_reviewer" }])
 }
 
 #[tokio::test]
-async fn the_enterprise_build_grants_no_client_reviewer_before_pii_masking() {
-    let test_db = TestDatabase::create().await;
-    let pool = ats_core::db::connect(&test_db.settings()).await.unwrap();
-    ats_core::db::migrate(&pool).await.unwrap();
-    let now: jiff::Timestamp = "2026-12-01T10:00:00Z".parse().unwrap();
-    let (org, unit) = testing::create_organization(&pool, "acme").await;
-    testing::set_business_unit_state(&pool, unit, false, true).await;
-    let owner = testing::insert_user(&pool, org, "ana@example.com", OrgRole::Owner, None).await;
-    let session = testing::insert_session(&pool, org, owner, now).await;
-    let session = session.cookie_value();
-    let state = AppState::new(pool.clone())
-        .with_extensions(ats_ee::extensions())
-        .with_clock(Arc::new(ManualClock::new(now)))
-        .with_auth(AuthConfig {
-            public_origin: Some(ORIGIN.to_owned()),
-            ..AuthConfig::default()
-        });
-    let app = router(state, LayerConfig::default());
-    let reviewer = json!([{ "business_unit_id": unit.as_uuid(), "role": "client_reviewer" }]);
+async fn client_reviewers_are_invited_and_assigned_only_in_external_client_units() {
+    let app = EnterpriseApp::new().await;
+    let owner = Some(app.owner_session.as_str());
+    let client = testing::create_business_unit(&app.pool, app.organization, "Client").await;
+    testing::set_business_unit_state(&app.pool, client, false, true).await;
+    let internal = app.unit;
 
-    // Inviting a client reviewer is refused and stores nothing.
-    let invited = send(
-        &app,
-        "POST",
-        "/v1/invitations",
-        Some(session),
-        json!({ "email": "client@example.com", "org_role": "member", "memberships": reviewer }),
-    )
-    .await;
-    assert_enterprise_feature(&invited);
-    assert!(testing::snapshot(&pool, "invitations").await.is_empty());
+    // In a unit that is not an external client: `422`, and nothing is stored.
+    let refused = app
+        .send(
+            "POST",
+            "/v1/invitations",
+            owner,
+            json!({ "email": "c1@example.com", "org_role": "member", "memberships": reviewer_in(internal) }),
+        )
+        .await;
+    assert_problem(&refused, 422, "validation-failed");
+    assert_eq!(
+        error_codes(&refused),
+        ["memberships.client_reviewer_not_external"]
+    );
+    assert!(testing::snapshot(&app.pool, "invitations").await.is_empty());
 
-    // Assigning the role to an existing member is refused and stores nothing.
-    let member = testing::insert_user(&pool, org, "ben@example.com", OrgRole::Member, None).await;
-    let assigned = send(
-        &app,
-        "PUT",
-        &format!("/v1/users/{}/memberships", member.as_uuid()),
-        Some(session),
-        reviewer,
-    )
-    .await;
-    assert_enterprise_feature(&assigned);
+    // In an external-client unit: invited.
+    let invited = app
+        .send(
+            "POST",
+            "/v1/invitations",
+            owner,
+            json!({ "email": "c1@example.com", "org_role": "member", "memberships": reviewer_in(client) }),
+        )
+        .await;
+    assert_eq!(invited.status, 201, "{}", invited.text);
+    assert_eq!(invited.json["memberships"], reviewer_in(client));
+
+    // Assigning an existing member: refused in the internal unit, granted in the client's.
+    let (member, _) = app.user("member@example.com", OrgRole::Member).await;
+    let uri = format!("/v1/users/{member}/memberships");
+    let refused = app.send("PUT", &uri, owner, reviewer_in(internal)).await;
+    assert_problem(&refused, 422, "validation-failed");
+    assert_eq!(
+        error_codes(&refused),
+        ["memberships.client_reviewer_not_external"]
+    );
     assert!(
-        testing::snapshot(&pool, "business_unit_memberships")
+        testing::snapshot(&app.pool, "business_unit_memberships")
             .await
             .is_empty()
     );
+    let assigned = app.send("PUT", &uri, owner, reviewer_in(client)).await;
+    assert_eq!(assigned.status, 200, "{}", assigned.text);
+    assert_eq!(assigned.json["memberships"], reviewer_in(client));
+    app.pool.close().await;
+}
 
-    // An invitation that names the role (stored directly, as no route creates one) still
-    // creates the account, without the membership.
+#[tokio::test]
+async fn acceptance_grants_client_reviewer_only_in_a_unit_that_is_still_an_external_client() {
+    let app = EnterpriseApp::new().await;
+    let client = testing::create_business_unit(&app.pool, app.organization, "Client").await;
+    let former = testing::create_business_unit(&app.pool, app.organization, "Former").await;
+    testing::set_business_unit_state(&app.pool, client, false, true).await;
+    // An invitation that names both units, sent while both were external clients; one has
+    // stopped being one since.
     let (_, token) = testing::insert_invitation(
-        &pool,
-        org,
-        owner,
+        &app.pool,
+        app.organization,
+        app.owner,
         "client@example.com",
         OrgRole::Member,
-        &[(unit, BusinessUnitRole::ClientReviewer)],
-        now,
+        &[
+            (client, BusinessUnitRole::ClientReviewer),
+            (former, BusinessUnitRole::ClientReviewer),
+        ],
+        now(),
     )
     .await;
-    let (status, me) = send(
-        &app,
-        "POST",
-        "/v1/invitations/accept",
-        None,
-        json!({
-            "token": token.expose(),
-            "display_name": "Client",
-            "password": "client long password",
-        }),
-    )
-    .await;
-    assert_eq!(status, 200, "{me}");
-    assert_eq!(me["edition"], "enterprise");
-    let units = me["business_units"].as_array().unwrap();
-    assert!(units.iter().all(|unit| unit["role"].is_null()), "{me}");
-    assert!(
-        testing::snapshot(&pool, "business_unit_memberships")
-            .await
-            .is_empty()
+
+    let accepted = app
+        .send(
+            "POST",
+            "/v1/invitations/accept",
+            None,
+            json!({
+                "token": token.expose(),
+                "display_name": "Client Reviewer",
+                "password": "client long password",
+            }),
+        )
+        .await;
+
+    assert_eq!(accepted.status, 200, "{}", accepted.text);
+    assert_eq!(accepted.json["edition"], "enterprise");
+    let roles: Vec<(String, Value)> = accepted.json["business_units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|unit| {
+            (
+                unit["id"].as_str().unwrap().to_owned(),
+                unit["role"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        roles,
+        [(client.to_string(), json!("client_reviewer"))],
+        "{}",
+        accepted.text
     );
-    pool.close().await;
+    let memberships = testing::snapshot(&app.pool, "business_unit_memberships").await;
+    assert_eq!(memberships.len(), 1, "{memberships:?}");
+    assert!(memberships[0].contains(&client.to_string()));
+    app.pool.close().await;
 }

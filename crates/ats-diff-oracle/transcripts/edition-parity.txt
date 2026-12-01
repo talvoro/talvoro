@@ -1,0 +1,1083 @@
+# Edition parity transcript (spec §9.3)
+#
+# The same scenario, run against the Community binary and the Enterprise binary,
+# must reproduce this file. IDs, timestamps, cookies, API keys, and the `edition`
+# of `Me` are normalized. Regenerate it with UPDATE_TRANSCRIPT=1; never edit it.
+
+## 1. bootstrap
+
+$ <binary> bootstrap --org-slug acme --org-name Acme Recruiting --country DE --owner-email owner@acme.example --owner-name Olivia Owner
+exit 0
+| organization_id=<id-1>
+| slug=acme
+
+## 2. bootstrap
+
+$ <binary> bootstrap --org-slug globex --org-name Globex Staffing --country BR --owner-email owner@globex.example --owner-name Gabriel Globex
+exit 0
+| organization_id=<id-2>
+| slug=globex
+
+## 3. GET /v1/me without a session
+
+> GET /v1/me
+< 401 application/problem+json
+< {
+<   "detail": "Sign in to continue. The session is missing, expired, or no longer valid.",
+<   "instance": "/v1/me",
+<   "status": 401,
+<   "title": "Unauthenticated",
+<   "trace_id": "<id-3>",
+<   "type": "urn:talvoro:problem:unauthenticated"
+< }
+
+## 4. sign-in with a wrong password
+
+> POST /v1/auth/sessions
+> {
+>   "email": "owner@acme.example",
+>   "organization_slug": "acme",
+>   "password": "wrong password value"
+> }
+< 401 application/problem+json
+< {
+<   "detail": "The organization, email, or password is incorrect.",
+<   "instance": "/v1/auth/sessions",
+<   "status": 401,
+<   "title": "Invalid Credentials",
+<   "trace_id": "<id-4>",
+<   "type": "urn:talvoro:problem:invalid-credentials"
+< }
+
+## 5. sign-in without Origin
+
+> POST /v1/auth/sessions
+> (no Origin)
+> {
+>   "email": "owner@acme.example",
+>   "organization_slug": "acme",
+>   "password": "parity owner long password"
+> }
+< 403 application/problem+json
+< {
+<   "detail": "The request did not come from this application's origin.",
+<   "instance": "/v1/auth/sessions",
+<   "status": 403,
+<   "title": "CSRF Rejected",
+<   "trace_id": "<id-5>",
+<   "type": "urn:talvoro:problem:csrf-rejected"
+< }
+
+## 6. sign-in as the owner
+
+> POST /v1/auth/sessions
+> {
+>   "email": "owner@acme.example",
+>   "organization_slug": "acme",
+>   "password": "parity owner long password"
+> }
+< 200 application/json
+< set-cookie: __Host-talvoro_session=<cookie>; HttpOnly; Secure; SameSite=Lax; Path=/
+< {
+<   "business_units": [
+<     {
+<       "archived": false,
+<       "country_code": "DE",
+<       "currency_code": "EUR",
+<       "distance_unit": "km",
+<       "id": "<id-6>",
+<       "is_external_client": false,
+<       "name": "Acme Recruiting",
+<       "role": null
+<     }
+<   ],
+<   "edition": "<edition>",
+<   "organization": {
+<     "id": "<id-1>",
+<     "name": "Acme Recruiting",
+<     "slug": "acme"
+<   },
+<   "permissions": {
+<     "business_units": {
+<       "<id-6>": [
+<         "business_unit.read",
+<         "jobs.read",
+<         "jobs.manage",
+<         "candidates.read",
+<         "candidates.manage",
+<         "candidates.pii.read",
+<         "interviews.feedback.write"
+<       ]
+<     },
+<     "organization": [
+<       "organization.read",
+<       "organization.manage",
+<       "owners.manage",
+<       "users.read",
+<       "users.manage",
+<       "business_units.manage",
+<       "roles.read",
+<       "api_keys.manage",
+<       "llm_credentials.manage"
+<     ]
+<   },
+<   "user": {
+<     "display_name": "Olivia Owner",
+<     "email": "owner@acme.example",
+<     "id": "<id-7>",
+<     "org_role": "owner"
+<   }
+< }
+
+## 7. GET /v1/me
+
+> GET /v1/me
+> cookie: session
+< 200 application/json
+< {
+<   "business_units": [
+<     {
+<       "archived": false,
+<       "country_code": "DE",
+<       "currency_code": "EUR",
+<       "distance_unit": "km",
+<       "id": "<id-6>",
+<       "is_external_client": false,
+<       "name": "Acme Recruiting",
+<       "role": null
+<     }
+<   ],
+<   "edition": "<edition>",
+<   "organization": {
+<     "id": "<id-1>",
+<     "name": "Acme Recruiting",
+<     "slug": "acme"
+<   },
+<   "permissions": {
+<     "business_units": {
+<       "<id-6>": [
+<         "business_unit.read",
+<         "jobs.read",
+<         "jobs.manage",
+<         "candidates.read",
+<         "candidates.manage",
+<         "candidates.pii.read",
+<         "interviews.feedback.write"
+<       ]
+<     },
+<     "organization": [
+<       "organization.read",
+<       "organization.manage",
+<       "owners.manage",
+<       "users.read",
+<       "users.manage",
+<       "business_units.manage",
+<       "roles.read",
+<       "api_keys.manage",
+<       "llm_credentials.manage"
+<     ]
+<   },
+<   "user": {
+<     "display_name": "Olivia Owner",
+<     "email": "owner@acme.example",
+<     "id": "<id-7>",
+<     "org_role": "owner"
+<   }
+< }
+
+## 8. the role matrix
+
+> GET /v1/roles
+> cookie: session
+< 200 application/json
+< {
+<   "business_unit_roles": [
+<     {
+<       "edition": "community",
+<       "id": "recruiter"
+<     },
+<     {
+<       "edition": "community",
+<       "id": "hiring_manager"
+<     },
+<     {
+<       "edition": "community",
+<       "id": "interviewer"
+<     },
+<     {
+<       "edition": "enterprise",
+<       "id": "client_reviewer"
+<     }
+<   ],
+<   "organization_roles": [
+<     {
+<       "id": "owner"
+<     },
+<     {
+<       "id": "admin"
+<     },
+<     {
+<       "id": "member"
+<     }
+<   ],
+<   "permissions": [
+<     {
+<       "api_key_grants": [
+<         "admin",
+<         "recruiter",
+<         "hiring_manager",
+<         "interviewer"
+<       ],
+<       "business_unit_roles": [
+<         "recruiter",
+<         "hiring_manager",
+<         "interviewer",
+<         "client_reviewer"
+<       ],
+<       "id": "organization.read",
+<       "organization_roles": [
+<         "owner",
+<         "admin",
+<         "member"
+<       ],
+<       "scope": "organization"
+<     },
+<     {
+<       "api_key_grants": [
+<         "admin"
+<       ],
+<       "business_unit_roles": [],
+<       "id": "organization.manage",
+<       "organization_roles": [
+<         "owner",
+<         "admin"
+<       ],
+<       "scope": "organization"
+<     },
+<     {
+<       "api_key_grants": [],
+<       "business_unit_roles": [],
+<       "id": "owners.manage",
+<       "organization_roles": [
+<         "owner"
+<       ],
+<       "scope": "organization"
+<     },
+<     {
+<       "api_key_grants": [
+<         "admin"
+<       ],
+<       "business_unit_roles": [
+<         "recruiter",
+<         "hiring_manager",
+<         "interviewer"
+<       ],
+<       "id": "users.read",
+<       "organization_roles": [
+<         "owner",
+<         "admin",
+<         "member"
+<       ],
+<       "scope": "organization"
+<     },
+<     {
+<       "api_key_grants": [
+<         "admin"
+<       ],
+<       "business_unit_roles": [],
+<       "id": "users.manage",
+<       "organization_roles": [
+<         "owner",
+<         "admin"
+<       ],
+<       "scope": "organization"
+<     },
+<     {
+<       "api_key_grants": [
+<         "admin"
+<       ],
+<       "business_unit_roles": [],
+<       "id": "business_units.manage",
+<       "organization_roles": [
+<         "owner",
+<         "admin"
+<       ],
+<       "scope": "organization"
+<     },
+<     {
+<       "api_key_grants": [
+<         "admin"
+<       ],
+<       "business_unit_roles": [
+<         "recruiter",
+<         "hiring_manager",
+<         "interviewer"
+<       ],
+<       "id": "roles.read",
+<       "organization_roles": [
+<         "owner",
+<         "admin",
+<         "member"
+<       ],
+<       "scope": "organization"
+<     },
+<     {
+<       "api_key_grants": [],
+<       "business_unit_roles": [],
+<       "id": "api_keys.manage",
+<       "organization_roles": [
+<         "owner",
+<         "admin"
+<       ],
+<       "scope": "organization"
+<     },
+<     {
+<       "api_key_grants": [],
+<       "business_unit_roles": [],
+<       "id": "llm_credentials.manage",
+<       "organization_roles": [
+<         "owner",
+<         "admin"
+<       ],
+<       "scope": "organization"
+<     },
+<     {
+<       "api_key_grants": [
+<         "admin",
+<         "recruiter",
+<         "hiring_manager",
+<         "interviewer"
+<       ],
+<       "business_unit_roles": [
+<         "recruiter",
+<         "hiring_manager",
+<         "interviewer",
+<         "client_reviewer"
+<       ],
+<       "id": "business_unit.read",
+<       "organization_roles": [
+<         "owner",
+<         "admin"
+<       ],
+<       "scope": "business_unit"
+<     },
+<     {
+<       "api_key_grants": [
+<         "admin",
+<         "recruiter",
+<         "hiring_manager",
+<         "interviewer"
+<       ],
+<       "business_unit_roles": [
+<         "recruiter",
+<         "hiring_manager",
+<         "interviewer",
+<         "client_reviewer"
+<       ],
+<       "id": "jobs.read",
+<       "organization_roles": [
+<         "owner",
+<         "admin"
+<       ],
+<       "scope": "business_unit"
+<     },
+<     {
+<       "api_key_grants": [
+<         "admin",
+<         "recruiter"
+<       ],
+<       "business_unit_roles": [
+<         "recruiter"
+<       ],
+<       "id": "jobs.manage",
+<       "organization_roles": [
+<         "owner",
+<         "admin"
+<       ],
+<       "scope": "business_unit"
+<     },
+<     {
+<       "api_key_grants": [
+<         "admin",
+<         "recruiter",
+<         "hiring_manager"
+<       ],
+<       "business_unit_roles": [
+<         "recruiter",
+<         "hiring_manager",
+<         "client_reviewer"
+<       ],
+<       "id": "candidates.read",
+<       "organization_roles": [
+<         "owner",
+<         "admin"
+<       ],
+<       "scope": "business_unit"
+<     },
+<     {
+<       "api_key_grants": [
+<         "admin",
+<         "recruiter"
+<       ],
+<       "business_unit_roles": [
+<         "recruiter"
+<       ],
+<       "id": "candidates.manage",
+<       "organization_roles": [
+<         "owner",
+<         "admin"
+<       ],
+<       "scope": "business_unit"
+<     },
+<     {
+<       "api_key_grants": [
+<         "admin",
+<         "recruiter",
+<         "hiring_manager"
+<       ],
+<       "business_unit_roles": [
+<         "recruiter",
+<         "hiring_manager"
+<       ],
+<       "id": "candidates.pii.read",
+<       "organization_roles": [
+<         "owner",
+<         "admin"
+<       ],
+<       "scope": "business_unit"
+<     },
+<     {
+<       "api_key_grants": [
+<         "admin",
+<         "recruiter",
+<         "hiring_manager",
+<         "interviewer"
+<       ],
+<       "business_unit_roles": [
+<         "recruiter",
+<         "hiring_manager",
+<         "interviewer"
+<       ],
+<       "id": "interviews.feedback.write",
+<       "organization_roles": [
+<         "owner",
+<         "admin"
+<       ],
+<       "scope": "business_unit"
+<     }
+<   ]
+< }
+
+## 9. the owner's business units
+
+> GET /v1/business-units
+> cookie: session
+< 200 application/json
+< {
+<   "business_units": [
+<     {
+<       "archived": false,
+<       "archived_at": null,
+<       "branding_config": {},
+<       "country_code": "DE",
+<       "created_at": "<timestamp>",
+<       "currency_code": "EUR",
+<       "distance_unit": "km",
+<       "id": "<id-6>",
+<       "is_external_client": false,
+<       "name": "Acme Recruiting",
+<       "tax_id": null
+<     }
+<   ]
+< }
+
+## 10. create an external-client business unit
+
+> POST /v1/business-units
+> cookie: session
+> {
+>   "country_code": "BR",
+>   "is_external_client": true,
+>   "name": "Acme Client Agency"
+> }
+< 201 application/json
+< {
+<   "archived": false,
+<   "archived_at": null,
+<   "branding_config": {},
+<   "country_code": "BR",
+<   "created_at": "<timestamp>",
+<   "currency_code": "BRL",
+<   "distance_unit": "km",
+<   "id": "<id-8>",
+<   "is_external_client": true,
+<   "name": "Acme Client Agency",
+<   "tax_id": null
+< }
+
+## 11. update the external-client business unit
+
+> PATCH /v1/business-units/<id-8>
+> cookie: session
+> {
+>   "name": "Acme Client Agency Brazil",
+>   "tax_id": null
+> }
+< 200 application/json
+< {
+<   "archived": false,
+<   "archived_at": null,
+<   "branding_config": {},
+<   "country_code": "BR",
+<   "created_at": "<timestamp>",
+<   "currency_code": "BRL",
+<   "distance_unit": "km",
+<   "id": "<id-8>",
+<   "is_external_client": true,
+<   "name": "Acme Client Agency Brazil",
+<   "tax_id": null
+< }
+
+## 12. create an internal business unit
+
+> POST /v1/business-units
+> cookie: session
+> {
+>   "country_code": "US",
+>   "name": "Acme Engineering"
+> }
+< 201 application/json
+< {
+<   "archived": false,
+<   "archived_at": null,
+<   "branding_config": {},
+<   "country_code": "US",
+<   "created_at": "<timestamp>",
+<   "currency_code": "USD",
+<   "distance_unit": "mi",
+<   "id": "<id-9>",
+<   "is_external_client": false,
+<   "name": "Acme Engineering",
+<   "tax_id": null
+< }
+
+## 13. invite a recruiter
+
+> POST /v1/invitations
+> cookie: session
+> {
+>   "email": "rita@acme.example",
+>   "memberships": [
+>     {
+>       "business_unit_id": "<id-9>",
+>       "role": "recruiter"
+>     }
+>   ],
+>   "org_role": "member"
+> }
+< 201 application/json
+< {
+<   "created_at": "<timestamp>",
+<   "email": "rita@acme.example",
+<   "expired": false,
+<   "expires_at": "<timestamp>",
+<   "id": "<id-10>",
+<   "invited_by": "<id-7>",
+<   "memberships": [
+<     {
+<       "business_unit_id": "<id-9>",
+<       "role": "recruiter"
+<     }
+<   ],
+<   "org_role": "member",
+<   "sent_at": "<timestamp>"
+< }
+email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
+
+## 14. pending invitations
+
+> GET /v1/invitations
+> cookie: session
+< 200 application/json
+< {
+<   "invitations": [
+<     {
+<       "created_at": "<timestamp>",
+<       "email": "rita@acme.example",
+<       "expired": false,
+<       "expires_at": "<timestamp>",
+<       "id": "<id-10>",
+<       "invited_by": "<id-7>",
+<       "memberships": [
+<         {
+<           "business_unit_id": "<id-9>",
+<           "role": "recruiter"
+<         }
+<       ],
+<       "org_role": "member",
+<       "sent_at": "<timestamp>"
+<     }
+<   ]
+< }
+
+## 15. look up the invitation
+
+> POST /v1/invitations/lookup
+> {
+>   "token": "<invitation-token>"
+> }
+< 200 application/json
+< {
+<   "email": "rita@acme.example",
+<   "organization_name": "Acme Recruiting",
+<   "organization_slug": "acme"
+< }
+
+## 16. accept the invitation
+
+> POST /v1/invitations/accept
+> {
+>   "display_name": "Rita Recruiter",
+>   "password": "parity recruiter long password",
+>   "token": "<invitation-token>"
+> }
+< 200 application/json
+< set-cookie: __Host-talvoro_session=<cookie>; HttpOnly; Secure; SameSite=Lax; Path=/
+< {
+<   "business_units": [
+<     {
+<       "archived": false,
+<       "country_code": "US",
+<       "currency_code": "USD",
+<       "distance_unit": "mi",
+<       "id": "<id-9>",
+<       "is_external_client": false,
+<       "name": "Acme Engineering",
+<       "role": "recruiter"
+<     }
+<   ],
+<   "edition": "<edition>",
+<   "organization": {
+<     "id": "<id-1>",
+<     "name": "Acme Recruiting",
+<     "slug": "acme"
+<   },
+<   "permissions": {
+<     "business_units": {
+<       "<id-9>": [
+<         "business_unit.read",
+<         "jobs.read",
+<         "jobs.manage",
+<         "candidates.read",
+<         "candidates.manage",
+<         "candidates.pii.read",
+<         "interviews.feedback.write"
+<       ]
+<     },
+<     "organization": [
+<       "organization.read",
+<       "users.read",
+<       "roles.read"
+<     ]
+<   },
+<   "user": {
+<     "display_name": "Rita Recruiter",
+<     "email": "rita@acme.example",
+<     "id": "<id-11>",
+<     "org_role": "member"
+<   }
+< }
+
+## 17. the recruiter reads their unit's member directory
+
+> GET /v1/business-units/<id-9>/members
+> cookie: session
+< 200 application/json
+< {
+<   "members": [
+<     {
+<       "access": "organization",
+<       "display_name": "Olivia Owner",
+<       "email": "owner@acme.example",
+<       "masked_fields": [],
+<       "user_id": "<id-7>"
+<     },
+<     {
+<       "access": "recruiter",
+<       "display_name": "Rita Recruiter",
+<       "email": "rita@acme.example",
+<       "masked_fields": [],
+<       "user_id": "<id-11>"
+<     }
+<   ]
+< }
+
+## 18. move the recruiter to the external-client unit as an interviewer
+
+> PUT /v1/users/<id-11>/memberships
+> cookie: session
+> [
+>   {
+>     "business_unit_id": "<id-8>",
+>     "role": "interviewer"
+>   }
+> ]
+< 200 application/json
+< {
+<   "created_at": "<timestamp>",
+<   "display_name": "Rita Recruiter",
+<   "email": "rita@acme.example",
+<   "id": "<id-11>",
+<   "last_sign_in_at": "<timestamp>",
+<   "memberships": [
+<     {
+<       "business_unit_id": "<id-8>",
+<       "role": "interviewer"
+<     }
+<   ],
+<   "org_role": "member",
+<   "status": "active"
+< }
+
+## 19. an interviewer reads the external-client unit's member directory
+
+> GET /v1/business-units/<id-8>/members
+> cookie: session
+< 200 application/json
+< {
+<   "members": [
+<     {
+<       "access": "organization",
+<       "display_name": "Olivia Owner",
+<       "email": "owner@acme.example",
+<       "masked_fields": [],
+<       "user_id": "<id-7>"
+<     },
+<     {
+<       "access": "interviewer",
+<       "display_name": "Rita Recruiter",
+<       "email": "rita@acme.example",
+<       "masked_fields": [],
+<       "user_id": "<id-11>"
+<     }
+<   ]
+< }
+
+## 20. the owner reads the external-client unit's member directory
+
+> GET /v1/business-units/<id-8>/members
+> cookie: session
+< 200 application/json
+< {
+<   "members": [
+<     {
+<       "access": "organization",
+<       "display_name": "Olivia Owner",
+<       "email": "owner@acme.example",
+<       "masked_fields": [],
+<       "user_id": "<id-7>"
+<     },
+<     {
+<       "access": "interviewer",
+<       "display_name": "Rita Recruiter",
+<       "email": "rita@acme.example",
+<       "masked_fields": [],
+<       "user_id": "<id-11>"
+<     }
+<   ]
+< }
+
+## 21. the member's view of themselves
+
+> GET /v1/me
+> cookie: session
+< 200 application/json
+< {
+<   "business_units": [
+<     {
+<       "archived": false,
+<       "country_code": "BR",
+<       "currency_code": "BRL",
+<       "distance_unit": "km",
+<       "id": "<id-8>",
+<       "is_external_client": true,
+<       "name": "Acme Client Agency Brazil",
+<       "role": "interviewer"
+<     }
+<   ],
+<   "edition": "<edition>",
+<   "organization": {
+<     "id": "<id-1>",
+<     "name": "Acme Recruiting",
+<     "slug": "acme"
+<   },
+<   "permissions": {
+<     "business_units": {
+<       "<id-8>": [
+<         "business_unit.read",
+<         "jobs.read",
+<         "interviews.feedback.write"
+<       ]
+<     },
+<     "organization": [
+<       "organization.read",
+<       "users.read",
+<       "roles.read"
+<     ]
+<   },
+<   "user": {
+<     "display_name": "Rita Recruiter",
+<     "email": "rita@acme.example",
+<     "id": "<id-11>",
+<     "org_role": "member"
+<   }
+< }
+
+## 22. the users of the organization
+
+> GET /v1/users
+> cookie: session
+< 200 application/json
+< {
+<   "users": [
+<     {
+<       "created_at": "<timestamp>",
+<       "display_name": "Olivia Owner",
+<       "email": "owner@acme.example",
+<       "id": "<id-7>",
+<       "last_sign_in_at": "<timestamp>",
+<       "memberships": [],
+<       "org_role": "owner",
+<       "status": "active"
+<     },
+<     {
+<       "created_at": "<timestamp>",
+<       "display_name": "Rita Recruiter",
+<       "email": "rita@acme.example",
+<       "id": "<id-11>",
+<       "last_sign_in_at": "<timestamp>",
+<       "memberships": [
+<         {
+<           "business_unit_id": "<id-8>",
+<           "role": "interviewer"
+<         }
+<       ],
+<       "org_role": "member",
+<       "status": "active"
+<     }
+<   ]
+< }
+
+## 23. 403: a member reads a unit they no longer have a role in
+
+> GET /v1/business-units/<id-9>/members
+> cookie: session
+< 403 application/problem+json
+< {
+<   "detail": "Your role does not allow this in this organization or business unit.",
+<   "instance": "/v1/business-units/<id-9>/members",
+<   "status": 403,
+<   "title": "Forbidden",
+<   "trace_id": "<id-12>",
+<   "type": "urn:talvoro:problem:forbidden"
+< }
+
+## 24. 403: a member reads a unit they never had a role in
+
+> GET /v1/business-units/<id-6>/members
+> cookie: session
+< 403 application/problem+json
+< {
+<   "detail": "Your role does not allow this in this organization or business unit.",
+<   "instance": "/v1/business-units/<id-6>/members",
+<   "status": 403,
+<   "title": "Forbidden",
+<   "trace_id": "<id-13>",
+<   "type": "urn:talvoro:problem:forbidden"
+< }
+
+## 25. 403: a member changes the organization
+
+> PATCH /v1/organization
+> cookie: session
+> {
+>   "name": "Taken Over"
+> }
+< 403 application/problem+json
+< {
+<   "detail": "Your role does not allow this in this organization or business unit.",
+<   "instance": "/v1/organization",
+<   "status": 403,
+<   "title": "Forbidden",
+<   "trace_id": "<id-14>",
+<   "type": "urn:talvoro:problem:forbidden"
+< }
+
+## 26. 403: a member invites someone
+
+> POST /v1/invitations
+> cookie: session
+> {
+>   "email": "x@acme.example",
+>   "memberships": [],
+>   "org_role": "member"
+> }
+< 403 application/problem+json
+< {
+<   "detail": "Your role does not allow this in this organization or business unit.",
+<   "instance": "/v1/invitations",
+<   "status": 403,
+<   "title": "Forbidden",
+<   "trace_id": "<id-15>",
+<   "type": "urn:talvoro:problem:forbidden"
+< }
+
+## 27. sign-in as the other organization's owner
+
+> POST /v1/auth/sessions
+> {
+>   "email": "owner@globex.example",
+>   "organization_slug": "globex",
+>   "password": "parity other long password"
+> }
+< 200 application/json
+< set-cookie: __Host-talvoro_session=<cookie>; HttpOnly; Secure; SameSite=Lax; Path=/
+< {
+<   "business_units": [
+<     {
+<       "archived": false,
+<       "country_code": "BR",
+<       "currency_code": "BRL",
+<       "distance_unit": "km",
+<       "id": "<id-16>",
+<       "is_external_client": false,
+<       "name": "Globex Staffing",
+<       "role": null
+<     }
+<   ],
+<   "edition": "<edition>",
+<   "organization": {
+<     "id": "<id-2>",
+<     "name": "Globex Staffing",
+<     "slug": "globex"
+<   },
+<   "permissions": {
+<     "business_units": {
+<       "<id-16>": [
+<         "business_unit.read",
+<         "jobs.read",
+<         "jobs.manage",
+<         "candidates.read",
+<         "candidates.manage",
+<         "candidates.pii.read",
+<         "interviews.feedback.write"
+<       ]
+<     },
+<     "organization": [
+<       "organization.read",
+<       "organization.manage",
+<       "owners.manage",
+<       "users.read",
+<       "users.manage",
+<       "business_units.manage",
+<       "roles.read",
+<       "api_keys.manage",
+<       "llm_credentials.manage"
+<     ]
+<   },
+<   "user": {
+<     "display_name": "Gabriel Globex",
+<     "email": "owner@globex.example",
+<     "id": "<id-17>",
+<     "org_role": "owner"
+<   }
+< }
+
+## 28. the other organization's business units
+
+> GET /v1/business-units
+> cookie: session
+< 200 application/json
+< {
+<   "business_units": [
+<     {
+<       "archived": false,
+<       "archived_at": null,
+<       "branding_config": {},
+<       "country_code": "BR",
+<       "created_at": "<timestamp>",
+<       "currency_code": "BRL",
+<       "distance_unit": "km",
+<       "id": "<id-16>",
+<       "is_external_client": false,
+<       "name": "Globex Staffing",
+<       "tax_id": null
+<     }
+<   ]
+< }
+
+## 29. 404: a unit of another organization
+
+> GET /v1/business-units/<id-16>
+> cookie: session
+< 404 application/problem+json
+< {
+<   "detail": "The requested resource does not exist.",
+<   "instance": "/v1/business-units/<id-16>",
+<   "status": 404,
+<   "title": "Not Found",
+<   "trace_id": "<id-18>",
+<   "type": "urn:talvoro:problem:not-found"
+< }
+
+## 30. 404: the member directory of another organization's unit
+
+> GET /v1/business-units/<id-16>/members
+> cookie: session
+< 404 application/problem+json
+< {
+<   "detail": "The requested resource does not exist.",
+<   "instance": "/v1/business-units/<id-16>/members",
+<   "status": 404,
+<   "title": "Not Found",
+<   "trace_id": "<id-19>",
+<   "type": "urn:talvoro:problem:not-found"
+< }
+
+## 31. 404: a user of another organization
+
+> PATCH /v1/users/<id-11>
+> cookie: session
+> {
+>   "display_name": "Renamed"
+> }
+< 404 application/problem+json
+< {
+<   "detail": "The requested resource does not exist.",
+<   "instance": "/v1/users/<id-11>",
+<   "status": 404,
+<   "title": "Not Found",
+<   "trace_id": "<id-20>",
+<   "type": "urn:talvoro:problem:not-found"
+< }
+
+## 32. sign out
+
+> DELETE /v1/auth/sessions/current
+> cookie: session
+< 204 -
+< set-cookie: __Host-talvoro_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0
+
+## 33. the ended session is refused
+
+> GET /v1/me
+> cookie: session
+< 401 application/problem+json
+< {
+<   "detail": "Sign in to continue. The session is missing, expired, or no longer valid.",
+<   "instance": "/v1/me",
+<   "status": 401,
+<   "title": "Unauthenticated",
+<   "trace_id": "<id-21>",
+<   "type": "urn:talvoro:problem:unauthenticated"
+< }

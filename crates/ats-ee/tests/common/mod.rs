@@ -1,0 +1,150 @@
+//! What the Enterprise integration tests share: an Enterprise app over a throwaway database with
+//! one organization, its owner signed in, and JSON requests with the public `Origin`.
+#![allow(dead_code)]
+
+use std::sync::Arc;
+
+use ats_api::app::{AppState, AuthConfig, LayerConfig, router};
+use ats_core::ai::ManualClock;
+use ats_core::auth::OrgRole;
+use ats_core::email::RecordingEmailSender;
+use ats_core::ids::{BusinessUnitId, OrganizationId, UserId};
+use ats_core::testing::{self, TestDatabase};
+use axum::Router;
+use axum::body::Body;
+use axum::http::Request;
+use http_body_util::BodyExt;
+use serde_json::Value;
+use sqlx::PgPool;
+use tower::ServiceExt;
+
+pub const ORIGIN: &str = "https://ats.talvoro.test";
+
+pub fn now() -> jiff::Timestamp {
+    "2026-12-01T10:00:00Z".parse().unwrap()
+}
+
+/// The response of one request: its status, its body as text, and the body parsed as JSON
+/// (`Null` when it is not JSON).
+pub struct Response {
+    pub status: u16,
+    pub text: String,
+    pub json: Value,
+}
+
+/// The Enterprise app with organization `acme`: its first unit, and its owner signed in.
+pub struct EnterpriseApp {
+    pub router: Router,
+    pub pool: PgPool,
+    pub email: Arc<RecordingEmailSender>,
+    pub organization: OrganizationId,
+    pub unit: BusinessUnitId,
+    pub owner: UserId,
+    pub owner_session: String,
+    _db: TestDatabase,
+}
+
+impl EnterpriseApp {
+    pub async fn new() -> Self {
+        let db = TestDatabase::create().await;
+        let pool = ats_core::db::connect(&db.settings()).await.unwrap();
+        ats_core::db::migrate(&pool).await.unwrap();
+        let (organization, unit) = testing::create_organization(&pool, "acme").await;
+        let owner = testing::insert_user(
+            &pool,
+            organization,
+            "owner@example.com",
+            OrgRole::Owner,
+            None,
+        )
+        .await;
+        let owner_session = testing::insert_session(&pool, organization, owner, now())
+            .await
+            .cookie_value()
+            .to_owned();
+        let email = Arc::new(RecordingEmailSender::new());
+        let state = AppState::new(pool.clone())
+            .with_extensions(ats_ee::extensions())
+            .with_email(email.clone())
+            .with_clock(Arc::new(ManualClock::new(now())))
+            .with_auth(AuthConfig {
+                public_origin: Some(ORIGIN.to_owned()),
+                ..AuthConfig::default()
+            });
+        Self {
+            router: router(state, LayerConfig::default()),
+            pool,
+            email,
+            organization,
+            unit,
+            owner,
+            owner_session,
+            _db: db,
+        }
+    }
+
+    /// A user of the organization with `role`, signed in. Returns its ID and session cookie.
+    pub async fn user(&self, email: &str, role: OrgRole) -> (UserId, String) {
+        let user = testing::insert_user(&self.pool, self.organization, email, role, None).await;
+        let session = testing::insert_session(&self.pool, self.organization, user, now())
+            .await
+            .cookie_value()
+            .to_owned();
+        (user, session)
+    }
+
+    /// Sends `body` (or nothing, for `Value::Null`) as JSON with the public `Origin` and, when
+    /// given, a session cookie.
+    pub async fn send(
+        &self,
+        method: &str,
+        uri: &str,
+        session: Option<&str>,
+        body: Value,
+    ) -> Response {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("origin", ORIGIN);
+        if let Some(session) = session {
+            request = request.header("cookie", format!("__Host-talvoro_session={session}"));
+        }
+        let request = if body.is_null() {
+            request.body(Body::empty())
+        } else {
+            request
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+        };
+        let response = self.router.clone().oneshot(request.unwrap()).await.unwrap();
+        let status = response.status().as_u16();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        Response { status, text, json }
+    }
+}
+
+/// Asserts a Problem Details response of `status` and type slug `slug`.
+pub fn assert_problem(response: &Response, status: u16, slug: &str) {
+    assert_eq!(response.status, status, "{}", response.text);
+    assert_eq!(
+        response.json["type"],
+        format!("urn:talvoro:problem:{slug}"),
+        "{}",
+        response.text
+    );
+}
+
+/// The `code` of every item of a `validation-failed` response.
+pub fn error_codes(response: &Response) -> Vec<String> {
+    response.json["errors"]
+        .as_array()
+        .map(|errors| {
+            errors
+                .iter()
+                .filter_map(|error| error["code"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}

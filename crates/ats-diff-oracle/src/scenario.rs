@@ -1,0 +1,602 @@
+//! The edition parity scenario (spec §9.3): every request is made by a user who is not an
+//! external-client user, so the Community and Enterprise binaries must answer each one the same.
+//!
+//! It covers bootstrap, sign-in (failed and successful), `GET /v1/me`, the role matrix, business
+//! unit creation and update (an external-client unit included), invitation, lookup, and
+//! acceptance, a membership change, the member directory of an internal and an external-client
+//! unit read by a non-reviewer, the `403` and `404` isolation cases, the `Origin` check, and
+//! sign-out. API keys join it with their slice.
+
+use std::fmt::Write as _;
+
+use reqwest::Method;
+use reqwest::header::{CONTENT_TYPE, COOKIE, ORIGIN, SET_COOKIE};
+use serde_json::{Value, json};
+
+use crate::normalize::Normalizer;
+use crate::server::{self, Binary, EmailApi, Server};
+
+const OWNER_PASSWORD: &str = "parity owner long password";
+const OTHER_PASSWORD: &str = "parity other long password";
+const RECRUITER_PASSWORD: &str = "parity recruiter long password";
+
+/// Who sends a request.
+#[derive(Debug, Clone, Copy)]
+enum As<'a> {
+    /// No session cookie.
+    Anonymous,
+    /// The session cookie of a signed-in user.
+    User(&'a str),
+}
+
+/// What a request carries besides its method and path.
+#[derive(Debug, Clone, Default)]
+struct Request {
+    body: Option<Value>,
+    /// The body as the transcript shows it, when it carries a secret the scenario read at run
+    /// time (an invitation token).
+    shown_body: Option<Value>,
+    without_origin: bool,
+}
+
+impl Request {
+    fn json(body: Value) -> Self {
+        Self {
+            body: Some(body),
+            ..Self::default()
+        }
+    }
+}
+
+/// One answer: status, `Set-Cookie`, and body.
+#[derive(Debug)]
+struct Answer {
+    status: u16,
+    session_cookie: Option<String>,
+    body: Value,
+}
+
+/// Runs the scenario and writes the transcript.
+struct Run {
+    client: reqwest::Client,
+    server: Option<Server>,
+    normalizer: Normalizer,
+    out: String,
+    step: usize,
+}
+
+impl Run {
+    fn heading(&mut self, title: &str) {
+        self.step += 1;
+        let _ = write!(self.out, "\n## {}. {title}\n\n", self.step);
+    }
+
+    fn json_lines(&mut self, prefix: &str, body: &Value) {
+        let normalized = self.normalizer.body(body);
+        let pretty = serde_json::to_string_pretty(&normalized).expect("JSON");
+        for line in pretty.lines() {
+            let _ = writeln!(self.out, "{prefix}{line}");
+        }
+    }
+
+    async fn call(
+        &mut self,
+        title: &str,
+        who: As<'_>,
+        method: Method,
+        path: &str,
+        request: Request,
+    ) -> Answer {
+        self.heading(title);
+        let shown_path = self.normalizer.text(path);
+        let _ = writeln!(self.out, "> {method} {shown_path}");
+        if let As::User(_) = who {
+            let _ = writeln!(self.out, "> cookie: session");
+        }
+        if request.without_origin {
+            let _ = writeln!(self.out, "> (no Origin)");
+        }
+        if let Some(body) = request.shown_body.as_ref().or(request.body.as_ref()) {
+            self.json_lines("> ", body);
+        }
+
+        let server = self.server.as_ref().expect("the server is running");
+        let mut builder = self
+            .client
+            .request(method, format!("{}{path}", server.base_url));
+        if !request.without_origin {
+            builder = builder.header(ORIGIN, server::ORIGIN);
+        }
+        if let As::User(cookie) = who {
+            builder = builder.header(COOKIE, format!("__Host-talvoro_session={cookie}"));
+        }
+        if let Some(body) = &request.body {
+            builder = builder
+                .header(CONTENT_TYPE, "application/json")
+                .body(body.to_string());
+        }
+        let response = builder.send().await.unwrap_or_else(|err| {
+            panic!(
+                "step {} ({title}): {err:?}\nserver log:\n{}",
+                self.step,
+                server.recent_log()
+            )
+        });
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("-")
+            .to_owned();
+        let set_cookie: Vec<String> = response
+            .headers()
+            .get_all(SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_owned))
+            .collect();
+        let bytes = response.bytes().await.expect("the body");
+        let body: Value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+        };
+
+        let _ = writeln!(self.out, "< {status} {content_type}");
+        let mut session_cookie = None;
+        for header in &set_cookie {
+            let shown = self.normalizer.set_cookie(header);
+            let _ = writeln!(self.out, "< set-cookie: {shown}");
+            session_cookie = header
+                .strip_prefix("__Host-talvoro_session=")
+                .and_then(|rest| rest.split(';').next())
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+        }
+        if !body.is_null() {
+            self.json_lines("< ", &body);
+        }
+        Answer {
+            status,
+            session_cookie,
+            body,
+        }
+    }
+
+    async fn sign_in(&mut self, title: &str, slug: &str, email: &str, password: &str) -> String {
+        let answer = self
+            .call(
+                title,
+                As::Anonymous,
+                Method::POST,
+                "/v1/auth/sessions",
+                Request::json(json!({
+                    "organization_slug": slug, "email": email, "password": password,
+                })),
+            )
+            .await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.session_cookie.expect("a session cookie")
+    }
+
+    fn bootstrap(&mut self, binary: &Binary, args: &[&str], password: &str) {
+        self.heading("bootstrap");
+        let _ = writeln!(self.out, "$ <binary> bootstrap {}", args.join(" "));
+        let output = binary.bootstrap(args, password);
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(
+            output.status.success(),
+            "bootstrap failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let _ = writeln!(self.out, "exit {}", output.status.code().unwrap_or(-1));
+        for line in stdout.lines() {
+            let shown = self.normalizer.text(line);
+            let _ = writeln!(self.out, "| {shown}");
+        }
+    }
+}
+
+fn id(value: &Value) -> String {
+    value
+        .as_str()
+        .unwrap_or_else(|| panic!("an ID: {value}"))
+        .to_owned()
+}
+
+/// The token in the link of the last message sent (`…#token=<token>`).
+fn last_link_token(email: &EmailApi) -> String {
+    let sent = email.sent();
+    let text = sent.last().expect("an email was sent")["text"]
+        .as_str()
+        .expect("a text body")
+        .to_owned();
+    let start = text.find("#token=").expect("a link with a token") + "#token=".len();
+    text[start..]
+        .split(|c: char| c.is_whitespace())
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Runs the scenario against `binary` on a fresh database and returns the normalized
+/// transcript.
+pub async fn run(binary: &Binary) -> String {
+    let email = EmailApi::start().await;
+    let mut run = Run {
+        client: reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            // A fresh connection per request: no request depends on how the server keeps
+            // idle connections.
+            .pool_max_idle_per_host(0)
+            .build()
+            .expect("an HTTP client"),
+        server: None,
+        normalizer: Normalizer::new(),
+        out: String::from(
+            "# Edition parity transcript (spec §9.3)\n\
+             #\n\
+             # The same scenario, run against the Community binary and the Enterprise binary,\n\
+             # must reproduce this file. IDs, timestamps, cookies, API keys, and the `edition`\n\
+             # of `Me` are normalized. Regenerate it with UPDATE_TRANSCRIPT=1; never edit it.\n",
+        ),
+        step: 0,
+    };
+    // `serve` migrates the database before it serves; bootstrap needs the schema.
+    run.server = Some(binary.serve(&email.base_url));
+
+    run.bootstrap(
+        binary,
+        &[
+            "--org-slug",
+            "acme",
+            "--org-name",
+            "Acme Recruiting",
+            "--country",
+            "DE",
+            "--owner-email",
+            "owner@acme.example",
+            "--owner-name",
+            "Olivia Owner",
+        ],
+        OWNER_PASSWORD,
+    );
+    run.bootstrap(
+        binary,
+        &[
+            "--org-slug",
+            "globex",
+            "--org-name",
+            "Globex Staffing",
+            "--country",
+            "BR",
+            "--owner-email",
+            "owner@globex.example",
+            "--owner-name",
+            "Gabriel Globex",
+        ],
+        OTHER_PASSWORD,
+    );
+
+    let anonymous = run
+        .call(
+            "GET /v1/me without a session",
+            As::Anonymous,
+            Method::GET,
+            "/v1/me",
+            Request::default(),
+        )
+        .await;
+    assert_eq!(anonymous.status, 401);
+    run.call(
+        "sign-in with a wrong password",
+        As::Anonymous,
+        Method::POST,
+        "/v1/auth/sessions",
+        Request::json(json!({
+            "organization_slug": "acme", "email": "owner@acme.example", "password": "wrong password value",
+        })),
+    )
+    .await;
+    run.call(
+        "sign-in without Origin",
+        As::Anonymous,
+        Method::POST,
+        "/v1/auth/sessions",
+        Request {
+            without_origin: true,
+            ..Request::json(json!({
+                "organization_slug": "acme", "email": "owner@acme.example", "password": OWNER_PASSWORD,
+            }))
+        },
+    )
+    .await;
+    let owner = run
+        .sign_in(
+            "sign-in as the owner",
+            "acme",
+            "owner@acme.example",
+            OWNER_PASSWORD,
+        )
+        .await;
+    let owner = As::User(&owner);
+    run.call(
+        "GET /v1/me",
+        owner,
+        Method::GET,
+        "/v1/me",
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "the role matrix",
+        owner,
+        Method::GET,
+        "/v1/roles",
+        Request::default(),
+    )
+    .await;
+    let units = run
+        .call(
+            "the owner's business units",
+            owner,
+            Method::GET,
+            "/v1/business-units",
+            Request::default(),
+        )
+        .await;
+    let first_unit = id(&units.body["business_units"][0]["id"]);
+
+    let agency = run
+        .call(
+            "create an external-client business unit",
+            owner,
+            Method::POST,
+            "/v1/business-units",
+            Request::json(json!({
+                "name": "Acme Client Agency", "country_code": "BR", "is_external_client": true,
+            })),
+        )
+        .await;
+    assert_eq!(agency.status, 201, "{}", agency.body);
+    let agency = id(&agency.body["id"]);
+    run.call(
+        "update the external-client business unit",
+        owner,
+        Method::PATCH,
+        &format!("/v1/business-units/{agency}"),
+        Request::json(json!({ "name": "Acme Client Agency Brazil", "tax_id": null })),
+    )
+    .await;
+    let engineering = run
+        .call(
+            "create an internal business unit",
+            owner,
+            Method::POST,
+            "/v1/business-units",
+            Request::json(json!({ "name": "Acme Engineering", "country_code": "US" })),
+        )
+        .await;
+    assert_eq!(engineering.status, 201, "{}", engineering.body);
+    let engineering = id(&engineering.body["id"]);
+
+    let invited = run
+        .call(
+            "invite a recruiter",
+            owner,
+            Method::POST,
+            "/v1/invitations",
+            Request::json(json!({
+                "email": "rita@acme.example",
+                "org_role": "member",
+                "memberships": [{ "business_unit_id": engineering, "role": "recruiter" }],
+            })),
+        )
+        .await;
+    assert_eq!(invited.status, 201, "{}", invited.body);
+    {
+        let sent = email.sent();
+        let message = sent.last().expect("the invitation email");
+        let _ = writeln!(
+            run.out,
+            "email to {}: {}",
+            message["to"], message["subject"]
+        );
+    }
+    let token = last_link_token(&email);
+    run.call(
+        "pending invitations",
+        owner,
+        Method::GET,
+        "/v1/invitations",
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "look up the invitation",
+        As::Anonymous,
+        Method::POST,
+        "/v1/invitations/lookup",
+        Request {
+            body: Some(json!({ "token": token })),
+            shown_body: Some(json!({ "token": "<invitation-token>" })),
+            without_origin: false,
+        },
+    )
+    .await;
+    let accepted = run
+        .call(
+            "accept the invitation",
+            As::Anonymous,
+            Method::POST,
+            "/v1/invitations/accept",
+            Request {
+                body: Some(json!({
+                    "token": token, "display_name": "Rita Recruiter", "password": RECRUITER_PASSWORD,
+                })),
+                shown_body: Some(json!({
+                    "token": "<invitation-token>", "display_name": "Rita Recruiter", "password": RECRUITER_PASSWORD,
+                })),
+                without_origin: false,
+            },
+        )
+        .await;
+    assert_eq!(accepted.status, 200, "{}", accepted.body);
+    let recruiter_id = id(&accepted.body["user"]["id"]);
+    let recruiter = accepted.session_cookie.expect("a session cookie");
+    let recruiter = As::User(&recruiter);
+
+    run.call(
+        "the recruiter reads their unit's member directory",
+        recruiter,
+        Method::GET,
+        &format!("/v1/business-units/{engineering}/members"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "move the recruiter to the external-client unit as an interviewer",
+        owner,
+        Method::PUT,
+        &format!("/v1/users/{recruiter_id}/memberships"),
+        // One membership: a user's memberships are listed by unit ID, which differs per run.
+        Request::json(json!([{ "business_unit_id": agency, "role": "interviewer" }])),
+    )
+    .await;
+    run.call(
+        "an interviewer reads the external-client unit's member directory",
+        recruiter,
+        Method::GET,
+        &format!("/v1/business-units/{agency}/members"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "the owner reads the external-client unit's member directory",
+        owner,
+        Method::GET,
+        &format!("/v1/business-units/{agency}/members"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "the member's view of themselves",
+        recruiter,
+        Method::GET,
+        "/v1/me",
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "the users of the organization",
+        owner,
+        Method::GET,
+        "/v1/users",
+        Request::default(),
+    )
+    .await;
+
+    // 403: the caller's own organization, without the permission.
+    run.call(
+        "403: a member reads a unit they no longer have a role in",
+        recruiter,
+        Method::GET,
+        &format!("/v1/business-units/{engineering}/members"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "403: a member reads a unit they never had a role in",
+        recruiter,
+        Method::GET,
+        &format!("/v1/business-units/{first_unit}/members"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "403: a member changes the organization",
+        recruiter,
+        Method::PATCH,
+        "/v1/organization",
+        Request::json(json!({ "name": "Taken Over" })),
+    )
+    .await;
+    run.call(
+        "403: a member invites someone",
+        recruiter,
+        Method::POST,
+        "/v1/invitations",
+        Request::json(
+            json!({ "email": "x@acme.example", "org_role": "member", "memberships": [] }),
+        ),
+    )
+    .await;
+
+    // 404: another organization's resources.
+    let other = run
+        .sign_in(
+            "sign-in as the other organization's owner",
+            "globex",
+            "owner@globex.example",
+            OTHER_PASSWORD,
+        )
+        .await;
+    let other = As::User(&other);
+    let other_units = run
+        .call(
+            "the other organization's business units",
+            other,
+            Method::GET,
+            "/v1/business-units",
+            Request::default(),
+        )
+        .await;
+    let other_unit = id(&other_units.body["business_units"][0]["id"]);
+    run.call(
+        "404: a unit of another organization",
+        owner,
+        Method::GET,
+        &format!("/v1/business-units/{other_unit}"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "404: the member directory of another organization's unit",
+        owner,
+        Method::GET,
+        &format!("/v1/business-units/{other_unit}/members"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "404: a user of another organization",
+        other,
+        Method::PATCH,
+        &format!("/v1/users/{recruiter_id}"),
+        Request::json(json!({ "display_name": "Renamed" })),
+    )
+    .await;
+
+    run.call(
+        "sign out",
+        recruiter,
+        Method::DELETE,
+        "/v1/auth/sessions/current",
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "the ended session is refused",
+        recruiter,
+        Method::GET,
+        "/v1/me",
+        Request::default(),
+    )
+    .await;
+
+    // Stops the server.
+    run.server = None;
+    run.out
+}

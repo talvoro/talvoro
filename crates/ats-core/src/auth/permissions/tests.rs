@@ -246,18 +246,28 @@ fn business_unit_roles_round_trip_and_only_client_reviewer_is_enterprise() {
     assert_eq!(BusinessUnitRole::parse("owner"), None);
 }
 
-/// Spec §9.1: no build grants `client_reviewer` until its PII masking exists (S10). The
-/// Enterprise build would otherwise show a client reviewer unmasked names and emails in the
-/// unit member directory (§7.6). Every other role is granted in both editions.
+/// Spec §9.1, the one rule for invitation, assignment, and acceptance: `client_reviewer` is
+/// granted only by the Enterprise build and only in an external-client unit. The Community
+/// build refuses it as an Enterprise feature in every unit; the Enterprise build refuses it in
+/// any other unit. Every other role is granted in both editions, in every unit.
 #[test]
-fn no_edition_grants_client_reviewer_before_pii_masking() {
+fn client_reviewer_is_granted_only_by_the_enterprise_build_in_an_external_client_unit() {
     for role in BusinessUnitRole::ALL {
         for edition in [Edition::Community, Edition::Enterprise] {
-            assert_eq!(
-                role.grantable_in(edition),
-                role != ClientReviewer,
-                "{role:?} in {edition:?}"
-            );
+            for external_client in [false, true] {
+                let expected = match (role, edition, external_client) {
+                    (ClientReviewer, Edition::Community, _) => Err(NotGrantable::EnterpriseOnly),
+                    (ClientReviewer, Edition::Enterprise, false) => {
+                        Err(NotGrantable::NotExternalClient)
+                    }
+                    _ => Ok(()),
+                };
+                assert_eq!(
+                    role.grantable_in(edition, external_client),
+                    expected,
+                    "{role:?} in {edition:?}, external client: {external_client}"
+                );
+            }
         }
     }
 }

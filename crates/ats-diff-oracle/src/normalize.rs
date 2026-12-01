@@ -1,0 +1,231 @@
+//! The normalizer of the edition parity transcript (spec §9.3).
+//!
+//! It replaces exactly what differs between two correct runs, and nothing else:
+//!
+//! - **IDs**: every UUID, wherever it appears (a JSON value or key, a path, a Problem Details
+//!   `instance`, a command's output), becomes `<id-N>`, numbered by first appearance. The same
+//!   ID always gets the same number, so the transcript still shows which response refers to
+//!   which resource.
+//! - **Timestamps**: a JSON string that is an RFC 3339 timestamp becomes `<timestamp>`.
+//! - **Cookies**: the value of the session cookie in `Set-Cookie` becomes `<cookie>`; its
+//!   attributes stay.
+//! - **API keys**: a JSON string that is an API key (`tlv_…`) becomes `<api-key>`.
+//! - **The edition**: the `edition` field of a `Me` body becomes `<edition>`. The `edition` of
+//!   a role in `GET /v1/roles` is the same in both builds and stays.
+
+use std::collections::HashMap;
+
+use serde_json::Value;
+
+/// The name of the session cookie.
+const SESSION_COOKIE: &str = "__Host-talvoro_session";
+
+/// Replaces IDs, timestamps, cookies, API keys, and the `Me` edition. One normalizer is used
+/// for a whole transcript, so ID numbers are consistent across it.
+#[derive(Debug, Default)]
+pub struct Normalizer {
+    ids: HashMap<String, usize>,
+}
+
+impl Normalizer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Text with every UUID replaced by its `<id-N>`.
+    pub fn text(&mut self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some((start, uuid)) = find_uuid(rest) {
+            out.push_str(&rest[..start]);
+            let key = uuid.to_ascii_lowercase();
+            let next = self.ids.len() + 1;
+            let n = *self.ids.entry(key).or_insert(next);
+            out.push_str(&format!("<id-{n}>"));
+            rest = &rest[start + uuid.len()..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// A response or request body. `edition` at the top level of a `Me` body (an object with
+    /// `user` and `edition`) is replaced.
+    pub fn body(&mut self, body: &Value) -> Value {
+        let mut normalized = self.value(body);
+        if let Value::Object(object) = &mut normalized {
+            if object.contains_key("user") {
+                if let Some(edition) = object.get_mut("edition") {
+                    *edition = Value::String("<edition>".to_owned());
+                }
+            }
+        }
+        normalized
+    }
+
+    fn value(&mut self, value: &Value) -> Value {
+        match value {
+            Value::String(s) => Value::String(self.string(s)),
+            Value::Array(items) => Value::Array(items.iter().map(|v| self.value(v)).collect()),
+            Value::Object(object) => Value::Object(
+                object
+                    .iter()
+                    .map(|(key, v)| (self.text(key), self.value(v)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    fn string(&mut self, s: &str) -> String {
+        if s.parse::<jiff::Timestamp>().is_ok() {
+            "<timestamp>".to_owned()
+        } else if s.starts_with("tlv_") {
+            "<api-key>".to_owned()
+        } else {
+            self.text(s)
+        }
+    }
+
+    /// A `Set-Cookie` value: the session cookie's value becomes `<cookie>`, unless it is empty
+    /// (the cookie that clears the session).
+    pub fn set_cookie(&mut self, header: &str) -> String {
+        let prefix = format!("{SESSION_COOKIE}=");
+        match header.strip_prefix(&prefix) {
+            Some(rest) => {
+                let end = rest.find(';').unwrap_or(rest.len());
+                if end == 0 {
+                    header.to_owned()
+                } else {
+                    format!("{prefix}<cookie>{}", &rest[end..])
+                }
+            }
+            None => self.text(header),
+        }
+    }
+}
+
+/// The first UUID in `text` (8-4-4-4-12 hexadecimal digits, not inside a longer run of
+/// hexadecimal digits): its byte offset and the UUID.
+fn find_uuid(text: &str) -> Option<(usize, &str)> {
+    const LEN: usize = 36;
+    let bytes = text.as_bytes();
+    if bytes.len() < LEN {
+        return None;
+    }
+    (0..=bytes.len() - LEN).find_map(|start| {
+        let candidate = &bytes[start..start + LEN];
+        let shaped = candidate.iter().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => *b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+        let before = start.checked_sub(1).map(|i| bytes[i]);
+        let after = bytes.get(start + LEN).copied();
+        let bounded = !before.is_some_and(|b| b.is_ascii_hexdigit() || b == b'-')
+            && !after.is_some_and(|b| b.is_ascii_hexdigit() || b == b'-');
+        (shaped && bounded).then(|| (start, &text[start..start + LEN]))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    use super::*;
+
+    const A: &str = "0b9e3f8e-6c2a-4f4e-9a59-1d2a3b4c5d6e";
+    const B: &str = "7F1C2D3E-4A5B-4C6D-8E9F-A0B1C2D3E4F5";
+
+    #[test]
+    fn ids_are_numbered_by_first_appearance_everywhere() {
+        let mut n = Normalizer::new();
+        assert_eq!(
+            n.text(&format!("organization_id={A}")),
+            "organization_id=<id-1>"
+        );
+        assert_eq!(
+            n.text(&format!("/v1/business-units/{B}/members?u={A}")),
+            "/v1/business-units/<id-2>/members?u=<id-1>"
+        );
+        // Case does not make a different ID.
+        assert_eq!(n.text(&B.to_lowercase()), "<id-2>");
+        // Not a UUID: too long a hexadecimal run, or a different shape.
+        assert_eq!(n.text(&format!("{A}0")), format!("{A}0"));
+        assert_eq!(n.text("0b9e3f8e-6c2a-4f4e-9a59"), "0b9e3f8e-6c2a-4f4e-9a59");
+    }
+
+    #[test]
+    fn bodies_replace_ids_timestamps_api_keys_and_only_the_me_edition() {
+        let mut n = Normalizer::new();
+        let me = json!({
+            "user": { "id": A, "email": "ana@example.com" },
+            "edition": "enterprise",
+            "business_units": [{ "id": B, "created_at": "2026-12-01T10:00:00.123456Z" }],
+            "key": "tlv_abc_def",
+            "count": 3,
+        });
+        assert_eq!(
+            n.body(&me),
+            json!({
+                // Keys are visited in order: `business_units` before `user`.
+                "user": { "id": "<id-2>", "email": "ana@example.com" },
+                "edition": "<edition>",
+                "business_units": [{ "id": "<id-1>", "created_at": "<timestamp>" }],
+                "key": "<api-key>",
+                "count": 3,
+            })
+        );
+        // IDs as keys too (permissions per unit).
+        assert_eq!(
+            n.body(&json!({ "units": { B: ["jobs.read"] } })),
+            json!({ "units": { "<id-1>": ["jobs.read"] } })
+        );
+        // An `edition` outside `Me` (a role) is part of the contract and stays.
+        let role = json!({ "id": "client_reviewer", "edition": "enterprise" });
+        assert_eq!(n.body(&role), role);
+        // Dates and other strings stay.
+        assert_eq!(n.body(&json!("2026-12-01")), json!("2026-12-01"));
+    }
+
+    #[test]
+    fn only_the_session_cookie_value_is_replaced() {
+        let mut n = Normalizer::new();
+        assert_eq!(
+            n.set_cookie("__Host-talvoro_session=AbC_123; HttpOnly; Secure; SameSite=Lax; Path=/"),
+            "__Host-talvoro_session=<cookie>; HttpOnly; Secure; SameSite=Lax; Path=/"
+        );
+        let cleared = "__Host-talvoro_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0";
+        assert_eq!(n.set_cookie(cleared), cleared);
+    }
+
+    proptest! {
+        /// No UUID survives normalization, equal IDs get equal placeholders, and different IDs
+        /// get different ones.
+        #[test]
+        fn every_id_is_replaced_consistently(
+            picks in prop::collection::vec(0usize..4, 1..12),
+            separators in prop::collection::vec("[ /=:,g-z]{1,3}", 12),
+        ) {
+            let ids: Vec<String> = (0..4).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+            let text: String = picks
+                .iter()
+                .zip(&separators)
+                .map(|(pick, sep)| format!("{}{sep}", ids[*pick]))
+                .collect();
+            let mut n = Normalizer::new();
+            let normalized = n.text(&text);
+            prop_assert!(find_uuid(&normalized).is_none(), "{}", normalized);
+            let placeholders: Vec<String> = normalized
+                .split('<')
+                .skip(1)
+                .map(|part| part.split('>').next().unwrap().to_owned())
+                .collect();
+            prop_assert_eq!(placeholders.len(), picks.len());
+            for (i, a) in picks.iter().enumerate() {
+                for (j, b) in picks.iter().enumerate() {
+                    prop_assert_eq!(a == b, placeholders[i] == placeholders[j]);
+                }
+            }
+        }
+    }
+}

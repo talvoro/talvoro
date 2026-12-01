@@ -232,7 +232,7 @@ export interface paths {
          * List a business unit's members.
          * @description The active people who can act in the unit: owners and admins (`access: organization`) and
          *     users with a membership there (`access` is their role), by name. Needs `business_unit.read`
-         *     in the unit.
+         *     in the unit. Every person field passes through the build's PII masker.
          */
         get: operations["listBusinessUnitMembers"];
         put?: never;
@@ -861,7 +861,12 @@ export interface components {
             display_name?: string | null;
             /** @description `null` when masked for the caller (listed in `masked_fields`). */
             email?: string | null;
-            /** @description The fields masked for the caller. Always empty in the Community Edition. */
+            /**
+             * @description The fields masked for the caller, written as `null`. Always empty in the Community
+             *     Edition; in the Enterprise Edition a `client_reviewer` of an external-client unit gets
+             *     `email` here and a `display_name` shortened to the given name and the last name's
+             *     initial.
+             */
             masked_fields: string[];
             /** Format: uuid */
             user_id: string;
@@ -876,8 +881,8 @@ export interface components {
             /** Format: uuid */
             business_unit_id: string;
             /**
-             * @description `client_reviewer` is Enterprise only, and only in an external-client unit. No build
-             *     grants it until its PII masking exists.
+             * @description `client_reviewer` is Enterprise only, and only in an external-client unit, where the
+             *     Enterprise build masks the PII it reads.
              */
             role: components["schemas"]["BusinessUnitRoleName"];
         };
@@ -2021,7 +2026,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` to invite an owner or to replace an owner's pending invitation; Enterprise Feature: `client_reviewer`, which no edition grants until its PII masking exists; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` to invite an owner or to replace an owner's pending invitation; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2854,7 +2859,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer`, which no edition grants until its PII masking exists; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;
