@@ -254,6 +254,36 @@ describe("createApiClient", () => {
     expect(apiError.trace_id).toBeUndefined();
   });
 
+  it("keeps the well-formed field errors of a validation-failed problem, with their codes", async () => {
+    const problem = {
+      type: "urn:talvoro:problem:validation-failed",
+      title: "Validation Failed",
+      status: 422,
+      detail: "The request has invalid fields.",
+      errors: [
+        { pointer: "/tax_id", code: "tax_id.invalid_checksum", message: "The check digits do not match." },
+        { pointer: "/name", message: "Must not be empty." },
+        { pointer: "/currency_code", code: 7, message: "Unknown currency." },
+        { pointer: 3, message: "Not a pointer." },
+        "not an object",
+      ],
+    };
+    const { jobs } = clientWith(() => jsonResponse(problem, { status: 422 }, "application/problem+json"));
+    const apiError = (await rejection(jobs.POST("/jobs", { body: { title: "Engineer" } }))) as ApiError;
+    expect(apiError.errors).toEqual([
+      { pointer: "/tax_id", code: "tax_id.invalid_checksum", message: "The check digits do not match." },
+      { pointer: "/name", message: "Must not be empty." },
+      { pointer: "/currency_code", message: "Unknown currency." },
+    ]);
+  });
+
+  it("has no field errors when the problem has none", async () => {
+    const problem = { type: "urn:talvoro:problem:conflict", title: "Conflict", status: 409, detail: "Taken." };
+    const { jobs } = clientWith(() => jsonResponse(problem, { status: 409 }, "application/problem+json"));
+    const apiError = (await rejection(jobs.POST("/jobs", { body: { title: "Engineer" } }))) as ApiError;
+    expect(apiError.errors).toBeUndefined();
+  });
+
   it("accepts a content type with parameters and fills missing Problem Details members", async () => {
     const { client } = clientWith(
       () =>

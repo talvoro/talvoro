@@ -6,8 +6,10 @@
  *   method the document does not list fails `typecheck`. `openapi-fetch` builds the requests.
  * - Request and response bodies are JSON. A successful call resolves with the response body.
  * - Non-2xx responses become an `ApiError`. RFC 7807 Problem Details (`application/problem+json`)
- *   keep their `type`, `title`, `status`, `detail`, `instance`, and `trace_id`; any other error
- *   response and any network failure gets a generic `type`. The raw response body is never kept.
+ *   keep their `type`, `title`, `status`, `detail`, `instance`, and `trace_id`, and a
+ *   `validation-failed` problem keeps its field `errors` (pointer, stable `code`, `en-US` message),
+ *   so forms can show a message translated from the `code`. Any other error response and any
+ *   network failure gets a generic `type`. The raw response body is never kept.
  * - An error response's `Retry-After` header, in seconds or as an HTTP date, becomes
  *   `ApiError.retryAfterSeconds`.
  * - An aborted request rejects with the signal's abort reason, so callers (and React Query) can
@@ -30,14 +32,17 @@ export const INVALID_RESPONSE_TYPE = "urn:talvoro:problem:invalid-response";
 /** The generated RFC 7807 Problem Details schema (`components.schemas.ProblemDetails`). */
 type GeneratedProblemDetails = components["schemas"]["ProblemDetails"];
 
+/** One invalid field of a `validation-failed` problem (`components.schemas.FieldError`). */
+export type FieldError = components["schemas"]["FieldError"];
+
 /**
  * The Problem Details members an `ApiError` keeps, typed by the generated schema. `detail`,
- * `instance`, and `trace_id` are optional because a network failure or a response that is not
- * Problem Details has none of them. `status` is the HTTP status, or 0 when no response arrived.
- * Extension members such as `checks` and `errors` are dropped.
+ * `instance`, `trace_id`, and `errors` are optional because a network failure or a response that
+ * is not Problem Details has none of them. `status` is the HTTP status, or 0 when no response
+ * arrived. Other extension members, such as `checks`, are dropped.
  */
 export type ProblemDetails = Pick<GeneratedProblemDetails, "type" | "title" | "status"> &
-  Partial<Pick<GeneratedProblemDetails, "detail" | "instance" | "trace_id">>;
+  Partial<Pick<GeneratedProblemDetails, "detail" | "instance" | "trace_id" | "errors">>;
 
 export class ApiError extends Error implements ProblemDetails {
   override readonly name = "ApiError";
@@ -48,6 +53,8 @@ export class ApiError extends Error implements ProblemDetails {
   readonly instance?: string;
   /** The API's request ID (`x-request-id`), for support. Only on Problem Details responses. */
   readonly trace_id?: string;
+  /** The invalid fields of a `validation-failed` problem, each with its JSON Pointer and `code`. */
+  readonly errors?: FieldError[];
   /** How long to wait before trying again, from the response's `Retry-After` header. */
   readonly retryAfterSeconds?: number;
 
@@ -65,6 +72,9 @@ export class ApiError extends Error implements ProblemDetails {
     }
     if (problem.trace_id !== undefined) {
       this.trace_id = problem.trace_id;
+    }
+    if (problem.errors !== undefined) {
+      this.errors = problem.errors;
     }
     if (options?.retryAfterSeconds !== undefined) {
       this.retryAfterSeconds = options.retryAfterSeconds;
@@ -172,6 +182,26 @@ export function parseRetryAfter(value: string | null, now: number = Date.now()):
   return Number.isNaN(date) ? undefined : Math.max(0, Math.ceil((date - now) / 1000));
 }
 
+/**
+ * The well-formed items of a Problem Details `errors` array: a string `pointer` and `message`, and
+ * a string `code` when there is one. Anything else in an item is dropped.
+ */
+function fieldErrors(value: unknown): FieldError[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  return value.flatMap((item: unknown): FieldError[] => {
+    if (!item || typeof item !== "object") {
+      return [];
+    }
+    const { pointer, message, code } = item as Record<string, unknown>;
+    if (typeof pointer !== "string" || typeof message !== "string") {
+      return [];
+    }
+    return [typeof code === "string" ? { pointer, message, code } : { pointer, message }];
+  });
+}
+
 /** Reads the documented Problem Details members of an error response. Anything else in the body is ignored. */
 async function toApiError(response: Response): Promise<ApiError> {
   const generic: ProblemDetails = { type: HTTP_ERROR_TYPE, title: statusTitle(response), status: response.status };
@@ -193,6 +223,7 @@ async function toApiError(response: Response): Promise<ApiError> {
   const detail = optionalString(problem.detail);
   const instance = optionalString(problem.instance);
   const traceId = optionalString(problem.trace_id);
+  const errors = fieldErrors(problem.errors);
   return new ApiError(
     {
       type: optionalString(problem.type) || HTTP_ERROR_TYPE,
@@ -202,6 +233,7 @@ async function toApiError(response: Response): Promise<ApiError> {
       ...(detail === undefined ? {} : { detail }),
       ...(instance === undefined ? {} : { instance }),
       ...(traceId === undefined ? {} : { trace_id: traceId }),
+      ...(errors === undefined ? {} : { errors }),
     },
     options,
   );

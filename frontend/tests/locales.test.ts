@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import enUS from "@/locales/en-US.json";
 import ptBR from "@/locales/pt-BR.json";
-import { IDENTICAL_TRANSLATION_ALLOWLIST } from "@/locales/translation-allowlist";
+import { IDENTICAL_TRANSLATION_ALLOWLIST, IDENTICAL_TRANSLATION_PREFIXES } from "@/locales/translation-allowlist";
 
 import { FRONTEND_ROOT, listFiles, readSource } from "./source-files";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 const ROUTE_NAMESPACES = ["overview", "jobs", "candidates", "pipeline", "interviews", "inbox", "documents", "settings"];
 const NAMESPACES = ["common", "nav", "shell", ...ROUTE_NAMESPACES, "auth", "errors", "locale", "theme"];
@@ -19,8 +21,16 @@ const EMPTY_STATE_PREFIXES = [
   "inbox",
   "documents",
   "settings.team",
-  "settings.roles",
 ];
+
+/** The ISO 3166-1 codes the API knows (`GET /v1/countries`), from the committed Country Pack data. */
+const COUNTRY_CODES = readFileSync(
+  join(FRONTEND_ROOT, "..", "crates", "ats-core", "src", "country_packs", "countries.tsv"),
+  "utf8",
+)
+  .split("\n")
+  .filter((line) => line.trim() !== "" && !line.startsWith("#"))
+  .map((line) => line.split("\t")[0] ?? "");
 
 function flatten(value: unknown, prefix = ""): Map<string, string> {
   const entries = new Map<string, string>();
@@ -53,8 +63,28 @@ describe("locale bundles", () => {
     const untranslated = [...english]
       .filter(([key, text]) => portuguese.get(key) === text)
       .map(([key]) => key)
-      .filter((key) => !IDENTICAL_TRANSLATION_ALLOWLIST.includes(key));
+      .filter((key) => !IDENTICAL_TRANSLATION_ALLOWLIST.includes(key))
+      .filter((key) => !IDENTICAL_TRANSLATION_PREFIXES.some((prefix) => key.startsWith(prefix)));
     expect(untranslated).toEqual([]);
+  });
+
+  it("name every country the API knows, and only those, in both bundles (spec §7.8)", () => {
+    expect(COUNTRY_CODES).toHaveLength(249);
+    for (const bundle of [english, portuguese]) {
+      const named = [...bundle.keys()]
+        .filter((key) => key.startsWith("common.countries."))
+        .map((key) => key.slice("common.countries.".length));
+      expect(named.toSorted()).toEqual(COUNTRY_CODES.toSorted());
+    }
+  });
+
+  it("translate most country names (the identical-name exemption is not a blanket pass)", () => {
+    const identical = COUNTRY_CODES.filter(
+      (code) => english.get(`common.countries.${code}`) === portuguese.get(`common.countries.${code}`),
+    );
+    expect(identical.length).toBeLessThan(COUNTRY_CODES.length / 3);
+    expect(portuguese.get("common.countries.BR")).not.toBe(english.get("common.countries.BR"));
+    expect(portuguese.get("common.countries.US")).not.toBe(english.get("common.countries.US"));
   });
 
   it("keep the allowlist free of stale keys", () => {

@@ -18,6 +18,7 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 
 import { type NavItem, SETTINGS_SUB_NAV, WORKSPACE_NAV } from "./nav-items";
+import { useCanAccess } from "./use-nav-access";
 
 /** `Cmd+K` on macOS, `Ctrl+K` elsewhere; either modifier opens the palette on every platform. */
 export function isPaletteShortcut(event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey">): boolean {
@@ -50,9 +51,13 @@ function PaletteItem({ item, group, onSelect }: PaletteItemProps) {
   );
 }
 
-/** The `Cmd+K` / `Ctrl+K` navigation command palette (spec section 2 item 6, AC-S4). */
+/**
+ * The `Cmd+K` / `Ctrl+K` navigation command palette (spec section 2 item 6, AC-S4). Like the
+ * sidebar, it offers only the pages the user's permissions allow (multi-tenant spec §11 S5 AC 5).
+ */
 export function CommandPalette() {
   const { t } = useTranslation();
+  const canAccess = useCanAccess();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   // Radix returns focus to a Dialog trigger only; this palette opens from anywhere, so it keeps
@@ -121,13 +126,13 @@ export function CommandPalette() {
             <CommandList label={t("shell.commandPalette.resultsLabel")}>
               <CommandEmpty data-testid="command-palette-empty">{t("shell.commandPalette.empty")}</CommandEmpty>
               <CommandGroup heading={workspaceGroup}>
-                {WORKSPACE_NAV.map((item) => (
+                {WORKSPACE_NAV.filter((item) => canAccess(item.access)).map((item) => (
                   <PaletteItem key={item.testId} item={item} group={workspaceGroup} onSelect={go} />
                 ))}
               </CommandGroup>
               <CommandSeparator />
               <CommandGroup heading={settingsGroup}>
-                {SETTINGS_SUB_NAV.map((item) => (
+                {SETTINGS_SUB_NAV.filter((item) => canAccess(item.access)).map((item) => (
                   <PaletteItem key={item.testId} item={item} group={settingsGroup} onSelect={go} />
                 ))}
               </CommandGroup>

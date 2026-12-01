@@ -1,5 +1,6 @@
 /**
- * Browser-persisted UI preferences: locale, theme, sidebar state, and the last organization signed in to.
+ * Browser-persisted UI preferences: locale, theme, sidebar state, the last organization signed in to,
+ * and each user's active business unit.
  * Every read and write tolerates a missing or blocked `localStorage`.
  */
 
@@ -16,6 +17,8 @@ export const STORAGE_KEYS = {
   sidebar: "talvoro.sidebar",
   /** The organization slug of the last successful sign-in on this device (ADR 0003 §2). */
   organization: "talvoro.organization",
+  /** Prefix of each user's active business unit: `talvoro.activeBusinessUnit.<user ID>`. */
+  activeBusinessUnit: "talvoro.activeBusinessUnit",
 } as const;
 
 export function isLocale(value: unknown): value is Locale {

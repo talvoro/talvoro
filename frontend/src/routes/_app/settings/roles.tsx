@@ -1,10 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { RouteShellPage, shellPage } from "@/components/shell/route-shell-page";
+import { RolesPage } from "@/components/roles/roles-page";
+import { RequireAccess } from "@/components/shell/forbidden-page";
+import { settingsPage } from "@/components/shell/route-shell-page";
 
-const page = shellPage("settings.roles");
+const page = settingsPage("nav-settings-roles");
 
 export const Route = createFileRoute("/_app/settings/roles")({
   staticData: { page: page.meta },
-  component: () => <RouteShellPage page={page} />,
+  component: () => (
+    <RequireAccess access={page.item.access}>
+      <RolesPage />
+    </RequireAccess>
+  ),
 });
