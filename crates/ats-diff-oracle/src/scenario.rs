@@ -4,8 +4,9 @@
 //! It covers bootstrap, sign-in (failed and successful), `GET /v1/me`, the role matrix, business
 //! unit creation and update (an external-client unit included), invitation, lookup, and
 //! acceptance, a membership change, the member directory of an internal and an external-client
-//! unit read by a non-reviewer, the `403` and `404` isolation cases, the `Origin` check, and
-//! sign-out. API keys join it with their slice.
+//! unit read by a non-reviewer, candidate creation, list, read, and update (an external-client
+//! unit included, its candidates read by a non-reviewer), the `403` and `404` isolation cases,
+//! the `Origin` check, and sign-out. API keys join it with their slice.
 
 use std::fmt::Write as _;
 
@@ -456,6 +457,96 @@ pub async fn run(binary: &Binary) -> String {
         Request::default(),
     )
     .await;
+    let candidate = run
+        .call(
+            "the recruiter creates a candidate",
+            recruiter,
+            Method::POST,
+            &format!("/v1/business-units/{engineering}/candidates"),
+            Request::json(json!({
+                "full_name": "Carla Candidate",
+                "email": "Carla@Candidates.example",
+                "phone": "+14155550123",
+                "country_code": "DE",
+            })),
+        )
+        .await;
+    assert_eq!(candidate.status, 201, "{}", candidate.body);
+    let candidate = id(&candidate.body["id"]);
+    run.call(
+        "409: the same email again in the unit",
+        recruiter,
+        Method::POST,
+        &format!("/v1/business-units/{engineering}/candidates"),
+        Request::json(json!({ "full_name": "Carla Again", "email": "carla@candidates.example" })),
+    )
+    .await;
+    run.call(
+        "422: a candidate with invalid fields",
+        recruiter,
+        Method::POST,
+        &format!("/v1/business-units/{engineering}/candidates"),
+        Request::json(json!({ "full_name": " ", "email": "nope", "phone": "123" })),
+    )
+    .await;
+    run.call(
+        "the recruiter lists the unit's candidates",
+        recruiter,
+        Method::GET,
+        &format!("/v1/business-units/{engineering}/candidates"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "the recruiter reads the candidate",
+        recruiter,
+        Method::GET,
+        &format!("/v1/business-units/{engineering}/candidates/{candidate}"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "the recruiter updates the candidate",
+        recruiter,
+        Method::PATCH,
+        &format!("/v1/business-units/{engineering}/candidates/{candidate}"),
+        Request::json(json!({ "country_code": null, "locale": "pt-BR", "phone": null })),
+    )
+    .await;
+    let agency_candidate = run
+        .call(
+            "the same person as a candidate of the external-client unit",
+            owner,
+            Method::POST,
+            &format!("/v1/business-units/{agency}/candidates"),
+            Request::json(json!({
+                "full_name": "Carla Candidate",
+                "email": "carla@candidates.example",
+                "phone": "+5511987654321",
+            })),
+        )
+        .await;
+    assert_eq!(agency_candidate.status, 201, "{}", agency_candidate.body);
+    run.call(
+        "the owner lists the external-client unit's candidates",
+        owner,
+        Method::GET,
+        &format!("/v1/business-units/{agency}/candidates?limit=10"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "404: a candidate of another unit",
+        recruiter,
+        Method::GET,
+        &format!(
+            "/v1/business-units/{engineering}/candidates/{}",
+            id(&agency_candidate.body["id"])
+        ),
+        Request::default(),
+    )
+    .await;
+
     run.call(
         "move the recruiter to the external-client unit as an interviewer",
         owner,
@@ -516,6 +607,22 @@ pub async fn run(binary: &Binary) -> String {
     )
     .await;
     run.call(
+        "403: an interviewer lists the external-client unit's candidates",
+        recruiter,
+        Method::GET,
+        &format!("/v1/business-units/{agency}/candidates"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "403: a member updates a candidate of a unit they no longer have a role in",
+        recruiter,
+        Method::PATCH,
+        &format!("/v1/business-units/{engineering}/candidates/{candidate}"),
+        Request::json(json!({ "full_name": "Taken Over" })),
+    )
+    .await;
+    run.call(
         "403: a member changes the organization",
         recruiter,
         Method::PATCH,
@@ -567,6 +674,22 @@ pub async fn run(binary: &Binary) -> String {
         owner,
         Method::GET,
         &format!("/v1/business-units/{other_unit}/members"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "404: the candidates of another organization's unit",
+        owner,
+        Method::GET,
+        &format!("/v1/business-units/{other_unit}/candidates"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "404: a candidate of another organization",
+        other,
+        Method::GET,
+        &format!("/v1/business-units/{other_unit}/candidates/{candidate}"),
         Request::default(),
     )
     .await;

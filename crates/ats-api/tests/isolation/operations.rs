@@ -21,6 +21,11 @@
 //! memberships and password reset tokens, so the digest compares rows of `invitations`,
 //! `invitation_memberships`, and `password_reset_tokens` too, and the team, invitation, password,
 //! and member directory operations are called with the other organization's IDs.
+//!
+//! Since ATS-002 S2 (AC 7) they also hold candidates in random units, so the digest compares
+//! rows of `candidates`, and every candidate operation is called with the other organization's
+//! unit and candidate IDs in the path, and with its candidate IDs (and a candidate of another of
+//! the caller's own units) under a unit the caller can read.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -31,7 +36,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use serde_json::{Value, json};
 
-use crate::common::world::{self, Tenant, TenantSpec};
+use crate::common::world::{self, Tenant, TenantSpec, User};
 use crate::common::{self, AuthApp};
 
 const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
@@ -88,8 +93,8 @@ impl Plan {
 }
 
 /// Every ID of the target organization a request could name: its units (archived ones too),
-/// its first user, and its invitations; each also stands in as an ID of the wrong kind, with the
-/// organization's own ID.
+/// its first user, its invitations, and its candidates; each also stands in as an ID of the
+/// wrong kind, with the organization's own ID.
 fn foreign_ids(target: &Tenant) -> Vec<String> {
     let mut ids: Vec<String> = target
         .units
@@ -99,16 +104,37 @@ fn foreign_ids(target: &Tenant) -> Vec<String> {
     ids.push(target.id.to_string());
     ids.extend(target.users.iter().take(1).map(|user| user.id.to_string()));
     ids.extend(target.invitations.iter().map(|i| i.id.to_string()));
+    ids.extend(target.candidates.iter().map(|c| c.id.to_string()));
     ids
+}
+
+/// A unit of the caller's organization that the caller can read (owners and admins: the first
+/// unit, which is never archived; members: an active unit of a membership), if any.
+fn readable_unit(own: &Tenant, caller: &User) -> Option<ats_core::ids::BusinessUnitId> {
+    match caller.role {
+        ats_core::auth::OrgRole::Owner | ats_core::auth::OrgRole::Admin => Some(own.units[0].id),
+        ats_core::auth::OrgRole::Member => own
+            .units
+            .iter()
+            .find(|unit| !unit.archived && caller.memberships.contains_key(&unit.id))
+            .map(|unit| unit.id),
+    }
 }
 
 /// A token that names nothing.
 const UNKNOWN_TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 /// The requests for one documented operation, or `None` when it has no builder. `own` is the
-/// caller's organization, for operations that take a foreign ID in the body next to an own ID in
-/// the path.
-fn plans(method: &str, path: &str, own: &Tenant, target: &Tenant, n: u32) -> Option<Vec<Plan>> {
+/// caller's organization, for operations that take a foreign ID in the body or a deeper path
+/// segment next to an own ID in the path.
+fn plans(
+    method: &str,
+    path: &str,
+    own: &Tenant,
+    caller: &User,
+    target: &Tenant,
+    n: u32,
+) -> Option<Vec<Plan>> {
     let under = |prefix: &str, method: &'static str, suffix: &str, body: Option<Value>| {
         foreign_ids(target)
             .into_iter()
@@ -126,6 +152,53 @@ fn plans(method: &str, path: &str, own: &Tenant, target: &Tenant, n: u32) -> Opt
             .collect::<Vec<_>>()
     };
     let email = format!("invitee-{n}-{}@example.com", uuid::Uuid::new_v4().simple());
+    // A candidate addressed by its ID: under every foreign ID as the unit (with a foreign
+    // candidate, or the organization's ID in its place); under a unit the caller can read, every
+    // foreign candidate and a foreign ID of each other kind (organization, unit) as the candidate;
+    // and a candidate of another of the caller's own units under that unit.
+    let per_candidate = |method: &'static str, body: Option<Value>| {
+        let candidate = target
+            .candidates
+            .first()
+            .map(|c| c.id.to_string())
+            .unwrap_or_else(|| target.id.to_string());
+        let mut plans: Vec<Plan> = foreign_ids(target)
+            .into_iter()
+            .map(|unit| {
+                Plan::foreign(
+                    method,
+                    format!("/v1/business-units/{unit}/candidates/{candidate}"),
+                    body.clone(),
+                )
+            })
+            .collect();
+        if let Some(readable) = readable_unit(own, caller) {
+            let mut ids: Vec<String> = target.candidates.iter().map(|c| c.id.to_string()).collect();
+            ids.push(target.id.to_string());
+            ids.push(target.units[0].id.to_string());
+            plans.extend(ids.into_iter().map(|id| {
+                Plan::foreign(
+                    method,
+                    format!("/v1/business-units/{readable}/candidates/{id}"),
+                    body.clone(),
+                )
+            }));
+            plans.extend(
+                own.candidates
+                    .iter()
+                    .filter(|c| c.unit != readable)
+                    .take(1)
+                    .map(|c| {
+                        Plan::foreign(
+                            method,
+                            format!("/v1/business-units/{readable}/candidates/{}", c.id),
+                            body.clone(),
+                        )
+                    }),
+            );
+        }
+        plans
+    };
     let plans = match (method, path) {
         ("get", "/healthz") => vec![Plan::own("GET", "/healthz", None)],
         ("get", "/readyz") => vec![Plan::own("GET", "/readyz", None)],
@@ -182,6 +255,32 @@ fn plans(method: &str, path: &str, own: &Tenant, target: &Tenant, n: u32) -> Opt
         }
         ("get", "/v1/business-units/{business_unit_id}/members") => {
             per_foreign("GET", "/members", None)
+        }
+        ("get", "/v1/business-units/{business_unit_id}/candidates") => {
+            let mut plans = per_foreign("GET", "/candidates", None);
+            plans.push(Plan::foreign(
+                "GET",
+                format!(
+                    "/v1/business-units/{}/candidates?include_anonymized=true&limit=100",
+                    target.units[0].id
+                ),
+                None,
+            ));
+            plans
+        }
+        ("post", "/v1/business-units/{business_unit_id}/candidates") => per_foreign(
+            "POST",
+            "/candidates",
+            Some(json!({ "full_name": "Taken Over", "email": email, "country_code": "DE" })),
+        ),
+        ("get", "/v1/business-units/{business_unit_id}/candidates/{candidate_id}") => {
+            per_candidate("GET", None)
+        }
+        ("patch", "/v1/business-units/{business_unit_id}/candidates/{candidate_id}") => {
+            per_candidate(
+                "PATCH",
+                Some(json!({ "full_name": "Taken Over", "country_code": "US" })),
+            )
         }
         // A wrong current password: `401`; only the login throttle (no tenant table) changes.
         ("post", "/v1/me/password") => vec![Plan::own(
@@ -344,7 +443,7 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
         .collect();
 
     for (method, path) in documented_operations() {
-        let plans = plans(method, &path, own, target, n)
+        let plans = plans(method, &path, own, caller, target, n)
             .unwrap_or_else(|| panic!("no request builder for {method} {path}"));
         assert!(!plans.is_empty(), "{method} {path}");
         for plan in plans {
@@ -418,6 +517,7 @@ pub fn check(cases: u32) {
     // The digest covers the S6 tables: invitations, their memberships, and reset tokens.
     let tables = runtime.block_on(ats_core::testing::tenant_tables(&app.pool));
     for table in [
+        "candidates",
         "invitations",
         "invitation_memberships",
         "password_reset_tokens",
@@ -462,11 +562,12 @@ fn every_documented_operation_has_a_request_builder() {
             id: ats_core::ids::InvitationId::new(),
             token: UNKNOWN_TOKEN.to_owned(),
         }],
+        candidates: Vec::new(),
     };
     let (own, target) = (tenant("own"), tenant("target"));
     let missing: Vec<_> = documented_operations()
         .into_iter()
-        .filter(|(method, path)| plans(method, path, &own, &target, 0).is_none())
+        .filter(|(method, path)| plans(method, path, &own, &own.users[0], &target, 0).is_none())
         .collect();
     assert!(
         missing.is_empty(),

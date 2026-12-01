@@ -287,6 +287,32 @@ pub async fn tenant_tx_without_row_level_security(
     tx
 }
 
+/// The ID of the database backend that runs `tx`, for [`until_someone_waits_on`].
+pub async fn backend_pid(tx: &mut TenantTx) -> i32 {
+    sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(tx.conn())
+        .await
+        .expect("backend pid")
+}
+
+/// Returns once another backend waits for a lock that the backend `pid` holds: a test that
+/// holds a transaction open learns, without a sleep, that a racing request reached its lock.
+pub async fn until_someone_waits_on(pool: &PgPool, pid: i32) {
+    loop {
+        let waits: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+        .expect("read lock waits");
+        if waits {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 /// How many rows of `table` the transaction sees.
 pub async fn count_rows(tx: &mut TenantTx, table: &str) -> i64 {
     assert!(
@@ -456,4 +482,82 @@ pub async fn insert_password_reset(
     .expect("insert password reset token");
     tx.commit().await.expect("commit");
     token
+}
+
+/// Stores a candidate of `business_unit_id`, created by `created_by` at `now`, kept for a year.
+/// Returns its ID.
+pub async fn insert_candidate(
+    pool: &PgPool,
+    organization_id: OrganizationId,
+    business_unit_id: BusinessUnitId,
+    created_by: UserId,
+    full_name: &str,
+    email: &str,
+    now: jiff::Timestamp,
+) -> crate::ids::CandidateId {
+    let id = crate::ids::CandidateId::new();
+    let mut tx = SystemTx::begin(pool).await.expect("begin");
+    sqlx::query(
+        "INSERT INTO candidates (id, organization_id, business_unit_id, full_name, email,
+             created_by, last_activity_at, retention_until, created_at)
+         VALUES ($1, $2, $3, $4, $5, jsonb_build_object('kind', 'user', 'id', $6::text),
+             to_timestamp($7::float8 / 1000000), to_timestamp($8::float8 / 1000000),
+             to_timestamp($7::float8 / 1000000))",
+    )
+    .bind(id.as_uuid())
+    .bind(organization_id.as_uuid())
+    .bind(business_unit_id.as_uuid())
+    .bind(full_name)
+    .bind(email)
+    .bind(created_by.to_string())
+    .bind(micros(now))
+    .bind(micros(crate::candidates::retention_until(now, 365)))
+    .execute(tx.conn())
+    .await
+    .expect("insert candidate");
+    tx.commit().await.expect("commit");
+    id
+}
+
+/// Anonymizes a candidate at `now` as erasure will: every PII field becomes null.
+pub async fn anonymize_candidate(
+    pool: &PgPool,
+    candidate_id: crate::ids::CandidateId,
+    now: jiff::Timestamp,
+) {
+    let mut tx = SystemTx::begin(pool).await.expect("begin");
+    sqlx::query(
+        "UPDATE candidates
+         SET full_name = NULL, email = NULL, phone = NULL,
+             anonymized_at = to_timestamp($2::float8 / 1000000)
+         WHERE id = $1",
+    )
+    .bind(candidate_id.as_uuid())
+    .bind(micros(now))
+    .execute(tx.conn())
+    .await
+    .expect("anonymize candidate");
+    tx.commit().await.expect("commit");
+}
+
+/// Runs `sql` with `$1` and `$2` bound in the transaction. Returns the rows affected, or the
+/// database's SQLSTATE and message. Lets a schema test try what no repository function does.
+pub async fn try_execute(
+    tx: &mut TenantTx,
+    sql: &str,
+    first: uuid::Uuid,
+    second: uuid::Uuid,
+) -> Result<u64, String> {
+    sqlx::query(sql)
+        .bind(first)
+        .bind(second)
+        .execute(tx.conn())
+        .await
+        .map(|result| result.rows_affected())
+        .map_err(|err| match &err {
+            sqlx::Error::Database(db) => {
+                format!("{}: {}", db.code().unwrap_or_default(), db.message())
+            }
+            other => other.to_string(),
+        })
 }

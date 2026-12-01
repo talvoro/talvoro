@@ -53,6 +53,7 @@ async fn variant(Path(name): Path<String>) -> Result<(), ApiError> {
         "conflict" => ApiError::Conflict {
             detail: "Archiving the last active business unit is not allowed.",
         },
+        "candidate-anonymized" => ApiError::CandidateAnonymized,
         "rate-limited" => ApiError::RateLimited {
             retry_after: Duration::from_secs(30),
         },
@@ -100,6 +101,7 @@ async fn every_api_error_variant_has_its_documented_type_title_and_status() {
         ("enterprise-feature", "Enterprise Feature", 403),
         ("invalid-token", "Invalid Token", 400),
         ("conflict", "Conflict", 409),
+        ("candidate-anonymized", "Candidate Anonymized", 410),
         ("rate-limited", "Rate Limited", 429),
         ("budget-exhausted", "Budget Exhausted", 429),
         ("not-ready", "Not Ready", 503),

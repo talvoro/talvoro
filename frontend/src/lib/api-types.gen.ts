@@ -195,7 +195,8 @@ export interface paths {
         head?: never;
         /**
          * Update a business unit.
-         * @description Needs `business_units.manage`. Any field may change; missing fields keep their values.
+         * @description Needs `business_units.manage`. Any field may change; missing fields keep their values. A
+         *     country change recomputes the retention date of the unit's candidates.
          */
         patch: operations["updateBusinessUnit"];
         trace?: never;
@@ -219,6 +220,60 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/v1/business-units/{business_unit_id}/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a business unit's candidates.
+         * @description Needs `candidates.read` in the unit. Newest first, `limit` per page (default 50, at most
+         *     100); pass `next_cursor` back as `cursor` for the next page. Anonymized candidates are left
+         *     out unless `include_anonymized=true`.
+         */
+        get: operations["listCandidates"];
+        put?: never;
+        /**
+         * Create a candidate.
+         * @description Needs `candidates.manage` in the unit. `retention_until` comes from the effective privacy
+         *     profile of the unit's country and the candidate's `country_code`.
+         */
+        post: operations["createCandidate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/business-units/{business_unit_id}/candidates/{candidate_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A candidate.
+         * @description Needs `candidates.read` in the unit.
+         */
+        get: operations["getCandidate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update a candidate.
+         * @description Needs `candidates.manage` in the unit. Any field of `createCandidate` may change; missing
+         *     fields keep their values. A change sets `last_activity_at` and recomputes `retention_until`;
+         *     a request that changes nothing changes neither. An anonymized candidate never changes
+         *     (`410`).
+         */
+        patch: operations["updateCandidate"];
         trace?: never;
     };
     "/v1/business-units/{business_unit_id}/members": {
@@ -676,6 +731,11 @@ export interface components {
             is_external_client: boolean;
             name: string;
             /**
+             * @description The address notices show as the controller's privacy contact, or `null`: notices then
+             *     point to the privacy portal's review request.
+             */
+            privacy_contact_email?: string | null;
+            /**
              * @description The organization tax ID for the country (EIN, VAT number, CNPJ, …), normalized, or
              *     `null`.
              */
@@ -697,6 +757,65 @@ export interface components {
          * @enum {string}
          */
         BusinessUnitRoleName: "recruiter" | "hiring_manager" | "interviewer" | "client_reviewer";
+        /** @description A candidate. */
+        CandidateBody: {
+            /**
+             * Format: date-time
+             * @description Set once by erasure. Every PII field is `null` from then on.
+             */
+            anonymized_at?: string | null;
+            /** Format: uuid */
+            business_unit_id: string;
+            /** @description Country of residence, ISO 3166-1 alpha-2. Selects the second privacy profile. */
+            country_code?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** @description `null` once anonymized, or when masked for the caller (listed in `masked_fields`). */
+            email?: string | null;
+            /**
+             * @description `null` once anonymized. Shortened to the given name and the last name's initial for a
+             *     masked caller.
+             */
+            full_name?: string | null;
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: date-time
+             * @description Set at creation and by every change to the record by staff.
+             */
+            last_activity_at: string;
+            locale: components["schemas"]["CandidateLocale"];
+            /**
+             * @description The fields masked for the caller, written as `null`. Always empty in the Community
+             *     Edition; in the Enterprise Edition a `client_reviewer` of an external-client unit gets
+             *     `email` and `phone` here and a `full_name` shortened to the given name and the last
+             *     name's initial.
+             */
+            masked_fields: string[];
+            /**
+             * @description E.164. `null` when not given, once anonymized, or when masked for the caller (listed in
+             *     `masked_fields`).
+             */
+            phone?: string | null;
+            /**
+             * Format: date-time
+             * @description When the candidate's data is due for anonymization: the effective privacy profile's
+             *     retention after the last activity, or its legal hold when that is longer.
+             */
+            retention_until: string;
+        };
+        /** @description A page of a business unit's candidates. */
+        CandidateList: {
+            /** @description Newest first. */
+            items: components["schemas"]["CandidateBody"][];
+            /** @description Pass it as `cursor` for the next page; `null` on the last page. */
+            next_cursor?: string | null;
+        };
+        /**
+         * @description The language of a candidate's emails and notices.
+         * @enum {string}
+         */
+        CandidateLocale: "en-US" | "pt-BR";
         /** @description One readiness check result. It never carries the failure's cause. */
         Check: {
             /** @description The dependency checked: `database`, `migrations`, or `storage` (when configured). */
@@ -763,6 +882,21 @@ export interface components {
             name: string;
             /** @description The organization tax ID of the country, validated by its Country Pack. */
             tax_id?: string | null;
+        };
+        /** @description A new candidate. */
+        CreateCandidate: {
+            /** @description Country of residence, ISO 3166-1 alpha-2, uppercase. */
+            country_code?: string | null;
+            /**
+             * @description A valid address; stored lowercased. Unique in the business unit among candidates who are
+             *     not anonymized.
+             */
+            email: string;
+            /** @description 1 to 200 characters after trimming. */
+            full_name: string;
+            locale?: null | components["schemas"]["CandidateLocale"];
+            /** @description E.164, such as `+14155550123`. */
+            phone?: string | null;
         };
         /** @description A new invitation. */
         CreateInvitation: {
@@ -1130,8 +1264,20 @@ export interface components {
             /** @description Setting `false` while the unit has `client_reviewer` members is `409 conflict`. */
             is_external_client?: boolean;
             name?: string;
+            /** @description The controller's privacy contact shown in notices; stored lowercased. `null` removes it. */
+            privacy_contact_email?: string | null;
             /** @description `null` removes the tax ID. */
             tax_id?: string | null;
+        };
+        /** @description Changes to a candidate. Every member is optional; a missing member keeps its value. */
+        UpdateCandidate: {
+            /** @description `null` removes the country of residence. */
+            country_code?: string | null;
+            email?: string;
+            full_name?: string;
+            locale?: components["schemas"]["CandidateLocale"];
+            /** @description `null` removes the phone. */
+            phone?: string | null;
         };
         /** @description The fields of the organization that may change. The slug never changes. */
         UpdateOrganization: {
@@ -1758,7 +1904,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Validation Failed, with the codes of `createBusinessUnit`. A country change re-validates the stored tax ID. */
+            /** @description Validation Failed, with the codes of `createBusinessUnit` and `privacy_contact_email.invalid`. A country change re-validates the stored tax ID. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -1828,6 +1974,315 @@ export interface operations {
             };
             /** @description Conflict: it is the organization's last active business unit. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listCandidates: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: string;
+                /** @description 1 to 100. Default 50. */
+                limit?: number;
+                /** @description Include anonymized candidates. Default `false`. */
+                include_anonymized?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of the unit's candidates. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidateList"];
+                };
+            };
+            /** @description Malformed Request: a query parameter has the wrong type, `limit` is outside 1 to 100, or `cursor` is not one this API returned. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthenticated: no session, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller may not read the unit or lacks `candidates.read` in it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no such unit in the caller's organization, or it is archived and the caller lacks `business_units.manage`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    createCandidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCandidate"];
+            };
+        };
+        responses: {
+            /** @description The new candidate. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidateBody"];
+                };
+            };
+            /** @description Unauthenticated: no session, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller may not read the unit or lacks `candidates.manage` in it; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no such unit in the caller's organization, or it is archived and the caller lacks `business_units.manage`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Conflict: a candidate of this unit who is not anonymized has this email. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed. Codes: `full_name.invalid_length`, `full_name.control_characters`, `email.invalid`, `phone.invalid_format`, `country_code.unknown`; or a field is missing, unknown, or of the wrong type. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getCandidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+                /** @description The candidate's ID. */
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The candidate. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidateBody"];
+                };
+            };
+            /** @description Unauthenticated: no session, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller may not read the unit or lacks `candidates.read` in it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no such unit in the caller's organization (or it is archived and the caller lacks `business_units.manage`), or no such candidate in the unit. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    updateCandidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+                /** @description The candidate's ID. */
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCandidate"];
+            };
+        };
+        responses: {
+            /** @description The candidate after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidateBody"];
+                };
+            };
+            /** @description Unauthenticated: no session, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller may not read the unit or lacks `candidates.manage` in it; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no such unit in the caller's organization (or it is archived and the caller lacks `business_units.manage`), or no such candidate in the unit. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Conflict: another candidate of this unit who is not anonymized has this email. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Candidate Anonymized: the candidate's personal data was erased. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed, with the codes of `createCandidate`. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

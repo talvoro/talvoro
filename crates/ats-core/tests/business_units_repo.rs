@@ -50,6 +50,7 @@ fn valid(name: &str, country: &str) -> ats_core::business_units::ValidBusinessUn
         distance_unit: None,
         is_external_client: true,
         branding_config: BrandingConfig::default(),
+        privacy_contact_email: None,
     })
     .unwrap()
 }
@@ -201,6 +202,45 @@ async fn every_business_unit_query_filters_on_the_organization_and_the_unit() {
             .id,
         a3
     );
+    tx.commit().await.unwrap();
+
+    // get_for_update: likewise.
+    let mut tx = open(a).await;
+    assert!(
+        repo::business_units::get_for_update(&mut tx, b1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        repo::business_units::get_for_update(&mut tx, a1)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        a1
+    );
+    tx.commit().await.unwrap();
+
+    // country_code and country_code_for_share: likewise.
+    let mut tx = open(a).await;
+    for unit in [b1, a1] {
+        let expected = (unit == a1).then(|| "US".to_owned());
+        assert_eq!(
+            repo::business_units::country_code(&mut tx, unit)
+                .await
+                .unwrap(),
+            expected,
+            "{unit}"
+        );
+        assert_eq!(
+            repo::business_units::country_code_for_share(&mut tx, unit)
+                .await
+                .unwrap(),
+            expected,
+            "{unit}"
+        );
+    }
     tx.commit().await.unwrap();
 
     // list: the organization, and with `Only`, the named units.
