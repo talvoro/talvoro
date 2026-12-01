@@ -104,6 +104,41 @@ export function membershipsFor(role: OrgRole, memberships: readonly Membership[]
   return memberships.filter((membership) => units.some((unit) => unit.id === membership.business_unit_id));
 }
 
+/**
+ * The memberships `user` holds in units that can no longer take one: archiving a unit keeps its
+ * memberships, but `PUT /v1/users/{id}/memberships` refuses them (`memberships.archived_unit`), so
+ * any membership change removes them.
+ */
+export function lockedMemberships(user: Pick<TeamUser, "memberships">, units: readonly MeBusinessUnit[]) {
+  return user.memberships.filter((membership) => !units.some((unit) => unit.id === membership.business_unit_id));
+}
+
+/**
+ * What the Edit access form sends for `role` and the `memberships` picked in `units`; an
+ * `undefined` field is left as it is. A member's set is sent when it changed, and after a demotion
+ * to member. It is compared with the user's memberships in the same `units`, so memberships the form
+ * cannot show (archived units) never count as a change by themselves.
+ */
+export function accessChange(
+  user: Pick<TeamUser, "org_role" | "memberships">,
+  role: OrgRole,
+  memberships: readonly Membership[],
+  units: readonly MeBusinessUnit[],
+): UserAccessChange {
+  const next = membershipsFor(role, memberships, units);
+  const change: UserAccessChange = {};
+  if (role !== user.org_role) {
+    change.orgRole = role;
+  }
+  if (
+    role === "member" &&
+    (change.orgRole !== undefined || !sameMemberships(next, membershipsFor(role, user.memberships, units)))
+  ) {
+    change.memberships = next;
+  }
+  return change;
+}
+
 /** Whether two membership sets give the same role in the same units, in any order. */
 export function sameMemberships(a: readonly Membership[], b: readonly Membership[]): boolean {
   const key = (list: readonly Membership[]) =>

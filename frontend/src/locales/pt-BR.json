@@ -432,6 +432,7 @@
       "editAccess": {
         "title": "Alterar o acesso de {{name}}",
         "description": "Promover um membro a administrador ou proprietário remove seus papéis nas unidades de negócio; ele passa a atuar em todas as unidades.",
+        "archivedNote": "Esta pessoa também tem papéis em unidades de negócio arquivadas. Salvar uma alteração no papel ou nas unidades de negócio dela remove esses papéis.",
         "save": "Salvar",
         "saving": "Salvando…",
         "cancel": "Cancelar"

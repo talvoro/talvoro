@@ -432,6 +432,7 @@
       "editAccess": {
         "title": "Change access for {{name}}",
         "description": "Promoting a member to admin or owner removes their business unit roles; they act in every unit.",
+        "archivedNote": "This person also has roles in archived business units. Saving a change to their role or business units removes those roles.",
         "save": "Save",
         "saving": "Saving…",
         "cancel": "Cancel"

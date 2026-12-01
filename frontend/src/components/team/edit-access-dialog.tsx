@@ -2,21 +2,20 @@ import { useState } from "react";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, Info } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { Me } from "@/lib/session";
 import {
+  accessChange,
   changeUserAccess,
+  lockedMemberships,
   type MeBusinessUnit,
   type Membership,
-  membershipsFor,
   type OrgRole,
-  sameMemberships,
   type TeamUser,
-  type UserAccessChange,
 } from "@/lib/team";
 
 import { AccessFields } from "./access-fields";
@@ -25,7 +24,8 @@ import { teamErrorKey } from "./team-errors";
 /**
  * Changes a user's organization role and business unit memberships (spec §7.5, §11 S7 AC 1).
  * Only what changed is sent: the role with `PATCH /v1/users/{id}`, then, for a member, the whole
- * membership set with `PUT /v1/users/{id}/memberships`.
+ * membership set with `PUT /v1/users/{id}/memberships`. Memberships in archived units cannot be sent
+ * again, so the form says when a change would remove them.
  */
 export function EditAccessDialog({
   user,
@@ -49,25 +49,6 @@ export function EditAccessDialog({
   );
 }
 
-/** The change to send: `undefined` members are left as they are. */
-function accessChange(
-  user: TeamUser,
-  role: OrgRole,
-  memberships: readonly Membership[],
-  units: readonly MeBusinessUnit[],
-) {
-  const next = membershipsFor(role, memberships, units);
-  const change: UserAccessChange = {};
-  if (role !== user.org_role) {
-    change.orgRole = role;
-  }
-  // A member's set is sent when it changed, and after a demotion to member (who then has none).
-  if (role === "member" && (change.orgRole !== undefined || !sameMemberships(next, user.memberships))) {
-    change.memberships = next;
-  }
-  return change;
-}
-
 function EditAccessForm({
   user,
   onDone,
@@ -87,6 +68,7 @@ function EditAccessForm({
   const [memberships, setMemberships] = useState<Membership[]>(user.memberships);
   // A user's current role is always shown, even one the signed-in user could not give.
   const roleOptions = roles.includes(user.org_role) ? roles : [user.org_role, ...roles];
+  const hasLockedMemberships = lockedMemberships(user, units).length > 0;
 
   const mutation = useMutation({
     mutationFn: () => changeUserAccess(queryClient, user.id, accessChange(user, role, memberships, units)),
@@ -118,6 +100,12 @@ function EditAccessForm({
           memberships={memberships}
           onMembershipsChange={setMemberships}
         />
+        {hasLockedMemberships ? (
+          <p data-testid="edit-access-archived-note" className="text-muted-foreground flex items-start gap-2 text-sm">
+            <Info size={16} strokeWidth={1.75} aria-hidden="true" className="mt-0.5 shrink-0" />
+            {t("settings.team.editAccess.archivedNote")}
+          </p>
+        ) : null}
         {error ? (
           <p
             role="alert"

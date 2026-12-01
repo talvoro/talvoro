@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import type { Me } from "./session";
 import {
+  accessChange,
   assignableOrgRoles,
   assignableUnitRoles,
   canManageRole,
+  lockedMemberships,
   type MeBusinessUnit,
   membershipsFor,
   membershipUnits,
@@ -106,5 +108,41 @@ describe("memberships", () => {
     expect(sameMemberships(a, a.toReversed())).toBe(true);
     expect(sameMemberships(a, [{ business_unit_id: "b1", role: "recruiter" }])).toBe(false);
     expect(sameMemberships(a, [a[0] as never, { business_unit_id: "b2", role: "hiring_manager" }])).toBe(false);
+  });
+});
+
+describe("accessChange (spec §7.5)", () => {
+  const units = membershipUnits(me(OWNER));
+  // b3 is archived: the API keeps the membership, but the form cannot show or send it.
+  const member = {
+    org_role: "member" as const,
+    memberships: [
+      { business_unit_id: "b1", role: "recruiter" as const },
+      { business_unit_id: "b3", role: "interviewer" as const },
+    ],
+  };
+  const shown = membershipsFor("member", member.memberships, units);
+
+  it("finds the memberships in archived units", () => {
+    expect(lockedMemberships(member, units)).toEqual([{ business_unit_id: "b3", role: "interviewer" }]);
+    expect(lockedMemberships({ memberships: shown }, units)).toEqual([]);
+  });
+
+  it("sends nothing when a member with an archived-unit membership is saved unchanged", () => {
+    expect(accessChange(member, "member", shown, units)).toEqual({});
+    // The form starts from the user's full set, archived unit included.
+    expect(accessChange(member, "member", member.memberships, units)).toEqual({});
+  });
+
+  it("sends the shown set when the memberships change", () => {
+    const next = [...shown, { business_unit_id: "b2", role: "hiring_manager" as const }];
+    expect(accessChange(member, "member", next, units)).toEqual({ memberships: next });
+  });
+
+  it("sends the role, and memberships only for a member", () => {
+    expect(accessChange(member, "admin", shown, units)).toEqual({ orgRole: "admin" });
+    const admin = { org_role: "admin" as const, memberships: [] };
+    expect(accessChange(admin, "member", shown, units)).toEqual({ orgRole: "member", memberships: shown });
+    expect(accessChange(admin, "admin", [], units)).toEqual({});
   });
 });
