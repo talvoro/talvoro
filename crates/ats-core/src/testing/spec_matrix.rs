@@ -1,0 +1,81 @@
+//! The role matrix of spec §6.2, written out again from the spec's text, independently of
+//! [`crate::auth::permissions::MATRIX`]. Tests compare the two, so a change to one without the
+//! other fails.
+
+use crate::auth::OrgRole;
+use crate::auth::permissions::{BusinessUnitRole, OrgPermission, UnitPermission};
+
+use BusinessUnitRole::{ClientReviewer, HiringManager, Interviewer, Recruiter};
+
+/// Whether a user with `org_role` and membership roles `memberships` holds `permission`, as the
+/// spec's table reads.
+pub fn user_holds(
+    org_role: OrgRole,
+    memberships: &[BusinessUnitRole],
+    permission: OrgPermission,
+) -> bool {
+    let owner = org_role == OrgRole::Owner;
+    let owner_or_admin = matches!(org_role, OrgRole::Owner | OrgRole::Admin);
+    // "members who are not only `client_reviewer`".
+    let only_client_reviewer =
+        !memberships.is_empty() && memberships.iter().all(|role| *role == ClientReviewer);
+    match permission {
+        OrgPermission::OrganizationRead => true,
+        OrgPermission::OrganizationManage => owner_or_admin,
+        OrgPermission::OwnersManage => owner,
+        OrgPermission::UsersRead => owner_or_admin || !only_client_reviewer,
+        OrgPermission::UsersManage => owner_or_admin,
+        OrgPermission::BusinessUnitsManage => owner_or_admin,
+        OrgPermission::RolesRead => owner_or_admin || !only_client_reviewer,
+        OrgPermission::ApiKeysManage => owner_or_admin,
+        OrgPermission::LlmCredentialsManage => owner_or_admin,
+    }
+}
+
+/// Whether a user with `org_role` holds `permission` in a unit where their membership role is
+/// `role` (`None`: no membership there).
+pub fn user_holds_in(
+    org_role: OrgRole,
+    role: Option<BusinessUnitRole>,
+    permission: UnitPermission,
+) -> bool {
+    if matches!(org_role, OrgRole::Owner | OrgRole::Admin) {
+        return true;
+    }
+    let Some(role) = role else {
+        return false;
+    };
+    unit_role_holds(role, permission)
+}
+
+/// Whether a business unit role holds `permission` in its unit.
+pub fn unit_role_holds(role: BusinessUnitRole, permission: UnitPermission) -> bool {
+    let granted: &[BusinessUnitRole] = match permission {
+        UnitPermission::BusinessUnitRead => {
+            &[Recruiter, HiringManager, Interviewer, ClientReviewer]
+        }
+        UnitPermission::JobsRead => &[Recruiter, HiringManager, Interviewer, ClientReviewer],
+        UnitPermission::JobsManage => &[Recruiter],
+        UnitPermission::CandidatesRead => &[Recruiter, HiringManager, ClientReviewer],
+        UnitPermission::CandidatesManage => &[Recruiter],
+        UnitPermission::CandidatesPiiRead => &[Recruiter, HiringManager],
+        UnitPermission::InterviewsFeedbackWrite => &[Recruiter, HiringManager, Interviewer],
+    };
+    granted.contains(&role)
+}
+
+/// Whether an organization-wide `admin` API key holds `permission`: "the admin row minus
+/// `api_keys.manage` and `llm_credentials.manage`".
+pub fn admin_key_holds(permission: OrgPermission) -> bool {
+    user_holds(OrgRole::Admin, &[], permission)
+        && !matches!(
+            permission,
+            OrgPermission::ApiKeysManage | OrgPermission::LlmCredentialsManage
+        )
+}
+
+/// Whether a business unit API key holds `permission`: "exactly its role's grants in its unit
+/// and `organization.read`".
+pub fn unit_key_holds(permission: OrgPermission) -> bool {
+    permission == OrgPermission::OrganizationRead
+}

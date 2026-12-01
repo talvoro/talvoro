@@ -1,11 +1,19 @@
-//! `business_units`, read through the caller's own tenant transaction.
+//! `business_units`, read and changed through the caller's own tenant transaction.
+//!
+//! Every query that addresses one unit filters on both the transaction's organization and the
+//! unit's ID (REL-01, ADR 0003 §1). [`list`], which spans units, takes the caller's
+//! [`BusinessUnitFilter`].
 
+use jiff::Timestamp;
 use sqlx::Row;
+use sqlx::postgres::PgRow;
 
+use crate::auth::permissions::BusinessUnitFilter;
+use crate::business_units::{BrandingConfig, ValidBusinessUnit};
 use crate::country_packs::DistanceUnit;
 use crate::db::DbError;
 use crate::ids::BusinessUnitId;
-use crate::repo::tenant_sql;
+use crate::repo::{from_micros, micros, record_query, tenant_sql};
 use crate::tenancy::TenantTx;
 
 /// A business unit of the caller's organization.
@@ -14,45 +22,245 @@ pub struct BusinessUnit {
     pub id: BusinessUnitId,
     pub name: String,
     pub country_code: String,
+    /// Normalized by the country's pack.
+    pub tax_id: Option<String>,
     pub currency_code: String,
     pub distance_unit: DistanceUnit,
     pub is_external_client: bool,
-    pub archived: bool,
+    pub branding_config: BrandingConfig,
+    pub archived_at: Option<Timestamp>,
+    pub created_at: Timestamp,
 }
 
-const LIST: &str = "\
-SELECT id, name, country_code, currency_code, distance_unit, is_external_client,
-       archived_at IS NOT NULL AS archived
+impl BusinessUnit {
+    pub fn is_archived(&self) -> bool {
+        self.archived_at.is_some()
+    }
+}
+
+/// Writing a unit failed.
+#[derive(Debug, thiserror::Error)]
+pub enum WriteError {
+    /// Another non-archived unit of the organization has this name, compared case-insensitively.
+    #[error("a business unit with this name already exists")]
+    NameTaken,
+    #[error(transparent)]
+    Database(#[from] DbError),
+}
+
+impl From<sqlx::Error> for WriteError {
+    fn from(err: sqlx::Error) -> Self {
+        if let sqlx::Error::Database(db) = &err
+            && db.constraint() == Some("business_units_active_name_idx")
+        {
+            return Self::NameTaken;
+        }
+        Self::Database(err.into())
+    }
+}
+
+/// The columns every `SELECT` reads, in the shape [`read`] expects.
+macro_rules! columns {
+    () => {
+        "id, name, country_code, tax_id, currency_code, distance_unit, is_external_client,
+       branding_config::text AS branding_config,
+       (extract(epoch FROM archived_at) * 1000000)::bigint AS archived_at,
+       (extract(epoch FROM created_at) * 1000000)::bigint AS created_at"
+    };
+}
+
+const LIST: &str = concat!(
+    "SELECT ",
+    columns!(),
+    "
 FROM business_units
 WHERE /*tenant*/organization_id = $1 AND ($2 OR archived_at IS NULL)
-ORDER BY lower(name), id";
+  AND ($3::uuid[] IS NULL OR id = ANY($3))
+ORDER BY lower(name), id"
+);
 
-/// The business units of the transaction's organization, by name. Archived units only when
-/// `include_archived`.
-pub async fn list(tx: &mut TenantTx, include_archived: bool) -> Result<Vec<BusinessUnit>, DbError> {
+const GET: &str = concat!(
+    "SELECT ",
+    columns!(),
+    "
+FROM business_units
+WHERE /*tenant*/organization_id = $1 AND id = $2"
+);
+
+const INSERT: &str = "\
+INSERT INTO business_units (
+    id, organization_id, name, country_code, tax_id, currency_code, distance_unit,
+    is_external_client, branding_config, created_at
+) VALUES ($2, $1, $3, $4, $5, $6, $7, $8, $9::jsonb, to_timestamp($10::float8 / 1000000))";
+
+const UPDATE: &str = "\
+UPDATE business_units
+SET name = $3, country_code = $4, tax_id = $5, currency_code = $6, distance_unit = $7,
+    is_external_client = $8, branding_config = $9::jsonb
+WHERE /*tenant*/organization_id = $1 AND id = $2";
+
+const ARCHIVE: &str = "\
+UPDATE business_units SET archived_at = to_timestamp($3::float8 / 1000000)
+WHERE /*tenant*/organization_id = $1 AND id = $2 AND archived_at IS NULL";
+
+const UNARCHIVE: &str = "\
+UPDATE business_units SET archived_at = NULL
+WHERE /*tenant*/organization_id = $1 AND id = $2 AND archived_at IS NOT NULL";
+
+const COUNT_ACTIVE: &str = "\
+SELECT count(*) FROM business_units
+WHERE /*tenant*/organization_id = $1 AND archived_at IS NULL";
+
+/// The queries that address one unit by its ID. The REL-01 test runs each of them through this
+/// module's functions and proves they filter on both the organization and the unit.
+pub const UNIT_QUERIES: [&str; 5] = [GET, INSERT, UPDATE, ARCHIVE, UNARCHIVE];
+
+fn read(row: PgRow) -> Result<BusinessUnit, DbError> {
+    let unit: String = row.try_get("distance_unit")?;
+    let branding: String = row.try_get("branding_config")?;
+    let archived_at: Option<i64> = row.try_get("archived_at")?;
+    Ok(BusinessUnit {
+        id: BusinessUnitId::from_uuid(row.try_get("id")?),
+        name: row.try_get("name")?,
+        country_code: row.try_get("country_code")?,
+        tax_id: row.try_get("tax_id")?,
+        currency_code: row.try_get("currency_code")?,
+        distance_unit: DistanceUnit::parse(&unit)
+            .ok_or_else(|| DbError::Query(Box::new(UnknownValue("distance_unit"))))?,
+        is_external_client: row.try_get("is_external_client")?,
+        branding_config: serde_json::from_str(&branding)
+            .map_err(|_| DbError::Query(Box::new(UnknownValue("branding_config"))))?,
+        archived_at: archived_at.map(from_micros),
+        created_at: from_micros(row.try_get("created_at")?),
+    })
+}
+
+/// The units of the transaction's organization that `filter` lets the caller read, by name.
+/// Archived units only when `include_archived`.
+pub async fn list(
+    tx: &mut TenantTx,
+    filter: &BusinessUnitFilter,
+    include_archived: bool,
+) -> Result<Vec<BusinessUnit>, DbError> {
     let organization_id = tx.organization_id();
+    let only: Option<Vec<uuid::Uuid>> = match filter {
+        BusinessUnitFilter::All => None,
+        BusinessUnitFilter::Only(ids) => Some(ids.iter().map(|id| id.as_uuid()).collect()),
+    };
     let rows = sqlx::query(&tenant_sql(LIST))
         .bind(organization_id.as_uuid())
         .bind(include_archived)
+        .bind(only)
         .fetch_all(tx.conn())
         .await?;
-    rows.into_iter()
-        .map(|row| {
-            let unit: String = row.try_get("distance_unit")?;
-            Ok(BusinessUnit {
-                id: BusinessUnitId::from_uuid(row.try_get("id")?),
-                name: row.try_get("name")?,
-                country_code: row.try_get("country_code")?,
-                currency_code: row.try_get("currency_code")?,
-                distance_unit: DistanceUnit::parse(&unit)
-                    .ok_or_else(|| DbError::Query(Box::new(UnknownDistanceUnit)))?,
-                is_external_client: row.try_get("is_external_client")?,
-                archived: row.try_get("archived")?,
-            })
-        })
-        .collect::<Result<_, DbError>>()
+    rows.into_iter().map(read).collect()
 }
 
+/// One unit of the transaction's organization, archived or not, or `None` (also for a unit of
+/// another organization).
+pub async fn get(tx: &mut TenantTx, id: BusinessUnitId) -> Result<Option<BusinessUnit>, DbError> {
+    let organization_id = tx.organization_id();
+    let row = sqlx::query(&tenant_sql(GET))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await?;
+    row.map(read).transpose()
+}
+
+/// Creates a unit in the transaction's organization.
+pub async fn create(
+    tx: &mut TenantTx,
+    id: BusinessUnitId,
+    unit: &ValidBusinessUnit,
+    now: Timestamp,
+) -> Result<BusinessUnit, WriteError> {
+    let organization_id = tx.organization_id();
+    record_query(INSERT);
+    sqlx::query(INSERT)
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .bind(&unit.name)
+        .bind(unit.country.as_str())
+        .bind(unit.tax_id.as_deref())
+        .bind(&unit.currency_code)
+        .bind(unit.distance_unit.as_str())
+        .bind(unit.is_external_client)
+        .bind(branding_json(&unit.branding_config))
+        .bind(micros(now))
+        .execute(tx.conn())
+        .await?;
+    Ok(get(tx, id).await?.expect("the unit was just created"))
+}
+
+/// Replaces every editable field of one unit of the transaction's organization. `None` when the
+/// unit is not there.
+pub async fn update(
+    tx: &mut TenantTx,
+    id: BusinessUnitId,
+    unit: &ValidBusinessUnit,
+) -> Result<Option<BusinessUnit>, WriteError> {
+    let organization_id = tx.organization_id();
+    let result = sqlx::query(&tenant_sql(UPDATE))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .bind(&unit.name)
+        .bind(unit.country.as_str())
+        .bind(unit.tax_id.as_deref())
+        .bind(&unit.currency_code)
+        .bind(unit.distance_unit.as_str())
+        .bind(unit.is_external_client)
+        .bind(branding_json(&unit.branding_config))
+        .execute(tx.conn())
+        .await?;
+    if result.rows_affected() == 0 {
+        return Ok(None);
+    }
+    Ok(get(tx, id).await?)
+}
+
+/// Archives one active unit of the transaction's organization at `now`. Returns whether it
+/// changed (`false` for an archived unit or a unit that is not there).
+pub async fn archive(
+    tx: &mut TenantTx,
+    id: BusinessUnitId,
+    now: Timestamp,
+) -> Result<bool, DbError> {
+    let organization_id = tx.organization_id();
+    let result = sqlx::query(&tenant_sql(ARCHIVE))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .bind(micros(now))
+        .execute(tx.conn())
+        .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Unarchives one archived unit of the transaction's organization. Returns whether it changed.
+pub async fn unarchive(tx: &mut TenantTx, id: BusinessUnitId) -> Result<bool, WriteError> {
+    let organization_id = tx.organization_id();
+    let result = sqlx::query(&tenant_sql(UNARCHIVE))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .execute(tx.conn())
+        .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// How many units of the transaction's organization are not archived.
+pub async fn count_active(tx: &mut TenantTx) -> Result<i64, DbError> {
+    let organization_id = tx.organization_id();
+    Ok(sqlx::query_scalar(&tenant_sql(COUNT_ACTIVE))
+        .bind(organization_id.as_uuid())
+        .fetch_one(tx.conn())
+        .await?)
+}
+
+fn branding_json(branding: &BrandingConfig) -> String {
+    serde_json::to_string(branding).expect("branding always serializes")
+}
+
+/// A stored value outside what this build understands: the schema and the code disagree.
 #[derive(Debug, thiserror::Error)]
-#[error("business_units.distance_unit holds a value this build does not know")]
-struct UnknownDistanceUnit;
+#[error("business_units.{0} holds a value this build does not know")]
+struct UnknownValue(&'static str);

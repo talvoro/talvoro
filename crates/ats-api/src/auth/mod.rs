@@ -2,12 +2,21 @@
 //! IP, the `Origin` check, and the [`AuthContext`] extractor.
 
 pub mod csrf;
+pub mod scope;
+
+pub use scope::BusinessUnitScope;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
+use std::collections::BTreeMap;
+
 use ats_core::auth::OrgRole;
+use ats_core::auth::permissions::{
+    AuthError, BusinessUnitFilter, BusinessUnitRole, OrgPermission, Permissions, UnitPermission,
+};
 use ats_core::auth::sessions::{self, SessionPrincipal, SessionToken};
-use ats_core::ids::{OrganizationId, SessionId, UserId};
+use ats_core::ids::{BusinessUnitId, OrganizationId, SessionId, UserId};
+use ats_core::repo;
 use ats_core::tenancy::TenantTx;
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::header::{AUTHORIZATION, COOKIE};
@@ -120,17 +129,21 @@ pub enum Principal {
 }
 
 /// The authenticated caller of one request, loaded on every request with no cache (ADR 0003
-/// §1). The only public way to open a [`TenantTx`].
+/// §1): who it is, its business unit memberships, and the permissions the role matrix gives them
+/// (spec §6). The only public way to open a [`TenantTx`].
 ///
-/// Exactly one credential is accepted. API keys and business unit memberships arrive in later
-/// slices; until then a request with an `Authorization` header is `401 unauthenticated`, as is
-/// one with both a header and a cookie.
+/// Exactly one credential is accepted. API keys arrive in a later slice; until then a request
+/// with an `Authorization` header is `401 unauthenticated`, as is one with both a header and a
+/// cookie.
 #[derive(Debug, Clone)]
 pub struct AuthContext {
     pub organization_id: OrganizationId,
     pub principal: Principal,
+    /// The member's role per unit. Empty for owners and admins, who act in every unit.
+    pub memberships: BTreeMap<BusinessUnitId, BusinessUnitRole>,
     /// Set for cookie sessions.
     pub session_id: Option<SessionId>,
+    permissions: Permissions,
     session: SessionPrincipal,
     pool: PgPool,
 }
@@ -145,14 +158,65 @@ impl AuthContext {
         &self.session
     }
 
-    /// The context of a session that was just created (sign-in).
-    pub(crate) fn for_session(session: SessionPrincipal, pool: PgPool) -> Self {
+    /// The caller's permissions.
+    pub fn permissions(&self) -> &Permissions {
+        &self.permissions
+    }
+
+    /// `Ok` when the caller holds the organization permission, else `403 forbidden`.
+    pub fn require(&self, permission: OrgPermission) -> Result<(), AuthError> {
+        self.permissions.require(permission)
+    }
+
+    /// `Ok` when the caller holds the permission in `business_unit`, else `403 forbidden`. The
+    /// unit must already be known to belong to the caller's organization: a unit of another
+    /// organization is `404 not-found`, which [`BusinessUnitScope`] (or the handler's own
+    /// lookup) decides first.
+    pub fn require_in(
+        &self,
+        business_unit: BusinessUnitId,
+        permission: UnitPermission,
+    ) -> Result<(), AuthError> {
+        self.permissions.require_in(business_unit, permission)
+    }
+
+    /// The business units the caller may read.
+    pub fn visible_business_units(&self) -> BusinessUnitFilter {
+        self.permissions.visible_business_units()
+    }
+
+    /// The context of an authenticated session: loads the user's memberships in a tenant
+    /// transaction and applies the role matrix.
+    pub(crate) async fn for_session(
+        session: SessionPrincipal,
+        pool: PgPool,
+    ) -> Result<Self, ApiError> {
+        let memberships = match session.org_role {
+            // Owners and admins act in every unit; any stored membership is ignored.
+            OrgRole::Owner | OrgRole::Admin => BTreeMap::new(),
+            OrgRole::Member => {
+                let mut tx = TenantTx::begin(&pool, &session.scope).await?;
+                let memberships = repo::memberships::for_user(&mut tx, session.user_id).await?;
+                tx.commit().await?;
+                memberships
+            }
+        };
+        Ok(Self::from_parts(session, memberships, pool))
+    }
+
+    fn from_parts(
+        session: SessionPrincipal,
+        memberships: BTreeMap<BusinessUnitId, BusinessUnitRole>,
+        pool: PgPool,
+    ) -> Self {
         Self {
             organization_id: session.organization_id(),
             principal: Principal::User {
                 user_id: session.user_id,
                 org_role: session.org_role,
             },
+            permissions: Permissions::for_user(session.org_role, &memberships),
+            memberships,
             session_id: Some(session.session_id),
             session,
             pool,
@@ -177,7 +241,7 @@ impl FromRequestParts<AppState> for AuthContext {
         let session = sessions::authenticate(&state.pool, &token, now, &state.auth.sessions)
             .await?
             .ok_or(ApiError::Unauthenticated)?;
-        Ok(Self::for_session(session, state.pool.clone()))
+        Self::for_session(session, state.pool.clone()).await
     }
 }
 
@@ -191,11 +255,12 @@ pub async fn optional_session(
         return Ok(None);
     };
     let now = state.clock.now();
-    Ok(
-        sessions::authenticate(&state.pool, &token, now, &state.auth.sessions)
-            .await?
-            .map(|session| AuthContext::for_session(session, state.pool.clone())),
-    )
+    match sessions::authenticate(&state.pool, &token, now, &state.auth.sessions).await? {
+        Some(session) => Ok(Some(
+            AuthContext::for_session(session, state.pool.clone()).await?,
+        )),
+        None => Ok(None),
+    }
 }
 
 #[cfg(test)]

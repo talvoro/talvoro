@@ -1,10 +1,29 @@
-//! Permissions (spec §6.2) as they follow from an organization role.
+//! Roles, permissions, and the role matrix (spec §6).
 //!
-//! Owners and admins hold their organization permissions and every business unit permission in
-//! every unit of their organization. A `member` holds only the organization-wide reads; their
-//! unit permissions come from business unit memberships, which arrive with the role matrix.
+//! [`MATRIX`] is the one source of truth: every permission with the organization roles and the
+//! business unit roles that hold it. [`Permissions`] applies it to one principal (a user with
+//! their memberships, or an API key with its grant), and `GET /v1/roles` publishes it read-only.
+//! A snapshot test (`role_matrix.snapshot`) makes every change to it visible in review.
+//!
+//! How a row grants a permission:
+//!
+//! - **Owners and admins** hold an organization permission when their role is in the row, and
+//!   every business unit permission in their row in every unit of their organization.
+//! - **Members** hold an organization permission when one of their memberships has a business
+//!   unit role in the row, or, with no membership at all, when `member` is in the row. So
+//!   `users.read` and `roles.read` are held by every member except one whose memberships are all
+//!   `client_reviewer`. A member holds a business unit permission only in a unit where their
+//!   membership role is in the row.
+//! - **API keys** never hold `owners.manage`, `api_keys.manage`, or `llm_credentials.manage`. An
+//!   organization-wide `admin` key holds the rest of the admin row. A business unit key holds
+//!   `organization.read` and its role's permissions in its unit, nothing else.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use crate::auth::OrgRole;
+use crate::extensions::Edition;
+use crate::ids::BusinessUnitId;
 
 /// An organization-wide permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -59,19 +78,13 @@ impl OrgPermission {
         }
     }
 
-    /// The organization permissions a user with `role` holds.
-    pub fn granted_to(role: OrgRole) -> Vec<Self> {
-        Self::ALL
-            .into_iter()
-            .filter(|permission| match role {
-                OrgRole::Owner => true,
-                OrgRole::Admin => *permission != Self::OwnersManage,
-                OrgRole::Member => matches!(
-                    permission,
-                    Self::OrganizationRead | Self::UsersRead | Self::RolesRead
-                ),
-            })
-            .collect()
+    /// Whether an API key can ever hold this permission (spec §6.1): a key is never an owner,
+    /// never manages keys, and never manages LLM credentials.
+    pub fn available_to_api_keys(self) -> bool {
+        !matches!(
+            self,
+            Self::OwnersManage | Self::ApiKeysManage | Self::LlmCredentialsManage
+        )
     }
 }
 
@@ -97,39 +110,433 @@ impl UnitPermission {
             Self::InterviewsFeedbackWrite => "interviews.feedback.write",
         }
     }
+}
 
-    /// The permissions `role` grants in every unit of its organization: all of them for owners
-    /// and admins, none for members (theirs come from memberships).
-    pub fn granted_everywhere_to(role: OrgRole) -> Vec<Self> {
-        match role {
-            OrgRole::Owner | OrgRole::Admin => Self::ALL.to_vec(),
-            OrgRole::Member => Vec::new(),
+impl OrgRole {
+    pub const ALL: [Self; 3] = [Self::Owner, Self::Admin, Self::Member];
+}
+
+/// A role in one business unit, held through a membership by a `member` user (spec §6.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BusinessUnitRole {
+    Recruiter,
+    HiringManager,
+    Interviewer,
+    /// Enterprise only, and only in an external-client unit (spec §9.1).
+    ClientReviewer,
+}
+
+impl BusinessUnitRole {
+    pub const ALL: [Self; 4] = [
+        Self::Recruiter,
+        Self::HiringManager,
+        Self::Interviewer,
+        Self::ClientReviewer,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Recruiter => "recruiter",
+            Self::HiringManager => "hiring_manager",
+            Self::Interviewer => "interviewer",
+            Self::ClientReviewer => "client_reviewer",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|role| role.as_str() == value)
+    }
+
+    /// The edition that can assign this role. Both editions list every role.
+    pub fn edition(self) -> Edition {
+        match self {
+            Self::ClientReviewer => Edition::Enterprise,
+            _ => Edition::Community,
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// What an API key may do (spec §5.5): organization-wide `admin`, or one business unit role in
+/// one unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ApiKeyGrant {
+    OrganizationAdmin,
+    BusinessUnit {
+        business_unit_id: BusinessUnitId,
+        role: BusinessUnitRole,
+    },
+}
 
-    #[test]
-    fn owners_hold_everything_and_admins_everything_but_owners() {
-        assert_eq!(OrgPermission::granted_to(OrgRole::Owner).len(), 9);
-        let admin = OrgPermission::granted_to(OrgRole::Admin);
-        assert_eq!(admin.len(), 8);
-        assert!(!admin.contains(&OrgPermission::OwnersManage));
-        assert_eq!(
-            OrgPermission::granted_to(OrgRole::Member),
-            [
-                OrgPermission::OrganizationRead,
-                OrgPermission::UsersRead,
-                OrgPermission::RolesRead
-            ]
-        );
-        assert_eq!(
-            UnitPermission::granted_everywhere_to(OrgRole::Owner).len(),
-            7
-        );
-        assert!(UnitPermission::granted_everywhere_to(OrgRole::Member).is_empty());
+/// One permission, organization-wide or per unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Permission {
+    Organization(OrgPermission),
+    BusinessUnit(UnitPermission),
+}
+
+impl Permission {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Organization(p) => p.as_str(),
+            Self::BusinessUnit(p) => p.as_str(),
+        }
     }
 }
+
+/// One row of the role matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatrixRow {
+    pub permission: Permission,
+    /// For an organization permission: the organization roles that hold it (`member` meaning a
+    /// member without any membership). For a business unit permission: the organization roles
+    /// that hold it in every unit.
+    pub organization_roles: &'static [OrgRole],
+    /// The business unit roles whose holders get the permission: organization-wide for an
+    /// organization permission, in the membership's unit for a business unit permission.
+    pub business_unit_roles: &'static [BusinessUnitRole],
+}
+
+use BusinessUnitRole::{ClientReviewer, HiringManager, Interviewer, Recruiter};
+use OrgRole::{Admin, Member, Owner};
+
+const fn org(
+    permission: OrgPermission,
+    organization_roles: &'static [OrgRole],
+    business_unit_roles: &'static [BusinessUnitRole],
+) -> MatrixRow {
+    MatrixRow {
+        permission: Permission::Organization(permission),
+        organization_roles,
+        business_unit_roles,
+    }
+}
+
+const fn unit(
+    permission: UnitPermission,
+    business_unit_roles: &'static [BusinessUnitRole],
+) -> MatrixRow {
+    MatrixRow {
+        permission: Permission::BusinessUnit(permission),
+        organization_roles: &[Owner, Admin],
+        business_unit_roles,
+    }
+}
+
+/// The role matrix of spec §6.2, one row per permission, in the spec's order.
+pub const MATRIX: [MatrixRow; 16] = [
+    org(
+        OrgPermission::OrganizationRead,
+        &[Owner, Admin, Member],
+        &[Recruiter, HiringManager, Interviewer, ClientReviewer],
+    ),
+    org(OrgPermission::OrganizationManage, &[Owner, Admin], &[]),
+    org(OrgPermission::OwnersManage, &[Owner], &[]),
+    org(
+        OrgPermission::UsersRead,
+        &[Owner, Admin, Member],
+        &[Recruiter, HiringManager, Interviewer],
+    ),
+    org(OrgPermission::UsersManage, &[Owner, Admin], &[]),
+    org(OrgPermission::BusinessUnitsManage, &[Owner, Admin], &[]),
+    org(
+        OrgPermission::RolesRead,
+        &[Owner, Admin, Member],
+        &[Recruiter, HiringManager, Interviewer],
+    ),
+    org(OrgPermission::ApiKeysManage, &[Owner, Admin], &[]),
+    org(OrgPermission::LlmCredentialsManage, &[Owner, Admin], &[]),
+    unit(
+        UnitPermission::BusinessUnitRead,
+        &[Recruiter, HiringManager, Interviewer, ClientReviewer],
+    ),
+    unit(
+        UnitPermission::JobsRead,
+        &[Recruiter, HiringManager, Interviewer, ClientReviewer],
+    ),
+    unit(UnitPermission::JobsManage, &[Recruiter]),
+    unit(
+        UnitPermission::CandidatesRead,
+        &[Recruiter, HiringManager, ClientReviewer],
+    ),
+    unit(UnitPermission::CandidatesManage, &[Recruiter]),
+    unit(
+        UnitPermission::CandidatesPiiRead,
+        &[Recruiter, HiringManager],
+    ),
+    unit(
+        UnitPermission::InterviewsFeedbackWrite,
+        &[Recruiter, HiringManager, Interviewer],
+    ),
+];
+
+fn row(permission: Permission) -> &'static MatrixRow {
+    MATRIX
+        .iter()
+        .find(|row| row.permission == permission)
+        .expect("every permission has a matrix row")
+}
+
+/// The business units a principal may read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BusinessUnitFilter {
+    /// Every unit of the organization: owners, admins, and organization-wide keys.
+    All,
+    /// Only these units.
+    Only(BTreeSet<BusinessUnitId>),
+}
+
+impl BusinessUnitFilter {
+    pub fn contains(&self, id: BusinessUnitId) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(ids) => ids.contains(&id),
+        }
+    }
+}
+
+/// Why a permission check failed (spec §7.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AuthError {
+    /// No valid credential. `401 unauthenticated`.
+    #[error("unauthenticated")]
+    Unauthenticated,
+    /// The principal lacks the permission in its own organization. `403 forbidden`.
+    #[error("forbidden")]
+    Forbidden,
+    /// The resource is not in the principal's organization. `404 not-found`.
+    #[error("not found")]
+    NotFound,
+}
+
+/// The permissions one principal holds, computed from [`MATRIX`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Permissions {
+    organization: BTreeSet<OrgPermission>,
+    units: UnitGrants,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UnitGrants {
+    /// The same permissions in every unit of the organization.
+    Everywhere(BTreeSet<UnitPermission>),
+    /// Permissions in these units only.
+    PerUnit(BTreeMap<BusinessUnitId, BTreeSet<UnitPermission>>),
+}
+
+fn unit_permissions_where(held: impl Fn(&MatrixRow) -> bool) -> BTreeSet<UnitPermission> {
+    MATRIX
+        .iter()
+        .filter(|row| held(row))
+        .filter_map(|row| match row.permission {
+            Permission::BusinessUnit(p) => Some(p),
+            Permission::Organization(_) => None,
+        })
+        .collect()
+}
+
+fn org_permissions_where(held: impl Fn(&MatrixRow) -> bool) -> BTreeSet<OrgPermission> {
+    MATRIX
+        .iter()
+        .filter(|row| held(row))
+        .filter_map(|row| match row.permission {
+            Permission::Organization(p) => Some(p),
+            Permission::BusinessUnit(_) => None,
+        })
+        .collect()
+}
+
+impl Permissions {
+    /// A user with `org_role` and, for a `member`, their memberships. Owners and admins have no
+    /// memberships; any passed for them are ignored.
+    pub fn for_user(
+        org_role: OrgRole,
+        memberships: &BTreeMap<BusinessUnitId, BusinessUnitRole>,
+    ) -> Self {
+        match org_role {
+            Owner | Admin => Self {
+                organization: org_permissions_where(|row| {
+                    row.organization_roles.contains(&org_role)
+                }),
+                units: UnitGrants::Everywhere(unit_permissions_where(|row| {
+                    row.organization_roles.contains(&org_role)
+                })),
+            },
+            Member => {
+                let roles: BTreeSet<BusinessUnitRole> = memberships.values().copied().collect();
+                let organization = org_permissions_where(|row| {
+                    if roles.is_empty() {
+                        row.organization_roles.contains(&Member)
+                    } else {
+                        roles
+                            .iter()
+                            .any(|role| row.business_unit_roles.contains(role))
+                    }
+                });
+                let units = memberships
+                    .iter()
+                    .map(|(&id, role)| {
+                        (
+                            id,
+                            unit_permissions_where(|row| row.business_unit_roles.contains(role)),
+                        )
+                    })
+                    .collect();
+                Self {
+                    organization,
+                    units: UnitGrants::PerUnit(units),
+                }
+            }
+        }
+    }
+
+    /// An API key with `grant`.
+    pub fn for_api_key(grant: &ApiKeyGrant) -> Self {
+        match *grant {
+            ApiKeyGrant::OrganizationAdmin => {
+                let admin = Self::for_user(Admin, &BTreeMap::new());
+                Self {
+                    organization: admin
+                        .organization
+                        .into_iter()
+                        .filter(|p| p.available_to_api_keys())
+                        .collect(),
+                    units: admin.units,
+                }
+            }
+            ApiKeyGrant::BusinessUnit {
+                business_unit_id,
+                role,
+            } => Self {
+                organization: BTreeSet::from([OrgPermission::OrganizationRead]),
+                units: UnitGrants::PerUnit(BTreeMap::from([(
+                    business_unit_id,
+                    unit_permissions_where(|row| row.business_unit_roles.contains(&role)),
+                )])),
+            },
+        }
+    }
+
+    /// Whether the organization permission is held.
+    pub fn has(&self, permission: OrgPermission) -> bool {
+        self.organization.contains(&permission)
+    }
+
+    /// Whether the permission is held in `business_unit`. The caller has already checked that
+    /// the unit belongs to the principal's organization.
+    pub fn has_in(&self, business_unit: BusinessUnitId, permission: UnitPermission) -> bool {
+        self.in_unit(business_unit).contains(&permission)
+    }
+
+    /// `Ok`, or [`AuthError::Forbidden`].
+    pub fn require(&self, permission: OrgPermission) -> Result<(), AuthError> {
+        if self.has(permission) {
+            Ok(())
+        } else {
+            Err(AuthError::Forbidden)
+        }
+    }
+
+    /// `Ok`, or [`AuthError::Forbidden`]. The unit must already be known to belong to the
+    /// principal's organization (a unit of another organization is `404`, decided before this).
+    pub fn require_in(
+        &self,
+        business_unit: BusinessUnitId,
+        permission: UnitPermission,
+    ) -> Result<(), AuthError> {
+        if self.has_in(business_unit, permission) {
+            Ok(())
+        } else {
+            Err(AuthError::Forbidden)
+        }
+    }
+
+    /// Every organization permission held, in matrix order.
+    pub fn organization(&self) -> impl Iterator<Item = OrgPermission> + '_ {
+        self.organization.iter().copied()
+    }
+
+    /// Every permission held in `business_unit`, in matrix order.
+    pub fn in_unit(&self, business_unit: BusinessUnitId) -> BTreeSet<UnitPermission> {
+        match &self.units {
+            UnitGrants::Everywhere(held) => held.clone(),
+            UnitGrants::PerUnit(units) => units.get(&business_unit).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// The units in which `business_unit.read` is held.
+    pub fn visible_business_units(&self) -> BusinessUnitFilter {
+        match &self.units {
+            UnitGrants::Everywhere(held) if held.contains(&UnitPermission::BusinessUnitRead) => {
+                BusinessUnitFilter::All
+            }
+            UnitGrants::Everywhere(_) => BusinessUnitFilter::Only(BTreeSet::new()),
+            UnitGrants::PerUnit(units) => BusinessUnitFilter::Only(
+                units
+                    .iter()
+                    .filter(|(_, held)| held.contains(&UnitPermission::BusinessUnitRead))
+                    .map(|(&id, _)| id)
+                    .collect(),
+            ),
+        }
+    }
+}
+
+/// The API key grants that hold `permission`: `admin` for the organization-wide key, and each
+/// business unit role for a key with that role.
+pub fn api_key_grants(permission: Permission) -> Vec<&'static str> {
+    let row = row(permission);
+    let mut grants = Vec::new();
+    let admin_holds = row.organization_roles.contains(&Admin)
+        && match permission {
+            Permission::Organization(p) => p.available_to_api_keys(),
+            Permission::BusinessUnit(_) => true,
+        };
+    if admin_holds {
+        grants.push("admin");
+    }
+    for role in [Recruiter, HiringManager, Interviewer] {
+        let holds = match permission {
+            Permission::Organization(p) => p == OrgPermission::OrganizationRead,
+            Permission::BusinessUnit(_) => row.business_unit_roles.contains(&role),
+        };
+        if holds {
+            grants.push(role.as_str());
+        }
+    }
+    grants
+}
+
+/// The matrix as text, one permission per line. The snapshot test compares it with the
+/// committed `role_matrix.snapshot`.
+pub fn render_matrix() -> String {
+    let mut out = String::from(
+        "# The role matrix (spec §6.2). Regenerate with UPDATE_SNAPSHOTS=1 after a reviewed change.\n\
+         # permission | scope | organization roles | business unit roles | API key grants\n",
+    );
+    for row in &MATRIX {
+        let scope = match row.permission {
+            Permission::Organization(_) => "organization",
+            Permission::BusinessUnit(_) => "business_unit",
+        };
+        let join = |items: Vec<&str>| {
+            if items.is_empty() {
+                "-".to_owned()
+            } else {
+                items.join(", ")
+            }
+        };
+        let _ = writeln!(
+            out,
+            "{} | {} | {} | {} | {}",
+            row.permission.as_str(),
+            scope,
+            join(row.organization_roles.iter().map(|r| r.as_str()).collect()),
+            join(row.business_unit_roles.iter().map(|r| r.as_str()).collect()),
+            join(api_key_grants(row.permission)),
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

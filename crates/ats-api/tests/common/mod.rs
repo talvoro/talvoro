@@ -1,6 +1,8 @@
 //! Shared helpers for the API integration tests.
 #![allow(dead_code)]
 
+pub mod world;
+
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -339,4 +341,60 @@ pub async fn assert_rls_applies(pool: &PgPool) {
         !superuser && !bypass,
         "these tests must run as a role without SUPERUSER and BYPASSRLS"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Signed-in calls.
+
+/// A request with an optional session cookie, the public `Origin`, a fixed socket peer, and an
+/// optional JSON body.
+pub fn session_request(
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<&Value>,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(axum::http::Method::from_bytes(method.as_bytes()).expect("a method"))
+        .uri(uri)
+        .header("origin", ORIGIN);
+    if let Some(token) = token {
+        builder = builder.header("cookie", format!("__Host-talvoro_session={token}"));
+    }
+    let request = match body {
+        Some(body) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+    from_peer(request, PEER)
+}
+
+/// Sends [`session_request`].
+pub async fn call(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    token: &str,
+    body: Option<Value>,
+) -> TestResponse {
+    send(
+        router,
+        session_request(method, uri, Some(token), body.as_ref()),
+    )
+    .await
+}
+
+/// A session for an existing user, created without a sign-in (no Argon2id), at the test clock's
+/// start time.
+pub async fn session_for(
+    pool: &PgPool,
+    organization: ats_core::ids::OrganizationId,
+    user: ats_core::ids::UserId,
+) -> String {
+    ats_core::testing::insert_session(pool, organization, user, start_time())
+        .await
+        .cookie_value()
+        .to_owned()
 }

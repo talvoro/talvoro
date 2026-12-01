@@ -2,6 +2,7 @@
 
 pub mod ai;
 pub mod auth;
+pub mod business_units;
 pub mod config;
 pub mod country_packs;
 pub mod db;

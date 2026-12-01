@@ -42,6 +42,11 @@ pub struct FieldError {
     pub pointer: String,
     /// `en-US`, safe to show to an end user. Never echoes the submitted value.
     pub message: String,
+    /// A stable code the frontend translates, such as `tax_id.invalid_checksum`. Absent when the
+    /// error has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub code: Option<String>,
 }
 
 impl FieldError {
@@ -49,7 +54,27 @@ impl FieldError {
         Self {
             pointer: pointer.into(),
             message: message.into(),
+            code: None,
         }
+    }
+
+    /// An error with a stable `code`.
+    pub fn with_code(
+        pointer: impl Into<String>,
+        code: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            pointer: pointer.into(),
+            message: message.into(),
+            code: Some(code.into()),
+        }
+    }
+}
+
+impl From<ats_core::business_units::FieldIssue> for FieldError {
+    fn from(issue: ats_core::business_units::FieldIssue) -> Self {
+        Self::with_code(issue.pointer, issue.code, issue.message)
     }
 }
 
@@ -78,6 +103,14 @@ pub enum ApiError {
     /// An unsafe request without a Bearer key whose `Origin` is missing or not `PUBLIC_ORIGIN`.
     #[error("csrf rejected")]
     CsrfRejected,
+    /// Signed in, but the role does not grant the permission in this organization or business
+    /// unit (spec §4).
+    #[error("forbidden")]
+    Forbidden,
+    /// The request breaks an invariant. `detail` says which, in `en-US`, and never echoes a
+    /// submitted value.
+    #[error("conflict")]
+    Conflict { detail: &'static str },
     #[error("rate limited")]
     RateLimited { retry_after: Duration },
     #[error("budget exhausted")]
@@ -129,6 +162,8 @@ impl ApiError {
             Self::Unauthenticated => &UNAUTHENTICATED,
             Self::InvalidCredentials => &INVALID_CREDENTIALS,
             Self::CsrfRejected => &CSRF_REJECTED,
+            Self::Forbidden => &FORBIDDEN,
+            Self::Conflict { .. } => &CONFLICT,
             Self::RateLimited { .. } => &RATE_LIMITED,
             Self::BudgetExhausted { .. } => &BUDGET_EXHAUSTED,
             Self::NotReady { .. } => &NOT_READY,
@@ -138,12 +173,31 @@ impl ApiError {
         }
     }
 
+    /// The `detail` member: the problem type's fixed text, or the variant's own.
+    fn detail(&self) -> &'static str {
+        match self {
+            Self::Conflict { detail } => detail,
+            _ => self.kind().detail,
+        }
+    }
+
     fn retry_after(&self) -> Option<Duration> {
         match self {
             Self::RateLimited { retry_after } | Self::BudgetExhausted { retry_after } => {
                 Some(*retry_after)
             }
             _ => None,
+        }
+    }
+}
+
+impl From<ats_core::auth::permissions::AuthError> for ApiError {
+    fn from(err: ats_core::auth::permissions::AuthError) -> Self {
+        use ats_core::auth::permissions::AuthError;
+        match err {
+            AuthError::Unauthenticated => Self::Unauthenticated,
+            AuthError::Forbidden => Self::Forbidden,
+            AuthError::NotFound => Self::NotFound,
         }
     }
 }
@@ -249,6 +303,10 @@ kinds! {
         "The organization, email, or password is incorrect.";
     CSRF_REJECTED: "csrf-rejected", FORBIDDEN, "CSRF Rejected",
         "The request did not come from this application's origin.";
+    FORBIDDEN: "forbidden", FORBIDDEN, "Forbidden",
+        "Your role does not allow this in this organization or business unit.";
+    CONFLICT: "conflict", CONFLICT, "Conflict",
+        "The request conflicts with the current state of the resource.";
     RATE_LIMITED: "rate-limited", TOO_MANY_REQUESTS, "Rate Limited",
         "Too many requests. Retry after the time given in the Retry-After header.";
     BUDGET_EXHAUSTED: "budget-exhausted", TOO_MANY_REQUESTS, "Budget Exhausted",
@@ -318,7 +376,7 @@ fn render(
         problem_type: kind.problem_type,
         title: kind.title,
         status: kind.status.as_u16(),
-        detail: kind.detail,
+        detail: error.detail(),
         instance,
         trace_id,
         errors: match error {

@@ -1,0 +1,487 @@
+//! Business units (spec §5.2, §7.6): list, create, read, update, archive, and unarchive, with
+//! the defaults and tax ID validation of the country's pack.
+//!
+//! A unit addressed by its ID is first looked up in the caller's organization (`404` when it is
+//! not there), then the permission is checked (`403`), so a unit of another organization is
+//! indistinguishable from one that does not exist (spec §4, ADR 0003 §1).
+
+use ats_core::auth::permissions::{BusinessUnitRole, OrgPermission};
+use ats_core::business_units::{self, BrandingConfig, BusinessUnitDraft};
+use ats_core::country_packs::DistanceUnit;
+use ats_core::ids::BusinessUnitId;
+use ats_core::repo;
+use ats_core::repo::business_units::{BusinessUnit, WriteError};
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use serde::{Deserialize, Deserializer, Serialize};
+use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
+
+use crate::app::AppState;
+use crate::auth::{AuthContext, BusinessUnitScope};
+use crate::error::{ApiError, ApiJson, FieldError, ProblemDetails};
+use crate::routes::auth::DistanceUnitName;
+
+const NAME_TAKEN: &str = "Another active business unit of this organization has this name.";
+const LAST_ACTIVE_UNIT: &str =
+    "This is the organization's last active business unit; an organization keeps at least one.";
+const HAS_CLIENT_REVIEWERS: &str = "The business unit has client reviewers; remove their memberships before it stops being an external client.";
+
+/// A business unit's branding. Every member is optional; unknown members are rejected.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrandingConfigBody {
+    /// 1 to 120 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub display_name: Option<String>,
+    /// A color as `#RRGGBB`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub accent_color: Option<String>,
+}
+
+impl From<BrandingConfigBody> for BrandingConfig {
+    fn from(body: BrandingConfigBody) -> Self {
+        Self {
+            display_name: body.display_name,
+            accent_color: body.accent_color,
+        }
+    }
+}
+
+impl From<BrandingConfig> for BrandingConfigBody {
+    fn from(config: BrandingConfig) -> Self {
+        Self {
+            display_name: config.display_name,
+            accent_color: config.accent_color,
+        }
+    }
+}
+
+/// A business unit.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BusinessUnitBody {
+    #[schema(value_type = String, format = "uuid")]
+    pub id: Uuid,
+    pub name: String,
+    /// ISO 3166-1 alpha-2. Selects the Country Pack.
+    pub country_code: String,
+    /// The organization tax ID for the country (EIN, VAT number, CNPJ, …), normalized, or
+    /// `null`.
+    pub tax_id: Option<String>,
+    /// ISO 4217.
+    pub currency_code: String,
+    pub distance_unit: DistanceUnitName,
+    /// `true` when the unit is an RPO agency's external client.
+    pub is_external_client: bool,
+    pub branding_config: BrandingConfigBody,
+    pub archived: bool,
+    #[schema(format = "date-time")]
+    pub archived_at: Option<String>,
+    #[schema(format = "date-time")]
+    pub created_at: String,
+}
+
+/// Business units the caller can read.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BusinessUnitList {
+    /// By name.
+    pub business_units: Vec<BusinessUnitBody>,
+}
+
+/// A new business unit.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateBusinessUnit {
+    /// 1 to 120 characters after trimming; unique per organization, case-insensitively, among
+    /// active units.
+    pub name: String,
+    /// ISO 3166-1 alpha-2, uppercase.
+    pub country_code: String,
+    /// The organization tax ID of the country, validated by its Country Pack.
+    #[serde(default)]
+    pub tax_id: Option<String>,
+    /// ISO 4217. Defaults to the country's currency.
+    #[serde(default)]
+    pub currency_code: Option<String>,
+    /// Defaults to the country's distance unit.
+    #[serde(default)]
+    pub distance_unit: Option<DistanceUnitName>,
+    /// Default `false`.
+    #[serde(default)]
+    pub is_external_client: Option<bool>,
+    /// Default `{}`.
+    #[serde(default)]
+    pub branding_config: Option<BrandingConfigBody>,
+}
+
+/// Changes to a business unit. Every member is optional; a missing member keeps its value.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateBusinessUnit {
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub name: Option<String>,
+    /// Changing the country re-validates the tax ID under the new country; it does not change
+    /// the currency or the distance unit.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub country_code: Option<String>,
+    /// `null` removes the tax ID.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>)]
+    pub tax_id: Option<Option<String>>,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub currency_code: Option<String>,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub distance_unit: Option<DistanceUnitName>,
+    /// Setting `false` while the unit has `client_reviewer` members is `409 conflict`.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub is_external_client: Option<bool>,
+    /// Replaces the whole branding object.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub branding_config: Option<BrandingConfigBody>,
+}
+
+/// A member that is present, possibly `null`: `Some(None)` for `null`, `Some(Some(_))` for a
+/// value. A missing member stays `None` through `#[serde(default)]`.
+fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+/// Query parameters of the list.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListBusinessUnitsQuery {
+    /// Include archived units. Needs `business_units.manage`.
+    #[serde(default)]
+    pub include_archived: Option<bool>,
+}
+
+fn distance(unit: DistanceUnitName) -> DistanceUnit {
+    match unit {
+        DistanceUnitName::Km => DistanceUnit::Km,
+        DistanceUnitName::Mi => DistanceUnit::Mi,
+    }
+}
+
+pub(crate) fn distance_name(unit: DistanceUnit) -> DistanceUnitName {
+    match unit {
+        DistanceUnit::Km => DistanceUnitName::Km,
+        DistanceUnit::Mi => DistanceUnitName::Mi,
+    }
+}
+
+fn body(unit: BusinessUnit) -> BusinessUnitBody {
+    BusinessUnitBody {
+        id: unit.id.as_uuid(),
+        archived: unit.is_archived(),
+        name: unit.name,
+        country_code: unit.country_code,
+        tax_id: unit.tax_id,
+        currency_code: unit.currency_code,
+        distance_unit: distance_name(unit.distance_unit),
+        is_external_client: unit.is_external_client,
+        branding_config: unit.branding_config.into(),
+        archived_at: unit.archived_at.map(|at| at.to_string()),
+        created_at: unit.created_at.to_string(),
+    }
+}
+
+fn validate(draft: BusinessUnitDraft) -> Result<business_units::ValidBusinessUnit, ApiError> {
+    business_units::validate(draft)
+        .map_err(|issues| ApiError::Validation(issues.into_iter().map(FieldError::from).collect()))
+}
+
+fn write_error(err: WriteError) -> ApiError {
+    match err {
+        WriteError::NameTaken => ApiError::Conflict { detail: NAME_TAKEN },
+        WriteError::Database(err) => err.into(),
+    }
+}
+
+/// A path ID that is not a UUID names no unit: `404`, like a unit of another organization.
+fn unit_id(raw: &str) -> Result<BusinessUnitId, ApiError> {
+    Uuid::parse_str(raw)
+        .map(BusinessUnitId::from_uuid)
+        .map_err(|_| ApiError::NotFound)
+}
+
+/// Loads a unit of the caller's organization (`404` otherwise), then checks
+/// `business_units.manage` (`403`).
+async fn managed_unit(
+    ctx: &AuthContext,
+    tx: &mut ats_core::tenancy::TenantTx,
+    raw_id: &str,
+) -> Result<BusinessUnit, ApiError> {
+    let id = unit_id(raw_id)?;
+    let unit = repo::business_units::get(tx, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    ctx.require(OrgPermission::BusinessUnitsManage)?;
+    Ok(unit)
+}
+
+/// List business units.
+///
+/// The units the caller can read, by name. Owners and admins see every unit; members see the
+/// units of their memberships. `include_archived=true` needs `business_units.manage`.
+#[utoipa::path(
+    get,
+    path = "/v1/business-units",
+    tag = "business-units",
+    operation_id = "listBusinessUnits",
+    params(ListBusinessUnitsQuery),
+    responses(
+        (status = 200, description = "The business units the caller can read.", body = BusinessUnitList),
+        (status = 400, description = "Malformed Request: a query parameter has the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: `include_archived=true` without `business_units.manage`.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn list_business_units(
+    ctx: AuthContext,
+    Query(query): Query<ListBusinessUnitsQuery>,
+) -> Result<Json<BusinessUnitList>, ApiError> {
+    let include_archived = query.include_archived.unwrap_or(false);
+    if include_archived {
+        ctx.require(OrgPermission::BusinessUnitsManage)?;
+    }
+    let filter = ctx.visible_business_units();
+    let mut tx = ctx.tenant_tx().await?;
+    let units = repo::business_units::list(&mut tx, &filter, include_archived).await?;
+    tx.commit().await?;
+    Ok(Json(BusinessUnitList {
+        business_units: units.into_iter().map(body).collect(),
+    }))
+}
+
+/// Create a business unit.
+///
+/// Needs `business_units.manage`. A missing `currency_code` or `distance_unit` takes the
+/// default of the country's Country Pack; `tax_id` is validated and normalized by that pack.
+#[utoipa::path(
+    post,
+    path = "/v1/business-units",
+    tag = "business-units",
+    operation_id = "createBusinessUnit",
+    request_body = CreateBusinessUnit,
+    responses(
+        (status = 201, description = "The new business unit.", body = BusinessUnitBody),
+        (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the role lacks `business_units.manage`; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Conflict: another active business unit has this name.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation Failed. Codes: `name.invalid_length`, `country_code.unknown`, `currency_code.unknown`, `tax_id.unsupported_kind`, `tax_id.invalid_format`, `tax_id.invalid_checksum`, `tax_id.invalid_value`, `branding_config.display_name.invalid_length`, `branding_config.accent_color.invalid_format`; or a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn create_business_unit(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    ApiJson(request): ApiJson<CreateBusinessUnit>,
+) -> Result<(StatusCode, Json<BusinessUnitBody>), ApiError> {
+    ctx.require(OrgPermission::BusinessUnitsManage)?;
+    let valid = validate(BusinessUnitDraft {
+        name: request.name,
+        country_code: request.country_code,
+        tax_id: request.tax_id,
+        currency_code: request.currency_code,
+        distance_unit: request.distance_unit.map(distance),
+        is_external_client: request.is_external_client.unwrap_or(false),
+        branding_config: request.branding_config.unwrap_or_default().into(),
+    })?;
+    let mut tx = ctx.tenant_tx().await?;
+    let unit =
+        repo::business_units::create(&mut tx, BusinessUnitId::new(), &valid, state.clock.now())
+            .await
+            .map_err(write_error)?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(body(unit))))
+}
+
+/// A business unit.
+///
+/// Needs `business_unit.read` in the unit. An archived unit is visible only with
+/// `business_units.manage`.
+#[utoipa::path(
+    get,
+    path = "/v1/business-units/{business_unit_id}",
+    tag = "business-units",
+    operation_id = "getBusinessUnit",
+    params(("business_unit_id" = String, Path, format = "uuid", description = "The business unit's ID.")),
+    responses(
+        (status = 200, description = "The business unit.", body = BusinessUnitBody),
+        (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the caller may not read this unit.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Not Found: no such unit in the caller's organization, or it is archived and the caller lacks `business_units.manage`.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn get_business_unit(scope: BusinessUnitScope) -> Json<BusinessUnitBody> {
+    Json(body(scope.business_unit))
+}
+
+/// Update a business unit.
+///
+/// Needs `business_units.manage`. Any field may change; missing fields keep their values.
+#[utoipa::path(
+    patch,
+    path = "/v1/business-units/{business_unit_id}",
+    tag = "business-units",
+    operation_id = "updateBusinessUnit",
+    params(("business_unit_id" = String, Path, format = "uuid", description = "The business unit's ID.")),
+    request_body = UpdateBusinessUnit,
+    responses(
+        (status = 200, description = "The business unit after the change.", body = BusinessUnitBody),
+        (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the role lacks `business_units.manage`; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Not Found: no such unit in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Conflict: another active business unit has this name, or `is_external_client` becomes `false` while the unit has `client_reviewer` members.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation Failed, with the codes of `createBusinessUnit`. A country change re-validates the stored tax ID.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn update_business_unit(
+    ctx: AuthContext,
+    Path(raw_id): Path<String>,
+    ApiJson(request): ApiJson<UpdateBusinessUnit>,
+) -> Result<Json<BusinessUnitBody>, ApiError> {
+    let mut tx = ctx.tenant_tx().await?;
+    let current = managed_unit(&ctx, &mut tx, &raw_id).await?;
+    let is_external_client = request
+        .is_external_client
+        .unwrap_or(current.is_external_client);
+    let valid = validate(BusinessUnitDraft {
+        name: request.name.unwrap_or(current.name),
+        country_code: request.country_code.unwrap_or(current.country_code),
+        tax_id: request.tax_id.unwrap_or(current.tax_id),
+        currency_code: Some(request.currency_code.unwrap_or(current.currency_code)),
+        distance_unit: Some(
+            request
+                .distance_unit
+                .map(distance)
+                .unwrap_or(current.distance_unit),
+        ),
+        is_external_client,
+        branding_config: request
+            .branding_config
+            .map(Into::into)
+            .unwrap_or(current.branding_config),
+    })?;
+    repo::organizations::lock(&mut tx).await?;
+    if current.is_external_client
+        && !is_external_client
+        && repo::memberships::count_role_in_unit(
+            &mut tx,
+            current.id,
+            BusinessUnitRole::ClientReviewer,
+        )
+        .await?
+            > 0
+    {
+        return Err(ApiError::Conflict {
+            detail: HAS_CLIENT_REVIEWERS,
+        });
+    }
+    let unit = repo::business_units::update(&mut tx, current.id, &valid)
+        .await
+        .map_err(write_error)?
+        .ok_or(ApiError::NotFound)?;
+    tx.commit().await?;
+    Ok(Json(body(unit)))
+}
+
+/// Archive a business unit.
+///
+/// Needs `business_units.manage`. Archived units are hidden from the switcher and refuse new
+/// memberships; their data is kept. Archiving an archived unit changes nothing.
+#[utoipa::path(
+    post,
+    path = "/v1/business-units/{business_unit_id}/archive",
+    tag = "business-units",
+    operation_id = "archiveBusinessUnit",
+    params(("business_unit_id" = String, Path, format = "uuid", description = "The business unit's ID.")),
+    responses(
+        (status = 200, description = "The archived business unit.", body = BusinessUnitBody),
+        (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the role lacks `business_units.manage`; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Not Found: no such unit in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Conflict: it is the organization's last active business unit.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn archive_business_unit(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Path(raw_id): Path<String>,
+) -> Result<Json<BusinessUnitBody>, ApiError> {
+    let mut tx = ctx.tenant_tx().await?;
+    let unit = managed_unit(&ctx, &mut tx, &raw_id).await?;
+    if !unit.is_archived() {
+        repo::organizations::lock(&mut tx).await?;
+        if repo::business_units::count_active(&mut tx).await? <= 1 {
+            return Err(ApiError::Conflict {
+                detail: LAST_ACTIVE_UNIT,
+            });
+        }
+        repo::business_units::archive(&mut tx, unit.id, state.clock.now()).await?;
+    }
+    let unit = repo::business_units::get(&mut tx, unit.id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    tx.commit().await?;
+    Ok(Json(body(unit)))
+}
+
+/// Unarchive a business unit.
+///
+/// Needs `business_units.manage`. Unarchiving an active unit changes nothing.
+#[utoipa::path(
+    post,
+    path = "/v1/business-units/{business_unit_id}/unarchive",
+    tag = "business-units",
+    operation_id = "unarchiveBusinessUnit",
+    params(("business_unit_id" = String, Path, format = "uuid", description = "The business unit's ID.")),
+    responses(
+        (status = 200, description = "The active business unit.", body = BusinessUnitBody),
+        (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the role lacks `business_units.manage`; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Not Found: no such unit in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Conflict: another active business unit has its name.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn unarchive_business_unit(
+    ctx: AuthContext,
+    Path(raw_id): Path<String>,
+) -> Result<Json<BusinessUnitBody>, ApiError> {
+    let mut tx = ctx.tenant_tx().await?;
+    let unit = managed_unit(&ctx, &mut tx, &raw_id).await?;
+    if unit.is_archived() {
+        repo::business_units::unarchive(&mut tx, unit.id)
+            .await
+            .map_err(write_error)?;
+    }
+    let unit = repo::business_units::get(&mut tx, unit.id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    tx.commit().await?;
+    Ok(Json(body(unit)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tax_id_tells_a_missing_member_from_null() {
+        let missing: UpdateBusinessUnit = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.tax_id, None);
+        let null: UpdateBusinessUnit = serde_json::from_str(r#"{"tax_id":null}"#).unwrap();
+        assert_eq!(null.tax_id, Some(None));
+        let value: UpdateBusinessUnit = serde_json::from_str(r#"{"tax_id":"1"}"#).unwrap();
+        assert_eq!(value.tax_id, Some(Some("1".to_owned())));
+        assert!(serde_json::from_str::<UpdateBusinessUnit>(r#"{"slug":"x"}"#).is_err());
+    }
+}

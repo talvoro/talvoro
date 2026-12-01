@@ -1,0 +1,327 @@
+//! Zero cross-tenant access through every documented operation (ATS-001 S4 AC 5, spec §12).
+//!
+//! Each case generates two or three organizations with random business units (some archived,
+//! some external clients), users of every role, and memberships. A random principal of one
+//! organization then calls **every operation of the OpenAPI document** with IDs of another:
+//!
+//! - an operation whose path or body carries a foreign ID answers `404 not-found` and changes
+//!   no row of any organization;
+//! - every other operation changes no row of another organization;
+//! - no response ever contains an ID of another organization (outside the `instance` member of
+//!   a `404`, which echoes the request path).
+//!
+//! "No row changes" compares a digest of every tenant table, read in system scope, before and
+//! after each request. Operations are enumerated from the document, and [`plans`] must have a
+//! request builder for each one: the property fails for an operation without one, so a later
+//! slice cannot add a route without extending it. Builders put foreign IDs wherever an operation
+//! takes one, in the path and in the body (membership units, invitation memberships, and key
+//! grants, as those operations arrive).
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use ats_api::openapi;
+use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
+use serde_json::{Value, json};
+
+use crate::common::world::{self, Tenant, TenantSpec};
+use crate::common::{self, AuthApp};
+
+const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
+
+#[derive(Debug, Clone)]
+pub struct Case {
+    tenants: Vec<TenantSpec>,
+    /// The caller's organization and user (indices wrap around).
+    caller: (usize, usize),
+    /// Picks the organization whose IDs are injected among the others.
+    target: usize,
+}
+
+fn case() -> impl Strategy<Value = Case> {
+    (
+        prop::collection::vec(world::tenant(), 2..=3),
+        (0usize..3, 0usize..4),
+        0usize..2,
+    )
+        .prop_map(|(tenants, caller, target)| Case {
+            tenants,
+            caller,
+            target,
+        })
+}
+
+/// One request to make.
+struct Plan {
+    method: &'static str,
+    uri: String,
+    body: Option<Value>,
+    /// The path or the body carries an ID of another organization: `404`, nothing changes.
+    foreign: bool,
+}
+
+impl Plan {
+    fn own(method: &'static str, uri: impl Into<String>, body: Option<Value>) -> Self {
+        Self {
+            method,
+            uri: uri.into(),
+            body,
+            foreign: false,
+        }
+    }
+
+    fn foreign(method: &'static str, uri: impl Into<String>, body: Option<Value>) -> Self {
+        Self {
+            method,
+            uri: uri.into(),
+            body,
+            foreign: true,
+        }
+    }
+}
+
+/// Every ID of the target organization a request could name: its units (archived ones too),
+/// and, as IDs of the wrong kind, the organization and its users.
+fn foreign_ids(target: &Tenant) -> Vec<String> {
+    let mut ids: Vec<String> = target
+        .units
+        .iter()
+        .map(|unit| unit.id.to_string())
+        .collect();
+    ids.push(target.id.to_string());
+    ids.extend(target.users.iter().take(1).map(|user| user.id.to_string()));
+    ids
+}
+
+/// The requests for one documented operation, or `None` when it has no builder.
+fn plans(method: &str, path: &str, target: &Tenant, n: u32) -> Option<Vec<Plan>> {
+    let per_foreign = |method: &'static str, suffix: &str, body: Option<Value>| {
+        foreign_ids(target)
+            .into_iter()
+            .map(|id| {
+                Plan::foreign(
+                    method,
+                    format!("/v1/business-units/{id}{suffix}"),
+                    body.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let plans = match (method, path) {
+        ("get", "/healthz") => vec![Plan::own("GET", "/healthz", None)],
+        ("get", "/readyz") => vec![Plan::own("GET", "/readyz", None)],
+        ("get", "/openapi.json") => vec![Plan::own("GET", "/openapi.json", None)],
+        ("get", "/v1/countries") => vec![Plan::own("GET", "/v1/countries", None)],
+        ("get", "/v1/files/{token}") => {
+            vec![Plan::own("GET", format!("/v1/files/{}", target.id), None)]
+        }
+        // Signing in to the other organization with one of its users' emails and a wrong
+        // password: `401`, and nothing of that organization changes.
+        ("post", "/v1/auth/sessions") => vec![Plan::own(
+            "POST",
+            "/v1/auth/sessions",
+            Some(json!({
+                "organization_slug": target.slug,
+                "email": target.users[0].email,
+                "password": "not the password at all",
+            })),
+        )],
+        ("delete", "/v1/auth/sessions/current") => {
+            vec![Plan::own("DELETE", "/v1/auth/sessions/current", None)]
+        }
+        ("get", "/v1/me") => vec![Plan::own("GET", "/v1/me", None)],
+        ("get", "/v1/organization") => vec![Plan::own("GET", "/v1/organization", None)],
+        ("patch", "/v1/organization") => vec![Plan::own(
+            "PATCH",
+            "/v1/organization",
+            Some(json!({ "name": format!("Renamed {n}") })),
+        )],
+        ("get", "/v1/roles") => vec![Plan::own("GET", "/v1/roles", None)],
+        ("get", "/v1/business-units") => vec![
+            Plan::own("GET", "/v1/business-units", None),
+            Plan::own("GET", "/v1/business-units?include_archived=true", None),
+        ],
+        ("post", "/v1/business-units") => vec![Plan::own(
+            "POST",
+            "/v1/business-units",
+            Some(json!({ "name": format!("New {n}"), "country_code": "BR" })),
+        )],
+        ("get", "/v1/business-units/{business_unit_id}") => per_foreign("GET", "", None),
+        ("patch", "/v1/business-units/{business_unit_id}") => per_foreign(
+            "PATCH",
+            "",
+            Some(json!({ "name": "Taken over", "is_external_client": false })),
+        ),
+        ("post", "/v1/business-units/{business_unit_id}/archive") => {
+            per_foreign("POST", "/archive", None)
+        }
+        ("post", "/v1/business-units/{business_unit_id}/unarchive") => {
+            per_foreign("POST", "/unarchive", None)
+        }
+        _ => return None,
+    };
+    Some(plans)
+}
+
+/// Every `(method, path)` of the OpenAPI document.
+fn documented_operations() -> Vec<(&'static str, String)> {
+    let doc: Value = serde_json::from_str(&openapi::to_json()).unwrap();
+    let mut operations = Vec::new();
+    for (path, item) in doc["paths"].as_object().unwrap() {
+        for method in METHODS {
+            if item.get(method).is_some() {
+                operations.push((method, path.clone()));
+            }
+        }
+    }
+    operations
+}
+
+/// A distinct client address per request, so login throttling never answers instead.
+fn next_peer() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    format!("172.16.{}.{}", (n >> 8) & 255, n & 255)
+}
+
+/// The response text without the `instance` member, which echoes the request path.
+fn without_instance(text: &str) -> String {
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(mut map)) => {
+            map.remove("instance");
+            Value::Object(map).to_string()
+        }
+        _ => text.to_owned(),
+    }
+}
+
+async fn run_case(app: &AuthApp, case: Case, n: u32) {
+    let mut tenants = Vec::new();
+    for spec in &case.tenants {
+        tenants.push(world::create(&app.pool, spec).await);
+    }
+    let own_index = case.caller.0 % tenants.len();
+    let target_index = (own_index + 1 + case.target % (tenants.len() - 1)) % tenants.len();
+    assert_ne!(own_index, target_index);
+    let own = &tenants[own_index];
+    let target = &tenants[target_index];
+    let caller = &own.users[case.caller.1 % own.users.len()];
+    let others: BTreeSet<String> = tenants
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != own_index)
+        .flat_map(|(_, tenant)| tenant.ids())
+        .collect();
+
+    for (method, path) in documented_operations() {
+        let plans = plans(method, &path, target, n)
+            .unwrap_or_else(|| panic!("no request builder for {method} {path}"));
+        assert!(!plans.is_empty(), "{method} {path}");
+        for plan in plans {
+            let token = common::session_for(&app.pool, own.id, caller.id).await;
+            let before = ats_core::testing::tenant_digest(&app.pool).await;
+            let request = common::from_peer(
+                common::session_request(plan.method, &plan.uri, Some(&token), plan.body.as_ref()),
+                &next_peer(),
+            );
+            let response = common::send(&app.router, request).await;
+            let after = ats_core::testing::tenant_digest(&app.pool).await;
+            let what = format!(
+                "{} {} as {:?} with {:?}: {} {}",
+                plan.method,
+                plan.uri,
+                caller.role,
+                caller.memberships,
+                response.status,
+                response.text
+            );
+
+            // Without object storage configured, the file download answers `503`.
+            let unavailable_storage = path == "/v1/files/{token}" && response.status == 503;
+            assert!(
+                response.status.as_u16() < 500 || unavailable_storage,
+                "{what}"
+            );
+            if plan.foreign {
+                assert_eq!(response.status, 404, "{what}");
+                assert_eq!(
+                    response.json()["type"],
+                    "urn:talvoro:problem:not-found",
+                    "{what}"
+                );
+                assert_eq!(after, before, "a row changed: {what}");
+            } else {
+                for (key, digest) in &before {
+                    if key.1 != own.id.as_uuid() {
+                        assert_eq!(after.get(key), Some(digest), "{key:?} changed: {what}");
+                    }
+                }
+                for key in after.keys() {
+                    if key.1 != own.id.as_uuid() {
+                        assert!(before.contains_key(key), "{key:?} gained rows: {what}");
+                    }
+                }
+            }
+            if plan.method == "POST" && plan.uri == "/v1/auth/sessions" {
+                assert_eq!(response.status, 401, "{what}");
+            }
+            let text = without_instance(&response.text);
+            for id in &others {
+                assert!(
+                    !text.contains(id.as_str()),
+                    "another organization's ID {id}: {what}"
+                );
+            }
+        }
+    }
+}
+
+/// Runs the property: `cases` generated cases on one database, as a role that cannot bypass
+/// row-level security.
+pub fn check(cases: u32) {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let app = runtime.block_on(AuthApp::new());
+    runtime.block_on(common::assert_rls_applies(&app.pool));
+    let mut runner = TestRunner::new(Config {
+        cases,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let counter = AtomicU32::new(0);
+    let result = runner.run(&case(), |case| {
+        let n = counter.fetch_add(1, Ordering::SeqCst);
+        runtime.block_on(run_case(&app, case, n));
+        Ok(())
+    });
+    if let Err(err) = result {
+        panic!("{err}");
+    }
+}
+
+#[test]
+fn every_documented_operation_has_a_request_builder() {
+    let target = Tenant {
+        id: ats_core::ids::OrganizationId::new(),
+        slug: "target".to_owned(),
+        units: vec![world::Unit {
+            id: ats_core::ids::BusinessUnitId::new(),
+            archived: false,
+            external: false,
+        }],
+        users: vec![world::User {
+            id: ats_core::ids::UserId::new(),
+            email: "t@example.com".to_owned(),
+            role: ats_core::auth::OrgRole::Owner,
+            memberships: Default::default(),
+        }],
+    };
+    let missing: Vec<_> = documented_operations()
+        .into_iter()
+        .filter(|(method, path)| plans(method, path, &target, 0).is_none())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "operations without a request builder: {missing:?}"
+    );
+}

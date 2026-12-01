@@ -5,8 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use ats_core::auth::OrgRole;
-use ats_core::auth::permissions::{OrgPermission, UnitPermission};
+use ats_core::auth::permissions::OrgPermission;
 use ats_core::auth::sign_in::{SignInAttempt, SignInError, SignInService};
 use ats_core::extensions::Edition;
 use ats_core::repo;
@@ -26,6 +25,8 @@ use crate::auth::{
 };
 use crate::error::{ApiError, ApiJson, ProblemDetails};
 use crate::request_id::RequestId;
+use crate::routes::business_units::distance_name;
+use crate::routes::roles::{edition_name, org_role_name, unit_role_name};
 
 /// Sign-in credentials.
 #[derive(Deserialize, ToSchema)]
@@ -72,7 +73,7 @@ pub enum BusinessUnitRoleName {
 }
 
 /// A distance unit.
-#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DistanceUnitName {
     Km,
@@ -244,7 +245,7 @@ pub async fn create_session(
         trace_id,
         "security event"
     );
-    let ctx = AuthContext::for_session(principal, state.pool.clone());
+    let ctx = AuthContext::for_session(principal, state.pool.clone()).await?;
     let me = load_me(&ctx, state.extensions.edition).await?;
     let mut response = (StatusCode::OK, axum::Json(me)).into_response();
     let headers = response.headers_mut();
@@ -321,7 +322,8 @@ pub async fn get_me(State(state): State<AppState>, ctx: AuthContext) -> Result<R
     Ok(response)
 }
 
-/// Reads `Me` in the caller's tenant transaction.
+/// Reads `Me` in the caller's tenant transaction: the units the caller can read (archived ones
+/// only with `business_units.manage`), with the membership role and the permissions held in each.
 async fn load_me(ctx: &AuthContext, edition: Edition) -> Result<Me, ApiError> {
     let session = *ctx.session();
     let mut tx = ctx.tenant_tx().await?;
@@ -331,63 +333,54 @@ async fn load_me(ctx: &AuthContext, edition: Edition) -> Result<Me, ApiError> {
     let user = repo::users::get(&mut tx, session.user_id)
         .await?
         .ok_or(ApiError::Unauthenticated)?;
-    let org_permissions = OrgPermission::granted_to(user.org_role);
-    let sees_archived = org_permissions.contains(&OrgPermission::BusinessUnitsManage);
-    let units = repo::business_units::list(&mut tx, sees_archived).await?;
+    let permissions = ctx.permissions();
+    let sees_archived = permissions.has(OrgPermission::BusinessUnitsManage);
+    let units =
+        repo::business_units::list(&mut tx, &ctx.visible_business_units(), sees_archived).await?;
     tx.commit().await?;
 
-    let unit_permissions: Vec<String> = UnitPermission::granted_everywhere_to(user.org_role)
-        .into_iter()
-        .map(|p| p.as_str().to_owned())
+    let unit_grants = units
+        .iter()
+        .map(|unit| {
+            (
+                unit.id.to_string(),
+                permissions
+                    .in_unit(unit.id)
+                    .into_iter()
+                    .map(|p| p.as_str().to_owned())
+                    .collect(),
+            )
+        })
         .collect();
-    let (business_units, unit_grants): (Vec<_>, BTreeMap<_, _>) = if unit_permissions.is_empty() {
-        (Vec::new(), BTreeMap::new())
-    } else {
-        let grants = units
-            .iter()
-            .map(|unit| (unit.id.to_string(), unit_permissions.clone()))
-            .collect();
-        (units, grants)
-    };
     Ok(Me {
-        edition: match edition {
-            Edition::Community => EditionName::Community,
-            Edition::Enterprise => EditionName::Enterprise,
-        },
+        edition: edition_name(edition),
         user: MeUser {
             id: user.id.as_uuid(),
             email: user.email,
             display_name: user.display_name,
-            org_role: match user.org_role {
-                OrgRole::Owner => OrgRoleName::Owner,
-                OrgRole::Admin => OrgRoleName::Admin,
-                OrgRole::Member => OrgRoleName::Member,
-            },
+            org_role: org_role_name(user.org_role),
         },
         organization: MeOrganization {
             id: organization.id.as_uuid(),
             slug: organization.slug,
             name: organization.name,
         },
-        business_units: business_units
+        business_units: units
             .into_iter()
             .map(|unit| MeBusinessUnit {
                 id: unit.id.as_uuid(),
+                role: ctx.memberships.get(&unit.id).copied().map(unit_role_name),
+                archived: unit.is_archived(),
                 name: unit.name,
                 country_code: unit.country_code,
                 currency_code: unit.currency_code,
-                distance_unit: match unit.distance_unit {
-                    ats_core::country_packs::DistanceUnit::Km => DistanceUnitName::Km,
-                    ats_core::country_packs::DistanceUnit::Mi => DistanceUnitName::Mi,
-                },
+                distance_unit: distance_name(unit.distance_unit),
                 is_external_client: unit.is_external_client,
-                archived: unit.archived,
-                role: None,
             })
             .collect(),
         permissions: MePermissions {
-            organization: org_permissions
-                .into_iter()
+            organization: permissions
+                .organization()
                 .map(|p| p.as_str().to_owned())
                 .collect(),
             business_units: unit_grants,
