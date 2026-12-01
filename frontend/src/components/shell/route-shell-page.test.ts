@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type ShellPageSlug, shellPage } from "./route-shell-page";
+import { type ShellPageSlug, settingsPage, shellPage } from "./route-shell-page";
 
 const SLUGS: readonly ShellPageSlug[] = [
   "jobs",
@@ -10,7 +10,6 @@ const SLUGS: readonly ShellPageSlug[] = [
   "inbox",
   "documents",
   "settings.team",
-  "settings.roles",
 ];
 
 describe("shellPage", () => {
@@ -24,7 +23,21 @@ describe("shellPage", () => {
 
   it("puts Workspace pages under the Workspace group and settings pages under Settings", () => {
     expect(shellPage("jobs").meta.groupKey).toBe("nav.groups.workspace");
-    expect(shellPage("settings.roles").meta.groupKey).toBe("nav.settings");
+    expect(shellPage("settings.team").meta.groupKey).toBe("nav.settings");
     expect(shellPage("settings.team").item.to).toBe("/settings/team");
+  });
+});
+
+describe("settingsPage", () => {
+  it("finds the Business units and Roles pages under Settings", () => {
+    expect(settingsPage("nav-settings-business-units")).toMatchObject({
+      item: { to: "/settings/business-units", access: { org: "business_units.manage" } },
+      meta: { titleKey: "nav.settingsBusinessUnits", groupKey: "nav.settings" },
+    });
+    expect(settingsPage("nav-settings-roles").item.access).toEqual({ org: "roles.read" });
+  });
+
+  it("fails for an unknown item", () => {
+    expect(() => settingsPage("nav-settings-unknown")).toThrow("No settings nav item");
   });
 });

@@ -15,7 +15,9 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
 
-import { type NavItem, SETTINGS_NAV, WORKSPACE_NAV } from "./nav-items";
+import { BusinessUnitSwitcher } from "./business-unit-switcher";
+import { type NavItem, SETTINGS_NAV, SETTINGS_SUB_NAV, WORKSPACE_NAV } from "./nav-items";
+import { useCanAccess } from "./use-nav-access";
 
 // The active item gets the Signal Teal indicator (theming rule 7). TanStack Router sets
 // `aria-current="page"` on the active link.
@@ -41,6 +43,10 @@ function NavLink({ item }: { item: NavItem }) {
 
 export function AppSidebar() {
   const { t } = useTranslation();
+  // Pages the user's permissions do not allow are not listed (spec §11 S5 AC 5).
+  const canAccess = useCanAccess();
+  const workspaceNav = WORKSPACE_NAV.filter((item) => canAccess(item.access));
+  const showSettings = SETTINGS_SUB_NAV.some((item) => canAccess(item.access));
 
   return (
     <Sidebar
@@ -50,51 +56,58 @@ export function AppSidebar() {
       mobileTitle={t("shell.navigationLabel")}
       mobileDescription={t("shell.mobileNavigationDescription")}
     >
-      <SidebarHeader className="border-sidebar-border h-13 justify-center border-b px-3 group-data-[collapsible=icon]:px-3">
-        <Link
-          to="/"
-          className="focus-visible:ring-sidebar-ring flex items-center gap-2 rounded-md outline-hidden focus-visible:ring-2"
-          aria-label={t("shell.home")}
-          data-testid="sidebar-home"
-        >
-          <img
-            src="/talvoro-mark-dark.svg"
-            alt=""
-            width={32}
-            height={32}
-            className="size-8 shrink-0 dark:hidden"
-            data-testid="sidebar-mark-light-theme"
-          />
-          <img
-            src="/talvoro-mark-light.svg"
-            alt=""
-            width={32}
-            height={32}
-            className="hidden size-8 shrink-0 dark:block"
-            data-testid="sidebar-mark-dark-theme"
-          />
-          <span className="font-display text-sidebar-foreground text-base font-semibold tracking-tight group-data-[collapsible=icon]:hidden">
-            {t("common.appName")}
-          </span>
-        </Link>
+      <SidebarHeader className="gap-0 p-0">
+        <div className="border-sidebar-border flex h-13 flex-col justify-center border-b px-3">
+          <Link
+            to="/"
+            className="focus-visible:ring-sidebar-ring flex items-center gap-2 rounded-md outline-hidden focus-visible:ring-2"
+            aria-label={t("shell.home")}
+            data-testid="sidebar-home"
+          >
+            <img
+              src="/talvoro-mark-dark.svg"
+              alt=""
+              width={32}
+              height={32}
+              className="size-8 shrink-0 dark:hidden"
+              data-testid="sidebar-mark-light-theme"
+            />
+            <img
+              src="/talvoro-mark-light.svg"
+              alt=""
+              width={32}
+              height={32}
+              className="hidden size-8 shrink-0 dark:block"
+              data-testid="sidebar-mark-dark-theme"
+            />
+            <span className="font-display text-sidebar-foreground text-base font-semibold tracking-tight group-data-[collapsible=icon]:hidden">
+              {t("common.appName")}
+            </span>
+          </Link>
+        </div>
+        <div className="border-sidebar-border border-b p-2 group-data-[collapsible=icon]:px-3">
+          <BusinessUnitSwitcher />
+        </div>
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup className="group-data-[collapsible=icon]:px-3">
           <SidebarGroupLabel className="text-muted-foreground">{t("nav.groups.workspace")}</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {WORKSPACE_NAV.map((item) => (
+              {workspaceNav.map((item) => (
                 <NavLink key={item.testId} item={item} />
               ))}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter className="border-sidebar-border border-t group-data-[collapsible=icon]:px-3">
-        <SidebarMenu>
-          <NavLink item={SETTINGS_NAV} />
-        </SidebarMenu>
-      </SidebarFooter>
+      {showSettings ? (
+        <SidebarFooter className="border-sidebar-border border-t group-data-[collapsible=icon]:px-3">
+          <SidebarMenu>
+            <NavLink item={SETTINGS_NAV} />
+          </SidebarMenu>
+        </SidebarFooter>
+      ) : null}
     </Sidebar>
   );
 }

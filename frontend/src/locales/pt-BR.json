@@ -2,7 +2,258 @@
   "common": {
     "appName": "Talvoro",
     "description": "Recrutamento com IA, de código aberto e com consentimento em primeiro lugar, feito para times globais de engenharia e de pessoas.",
-    "titleTemplate": "{{page}} · Talvoro"
+    "titleTemplate": "{{page}} · Talvoro",
+    "countries": {
+      "AD": "Andorra",
+      "AE": "Emirados Árabes Unidos",
+      "AF": "Afeganistão",
+      "AG": "Antígua e Barbuda",
+      "AI": "Anguila",
+      "AL": "Albânia",
+      "AM": "Armênia",
+      "AO": "Angola",
+      "AQ": "Antártida",
+      "AR": "Argentina",
+      "AS": "Samoa Americana",
+      "AT": "Áustria",
+      "AU": "Austrália",
+      "AW": "Aruba",
+      "AX": "Ilhas Aland",
+      "AZ": "Azerbaijão",
+      "BA": "Bósnia e Herzegovina",
+      "BB": "Barbados",
+      "BD": "Bangladesh",
+      "BE": "Bélgica",
+      "BF": "Burquina Faso",
+      "BG": "Bulgária",
+      "BH": "Barein",
+      "BI": "Burundi",
+      "BJ": "Benin",
+      "BL": "São Bartolomeu",
+      "BM": "Bermudas",
+      "BN": "Brunei",
+      "BO": "Bolívia",
+      "BQ": "Países Baixos Caribenhos",
+      "BR": "Brasil",
+      "BS": "Bahamas",
+      "BT": "Butão",
+      "BV": "Ilha Bouvet",
+      "BW": "Botsuana",
+      "BY": "Bielorrússia",
+      "BZ": "Belize",
+      "CA": "Canadá",
+      "CC": "Ilhas Cocos (Keeling)",
+      "CD": "Congo - Kinshasa",
+      "CF": "República Centro-Africana",
+      "CG": "República do Congo",
+      "CH": "Suíça",
+      "CI": "Costa do Marfim",
+      "CK": "Ilhas Cook",
+      "CL": "Chile",
+      "CM": "Camarões",
+      "CN": "China",
+      "CO": "Colômbia",
+      "CR": "Costa Rica",
+      "CU": "Cuba",
+      "CV": "Cabo Verde",
+      "CW": "Curaçao",
+      "CX": "Ilha Christmas",
+      "CY": "Chipre",
+      "CZ": "Tchéquia",
+      "DE": "Alemanha",
+      "DJ": "Djibuti",
+      "DK": "Dinamarca",
+      "DM": "Dominica",
+      "DO": "República Dominicana",
+      "DZ": "Argélia",
+      "EC": "Equador",
+      "EE": "Estônia",
+      "EG": "Egito",
+      "EH": "Saara Ocidental",
+      "ER": "Eritreia",
+      "ES": "Espanha",
+      "ET": "Etiópia",
+      "FI": "Finlândia",
+      "FJ": "Fiji",
+      "FK": "Ilhas Malvinas",
+      "FM": "Micronésia",
+      "FO": "Ilhas Faroé",
+      "FR": "França",
+      "GA": "Gabão",
+      "GB": "Reino Unido",
+      "GD": "Granada",
+      "GE": "Geórgia",
+      "GF": "Guiana Francesa",
+      "GG": "Guernsey",
+      "GH": "Gana",
+      "GI": "Gibraltar",
+      "GL": "Groenlândia",
+      "GM": "Gâmbia",
+      "GN": "Guiné",
+      "GP": "Guadalupe",
+      "GQ": "Guiné Equatorial",
+      "GR": "Grécia",
+      "GS": "Ilhas Geórgia do Sul e Sandwich do Sul",
+      "GT": "Guatemala",
+      "GU": "Guam",
+      "GW": "Guiné-Bissau",
+      "GY": "Guiana",
+      "HK": "Hong Kong, RAE da China",
+      "HM": "Ilhas Heard e McDonald",
+      "HN": "Honduras",
+      "HR": "Croácia",
+      "HT": "Haiti",
+      "HU": "Hungria",
+      "ID": "Indonésia",
+      "IE": "Irlanda",
+      "IL": "Israel",
+      "IM": "Ilha de Man",
+      "IN": "Índia",
+      "IO": "Território Britânico do Oceano Índico",
+      "IQ": "Iraque",
+      "IR": "Irã",
+      "IS": "Islândia",
+      "IT": "Itália",
+      "JE": "Jersey",
+      "JM": "Jamaica",
+      "JO": "Jordânia",
+      "JP": "Japão",
+      "KE": "Quênia",
+      "KG": "Quirguistão",
+      "KH": "Camboja",
+      "KI": "Quiribati",
+      "KM": "Comores",
+      "KN": "São Cristóvão e Névis",
+      "KP": "Coreia do Norte",
+      "KR": "Coreia do Sul",
+      "KW": "Kuwait",
+      "KY": "Ilhas Cayman",
+      "KZ": "Cazaquistão",
+      "LA": "Laos",
+      "LB": "Líbano",
+      "LC": "Santa Lúcia",
+      "LI": "Liechtenstein",
+      "LK": "Sri Lanka",
+      "LR": "Libéria",
+      "LS": "Lesoto",
+      "LT": "Lituânia",
+      "LU": "Luxemburgo",
+      "LV": "Letônia",
+      "LY": "Líbia",
+      "MA": "Marrocos",
+      "MC": "Mônaco",
+      "MD": "Moldávia",
+      "ME": "Montenegro",
+      "MF": "São Martinho",
+      "MG": "Madagascar",
+      "MH": "Ilhas Marshall",
+      "MK": "Macedônia do Norte",
+      "ML": "Mali",
+      "MM": "Mianmar (Birmânia)",
+      "MN": "Mongólia",
+      "MO": "Macau, RAE da China",
+      "MP": "Ilhas Marianas do Norte",
+      "MQ": "Martinica",
+      "MR": "Mauritânia",
+      "MS": "Montserrat",
+      "MT": "Malta",
+      "MU": "Maurício",
+      "MV": "Maldivas",
+      "MW": "Malaui",
+      "MX": "México",
+      "MY": "Malásia",
+      "MZ": "Moçambique",
+      "NA": "Namíbia",
+      "NC": "Nova Caledônia",
+      "NE": "Níger",
+      "NF": "Ilha Norfolk",
+      "NG": "Nigéria",
+      "NI": "Nicarágua",
+      "NL": "Países Baixos",
+      "NO": "Noruega",
+      "NP": "Nepal",
+      "NR": "Nauru",
+      "NU": "Niue",
+      "NZ": "Nova Zelândia",
+      "OM": "Omã",
+      "PA": "Panamá",
+      "PE": "Peru",
+      "PF": "Polinésia Francesa",
+      "PG": "Papua-Nova Guiné",
+      "PH": "Filipinas",
+      "PK": "Paquistão",
+      "PL": "Polônia",
+      "PM": "São Pedro e Miquelão",
+      "PN": "Ilhas Pitcairn",
+      "PR": "Porto Rico",
+      "PS": "Territórios palestinos",
+      "PT": "Portugal",
+      "PW": "Palau",
+      "PY": "Paraguai",
+      "QA": "Catar",
+      "RE": "Reunião",
+      "RO": "Romênia",
+      "RS": "Sérvia",
+      "RU": "Rússia",
+      "RW": "Ruanda",
+      "SA": "Arábia Saudita",
+      "SB": "Ilhas Salomão",
+      "SC": "Seicheles",
+      "SD": "Sudão",
+      "SE": "Suécia",
+      "SG": "Singapura",
+      "SH": "Santa Helena",
+      "SI": "Eslovênia",
+      "SJ": "Svalbard e Jan Mayen",
+      "SK": "Eslováquia",
+      "SL": "Serra Leoa",
+      "SM": "San Marino",
+      "SN": "Senegal",
+      "SO": "Somália",
+      "SR": "Suriname",
+      "SS": "Sudão do Sul",
+      "ST": "São Tomé e Príncipe",
+      "SV": "El Salvador",
+      "SX": "Sint Maarten",
+      "SY": "Síria",
+      "SZ": "Essuatíni",
+      "TC": "Ilhas Turcas e Caicos",
+      "TD": "Chade",
+      "TF": "Territórios Franceses do Sul",
+      "TG": "Togo",
+      "TH": "Tailândia",
+      "TJ": "Tadjiquistão",
+      "TK": "Tokelau",
+      "TL": "Timor-Leste",
+      "TM": "Turcomenistão",
+      "TN": "Tunísia",
+      "TO": "Tonga",
+      "TR": "Turquia",
+      "TT": "Trinidad e Tobago",
+      "TV": "Tuvalu",
+      "TW": "Taiwan",
+      "TZ": "Tanzânia",
+      "UA": "Ucrânia",
+      "UG": "Uganda",
+      "UM": "Ilhas Menores Distantes dos EUA",
+      "US": "Estados Unidos",
+      "UY": "Uruguai",
+      "UZ": "Uzbequistão",
+      "VA": "Cidade do Vaticano",
+      "VC": "São Vicente e Granadinas",
+      "VE": "Venezuela",
+      "VG": "Ilhas Virgens Britânicas",
+      "VI": "Ilhas Virgens Americanas",
+      "VN": "Vietnã",
+      "VU": "Vanuatu",
+      "WF": "Wallis e Futuna",
+      "WS": "Samoa",
+      "YE": "Iêmen",
+      "YT": "Mayotte",
+      "ZA": "África do Sul",
+      "ZM": "Zâmbia",
+      "ZW": "Zimbábue"
+    }
   },
   "nav": {
     "groups": {
@@ -17,7 +268,8 @@
     "documents": "Documentos",
     "settings": "Configurações",
     "settingsTeam": "Equipe",
-    "settingsRoles": "Papéis"
+    "settingsRoles": "Papéis",
+    "settingsBusinessUnits": "Unidades de negócio"
   },
   "shell": {
     "home": "Início do Talvoro",
@@ -39,12 +291,28 @@
       "signOut": "Sair",
       "signingOut": "Saindo…",
       "signOutFailed": "Não foi possível sair. Tente novamente."
+    },
+    "businessUnitSwitcher": {
+      "label": "Unidade de negócio",
+      "trigger": "Unidade de negócio: {{name}}. Trocar de unidade de negócio",
+      "menuLabel": "Trocar de unidade de negócio",
+      "none": "Nenhuma unidade de negócio"
     }
   },
   "overview": {
     "empty": {
       "title": "Boas-vindas ao Talvoro",
       "description": "Sua área de recrutamento está pronta. Vagas, candidatos e entrevistas vão aparecer aqui."
+    },
+    "unit": {
+      "title": "Unidade de negócio ativa",
+      "description": "A unidade escolhida na barra lateral. O país dela define a moeda e a unidade de distância.",
+      "name": "Nome",
+      "country": "País",
+      "currency": "Moeda",
+      "distance": "Unidade de distância",
+      "externalClient": "Cliente externo",
+      "none": "Você ainda não faz parte de nenhuma unidade de negócio. Peça a um proprietário ou administrador para incluir você em uma."
     }
   },
   "jobs": {
@@ -92,9 +360,175 @@
       }
     },
     "roles": {
-      "empty": {
-        "title": "Nenhum papel ainda",
-        "description": "Os papéis definem o que cada membro da equipe pode ver e fazer."
+      "description": "O que cada papel pode fazer. Os papéis são fixos e não podem ser alterados aqui.",
+      "loading": "Carregando papéis",
+      "loadFailed": "Não foi possível carregar os papéis.",
+      "retry": "Tentar novamente",
+      "permission": "Permissão",
+      "scopes": {
+        "organization": "Organização",
+        "business_unit": "Unidade de negócio"
+      },
+      "groups": {
+        "organization": "Papéis na organização",
+        "businessUnit": "Papéis na unidade de negócio"
+      },
+      "roleNames": {
+        "owner": "Proprietário",
+        "admin": "Administrador",
+        "member": "Membro",
+        "recruiter": "Recrutador",
+        "hiring_manager": "Gestor da vaga",
+        "interviewer": "Entrevistador",
+        "client_reviewer": "Revisor do cliente"
+      },
+      "enterprise": "Enterprise Edition",
+      "enterpriseUnavailable": "Somente Enterprise",
+      "enterpriseNote": "Revisor do cliente é um papel da Enterprise Edition.",
+      "enterpriseUnavailableNote": "Revisor do cliente é um papel da Enterprise Edition. Esta instalação usa a Community Edition, então ele não pode ser atribuído.",
+      "granted": "Concedida",
+      "notGranted": "Não concedida",
+      "permissions": {
+        "organization": {
+          "read": "Ver a organização",
+          "manage": "Gerenciar a organização"
+        },
+        "owners": {
+          "manage": "Gerenciar proprietários"
+        },
+        "users": {
+          "read": "Ver o diretório da equipe",
+          "manage": "Gerenciar usuários"
+        },
+        "business_units": {
+          "manage": "Gerenciar unidades de negócio"
+        },
+        "roles": {
+          "read": "Ver papéis"
+        },
+        "api_keys": {
+          "manage": "Gerenciar chaves de API"
+        },
+        "llm_credentials": {
+          "manage": "Gerenciar o provedor de IA"
+        },
+        "business_unit": {
+          "read": "Ver a unidade de negócio"
+        },
+        "jobs": {
+          "read": "Ver vagas",
+          "manage": "Gerenciar vagas"
+        },
+        "candidates": {
+          "read": "Ver candidatos",
+          "manage": "Gerenciar candidatos",
+          "pii": {
+            "read": "Ver dados pessoais de candidatos"
+          }
+        },
+        "interviews": {
+          "feedback": {
+            "write": "Registrar avaliação de entrevista"
+          }
+        }
+      }
+    },
+    "businessUnits": {
+      "description": "Subsidiárias, escritórios em outros países e clientes externos. Cada unidade tem país, moeda e unidade de distância próprios.",
+      "create": "Nova unidade de negócio",
+      "loading": "Carregando unidades de negócio",
+      "loadFailed": "Não foi possível carregar as unidades de negócio.",
+      "retry": "Tentar novamente",
+      "columns": {
+        "name": "Nome",
+        "country": "País",
+        "taxId": "Identificação fiscal",
+        "currency": "Moeda",
+        "distance": "Distância",
+        "status": "Situação",
+        "actions": "Ações"
+      },
+      "status": {
+        "active": "Ativa",
+        "archived": "Arquivada"
+      },
+      "externalClient": "Cliente externo",
+      "noTaxId": "Nenhuma",
+      "actions": {
+        "edit": "Editar {{name}}",
+        "archive": "Arquivar {{name}}",
+        "unarchive": "Desarquivar {{name}}"
+      },
+      "form": {
+        "createTitle": "Nova unidade de negócio",
+        "createDescription": "A moeda e a unidade de distância começam com os padrões do país. Você pode alterá-las.",
+        "editTitle": "Editar unidade de negócio",
+        "editDescription": "Ao trocar o país, a identificação fiscal é verificada de novo. A moeda e a unidade de distância não mudam.",
+        "name": "Nome",
+        "country": "País",
+        "countryPlaceholder": "Selecione um país",
+        "taxIdHint": "Opcional.",
+        "currency": "Moeda",
+        "currencyHint": "Código ISO 4217 de três letras, como BRL.",
+        "distance": "Unidade de distância",
+        "externalClient": "Cliente externo",
+        "externalClientHint": "Uma empresa cliente para a qual uma agência de RPO recruta.",
+        "cancel": "Cancelar",
+        "create": "Criar",
+        "save": "Salvar",
+        "saving": "Salvando"
+      },
+      "distanceUnits": {
+        "km": "Quilômetros (km)",
+        "mi": "Milhas (mi)"
+      },
+      "taxIdKinds": {
+        "ein": "EIN",
+        "vat": "Número de IVA",
+        "cnpj": "CNPJ",
+        "tax_id": "Identificação fiscal"
+      },
+      "validation": {
+        "nameRequired": "Informe um nome.",
+        "nameTooLong": "Use até 120 caracteres.",
+        "countryRequired": "Selecione um país.",
+        "currencyFormat": "Informe um código de moeda de três letras, como BRL."
+      },
+      "serverErrors": {
+        "invalid": "Verifique este campo.",
+        "name": {
+          "invalid_length": "Use de 1 a 120 caracteres."
+        },
+        "country_code": {
+          "unknown": "Este país não é aceito."
+        },
+        "currency_code": {
+          "unknown": "Este código de moeda não existe."
+        },
+        "tax_id": {
+          "unsupported_kind": "Este país não tem uma identificação fiscal de empresa aceita aqui.",
+          "invalid_format": "Esta identificação fiscal não segue o formato do país.",
+          "invalid_checksum": "Os dígitos verificadores desta identificação fiscal estão errados.",
+          "invalid_value": "Esta identificação fiscal não é um número válido."
+        }
+      },
+      "errors": {
+        "nameTaken": "Outra unidade de negócio ativa já usa este nome.",
+        "updateConflict": "Outra unidade ativa já usa este nome, ou esta unidade ainda tem revisores do cliente.",
+        "lastActive": "Não é possível arquivar a última unidade de negócio ativa.",
+        "failed": "Não foi possível salvar a alteração. Tente novamente."
+      },
+      "archiveDialog": {
+        "title": "Arquivar {{name}}?",
+        "description": "Unidades arquivadas saem do seletor de unidades de negócio e não aceitam novos membros. Os dados delas são mantidos.",
+        "confirm": "Arquivar",
+        "cancel": "Cancelar"
+      },
+      "unarchiveDialog": {
+        "title": "Desarquivar {{name}}?",
+        "description": "A unidade volta ao seletor de unidades de negócio e pode receber novos membros.",
+        "confirm": "Desarquivar",
+        "cancel": "Cancelar"
       }
     }
   },
@@ -145,6 +579,12 @@
       "title": "O Talvoro não está acessível",
       "description": "Não foi possível verificar sua sessão. Verifique sua conexão e tente novamente.",
       "retry": "Tentar novamente"
+    },
+    "forbidden": {
+      "title": "Acesso negado",
+      "description": "Seu papel não permite abrir esta página. Peça acesso a um proprietário ou administrador, se precisar.",
+      "status": "Erro 403",
+      "backHome": "Ir para a Visão geral"
     }
   },
   "theme": {

@@ -1,11 +1,21 @@
+import type { ReactNode } from "react";
+
 type PageHeaderProps = {
   title: string;
+  /** One sentence under the heading that says what the page is for. */
+  description?: string;
+  /** The page's main actions, aligned with the heading. */
+  actions?: ReactNode;
 };
 
-export function PageHeader({ title }: PageHeaderProps) {
+export function PageHeader({ title, description, actions }: PageHeaderProps) {
   return (
-    <header className="mb-6">
-      <h1 className="font-display text-foreground text-2xl font-semibold tracking-tight">{title}</h1>
+    <header className="mb-6 flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
+      <div className="flex min-w-0 flex-col gap-1">
+        <h1 className="font-display text-foreground text-2xl font-semibold tracking-tight">{title}</h1>
+        {description ? <p className="text-muted-foreground max-w-2xl text-sm">{description}</p> : null}
+      </div>
+      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
     </header>
   );
 }

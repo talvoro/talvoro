@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
   Briefcase,
+  Building2,
   CalendarClock,
   FileText,
   Inbox,
@@ -12,6 +13,8 @@ import {
   UsersRound,
 } from "lucide-react";
 
+import type { PageAccess } from "@/lib/access";
+
 type NavLabelKey = `nav.${
   | "overview"
   | "jobs"
@@ -22,6 +25,7 @@ type NavLabelKey = `nav.${
   | "documents"
   | "settings"
   | "settingsTeam"
+  | "settingsBusinessUnits"
   | "settingsRoles"}`;
 
 export type NavItem = {
@@ -30,20 +34,47 @@ export type NavItem = {
   to: string;
   testId: string;
   icon: LucideIcon;
+  /**
+   * The permission the page needs (spec §6.2): navigation hides the item without it, and a direct
+   * visit shows the `403` page. A unit permission is checked in the active business unit. No
+   * `access` means every signed-in user may open the page.
+   */
+  access?: PageAccess;
 };
 
-/** Workspace routes, in sidebar order (spec section 4). */
+/** Workspace routes, in sidebar order (spec section 4). Overview, Inbox, and Documents need no permission yet. */
 export const WORKSPACE_NAV: readonly NavItem[] = [
   { labelKey: "nav.overview", to: "/", testId: "nav-overview", icon: LayoutGrid },
-  { labelKey: "nav.jobs", to: "/jobs", testId: "nav-jobs", icon: Briefcase },
-  { labelKey: "nav.candidates", to: "/candidates", testId: "nav-candidates", icon: Users },
-  { labelKey: "nav.pipeline", to: "/pipeline", testId: "nav-pipeline", icon: KanbanSquare },
-  { labelKey: "nav.interviews", to: "/interviews", testId: "nav-interviews", icon: CalendarClock },
+  { labelKey: "nav.jobs", to: "/jobs", testId: "nav-jobs", icon: Briefcase, access: { unit: "jobs.read" } },
+  {
+    labelKey: "nav.candidates",
+    to: "/candidates",
+    testId: "nav-candidates",
+    icon: Users,
+    access: { unit: "candidates.read" },
+  },
+  {
+    labelKey: "nav.pipeline",
+    to: "/pipeline",
+    testId: "nav-pipeline",
+    icon: KanbanSquare,
+    access: { unit: "candidates.read" },
+  },
+  {
+    labelKey: "nav.interviews",
+    to: "/interviews",
+    testId: "nav-interviews",
+    icon: CalendarClock,
+    access: { unit: "interviews.feedback.write" },
+  },
   { labelKey: "nav.inbox", to: "/inbox", testId: "nav-inbox", icon: Inbox },
   { labelKey: "nav.documents", to: "/documents", testId: "nav-documents", icon: FileText },
 ];
 
-/** The sidebar Settings link; `/settings` redirects to its first sub-page (AC-R3). */
+/**
+ * The sidebar Settings link; `/settings` redirects to the first sub-page the user may open (AC-R3).
+ * It is shown when the user may open at least one sub-page.
+ */
 export const SETTINGS_NAV: NavItem = {
   labelKey: "nav.settings",
   to: "/settings",
@@ -51,8 +82,27 @@ export const SETTINGS_NAV: NavItem = {
   icon: Settings,
 };
 
-/** Settings sub-pages, in sub-nav order (spec section 4). */
+/** Settings sub-pages, in sub-nav order (spec section 4), with the permission each needs (spec §6.2). */
 export const SETTINGS_SUB_NAV: readonly NavItem[] = [
-  { labelKey: "nav.settingsTeam", to: "/settings/team", testId: "nav-settings-team", icon: UsersRound },
-  { labelKey: "nav.settingsRoles", to: "/settings/roles", testId: "nav-settings-roles", icon: ShieldCheck },
+  {
+    labelKey: "nav.settingsTeam",
+    to: "/settings/team",
+    testId: "nav-settings-team",
+    icon: UsersRound,
+    access: { org: "users.read" },
+  },
+  {
+    labelKey: "nav.settingsBusinessUnits",
+    to: "/settings/business-units",
+    testId: "nav-settings-business-units",
+    icon: Building2,
+    access: { org: "business_units.manage" },
+  },
+  {
+    labelKey: "nav.settingsRoles",
+    to: "/settings/roles",
+    testId: "nav-settings-roles",
+    icon: ShieldCheck,
+    access: { org: "roles.read" },
+  },
 ];

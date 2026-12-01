@@ -1,0 +1,50 @@
+import type { ParseKeys } from "i18next";
+import { z } from "zod";
+
+import { type BusinessUnit, DISTANCE_UNITS } from "@/lib/business-units";
+
+/**
+ * The business unit form (spec §5.2, §7.6). The browser checks what it can without the Country
+ * Pack (presence, length, the currency code's shape); the API validates the tax ID and the codes
+ * and answers with error codes the form translates. Messages are translation keys.
+ */
+export const businessUnitSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, { error: "settings.businessUnits.validation.nameRequired" satisfies ParseKeys })
+    .max(120, { error: "settings.businessUnits.validation.nameTooLong" satisfies ParseKeys }),
+  country_code: z.string().min(1, { error: "settings.businessUnits.validation.countryRequired" satisfies ParseKeys }),
+  tax_id: z.string().trim(),
+  currency_code: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{3}$/, { error: "settings.businessUnits.validation.currencyFormat" satisfies ParseKeys }),
+  distance_unit: z.enum(DISTANCE_UNITS),
+  is_external_client: z.boolean(),
+});
+
+export type BusinessUnitFormInput = z.input<typeof businessUnitSchema>;
+export type BusinessUnitFormValues = z.output<typeof businessUnitSchema>;
+
+export const EMPTY_BUSINESS_UNIT_FORM: BusinessUnitFormInput = {
+  name: "",
+  country_code: "",
+  tax_id: "",
+  currency_code: "",
+  distance_unit: "km",
+  is_external_client: false,
+};
+
+/** The form's starting values for an existing unit. */
+export function formValuesOf(unit: BusinessUnit): BusinessUnitFormInput {
+  return {
+    name: unit.name,
+    country_code: unit.country_code,
+    tax_id: unit.tax_id ?? "",
+    currency_code: unit.currency_code,
+    distance_unit: unit.distance_unit,
+    is_external_client: unit.is_external_client,
+  };
+}

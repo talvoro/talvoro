@@ -1,4 +1,4 @@
-import i18next from "i18next";
+import i18next, { type ParseKeys } from "i18next";
 import { initReactI18next } from "react-i18next";
 
 import enUS from "@/locales/en-US.json";
@@ -49,3 +49,12 @@ i18n.on("languageChanged", (language) => {
   }
   writePreference(STORAGE_KEYS.locale, language);
 });
+
+/**
+ * Whether `key` names a string of the active bundles, so a key built from API data (a permission
+ * ID, an error code, a country code) can be passed to `t` without a cast. Unknown keys are checked
+ * here instead of being reported as missing.
+ */
+export function isTranslationKey(instance: Pick<typeof i18n, "exists" | "t">, key: string): key is ParseKeys {
+  return instance.exists(key) && typeof instance.t(key as ParseKeys, { returnObjects: true }) === "string";
+}

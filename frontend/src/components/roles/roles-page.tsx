@@ -1,0 +1,187 @@
+import { useQuery } from "@tanstack/react-query";
+
+import { Check, Minus } from "lucide-react";
+import { useTranslation } from "react-i18next";
+
+import { PageHeader } from "@/components/shell/page-header";
+import { QueryError, QueryLoading } from "@/components/shell/query-status";
+import { Badge } from "@/components/ui/badge";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useMe } from "@/lib/access";
+import type { components } from "@/lib/api-types.gen";
+import { type RoleMatrix, rolesQueryOptions } from "@/lib/business-units";
+import { isTranslationKey } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+
+type OrgRole = components["schemas"]["OrgRoleName"];
+type UnitRole = components["schemas"]["BusinessUnitRoleName"];
+type Edition = components["schemas"]["EditionName"];
+type Permission = RoleMatrix["permissions"][number];
+
+/** A permission ID the bundles do not name yet: shown as it is, as data, not as app copy. */
+const USER_CONTENT = { "data-user-content": "", translate: "no" } as const;
+
+/** One column of the matrix: an organization role or a business unit role. */
+type RoleColumn =
+  | { kind: "organization"; id: OrgRole; enterprise: false }
+  | { kind: "business_unit"; id: UnitRole; enterprise: boolean };
+
+function columnsOf(matrix: RoleMatrix): RoleColumn[] {
+  return [
+    ...matrix.organization_roles.map((role): RoleColumn => ({ kind: "organization", id: role.id, enterprise: false })),
+    ...matrix.business_unit_roles.map(
+      (role): RoleColumn => ({ kind: "business_unit", id: role.id, enterprise: role.edition === "enterprise" }),
+    ),
+  ];
+}
+
+function isGranted(permission: Permission, column: RoleColumn): boolean {
+  return column.kind === "organization"
+    ? permission.organization_roles.includes(column.id)
+    : permission.business_unit_roles.includes(column.id);
+}
+
+/** The Enterprise mark of `client_reviewer` (spec §11 S5 AC 4), worded for this installation's edition. */
+function EnterpriseBadge({ edition, roleId }: { edition: Edition; roleId: string }) {
+  const { t } = useTranslation();
+
+  return (
+    <Badge
+      variant="outline"
+      className="text-muted-foreground font-normal"
+      data-testid={`role-enterprise-badge-${roleId}`}
+      data-edition={edition}
+    >
+      {edition === "community" ? t("settings.roles.enterpriseUnavailable") : t("settings.roles.enterprise")}
+    </Badge>
+  );
+}
+
+function PermissionName({ id }: { id: string }) {
+  const { t, i18n } = useTranslation();
+  const key = `settings.roles.permissions.${id}`;
+  if (isTranslationKey(i18n, key)) {
+    return <span>{t(key)}</span>;
+  }
+  return (
+    <span className="font-mono text-xs" {...USER_CONTENT}>
+      {id}
+    </span>
+  );
+}
+
+function RoleMatrixTable({ matrix, edition }: { matrix: RoleMatrix; edition: Edition }) {
+  const { t } = useTranslation();
+  const columns = columnsOf(matrix);
+  const orgCount = matrix.organization_roles.length;
+  const unitCount = matrix.business_unit_roles.length;
+  const hasEnterpriseRole = columns.some((column) => column.enterprise);
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="bg-card rounded-md border">
+        <Table data-testid="roles-matrix">
+          <TableHeader>
+            <TableRow>
+              <TableHead rowSpan={2} scope="col" className="align-bottom">
+                {t("settings.roles.permission")}
+              </TableHead>
+              <TableHead colSpan={orgCount} scope="colgroup" className="border-l text-center whitespace-normal">
+                {t("settings.roles.groups.organization")}
+              </TableHead>
+              <TableHead colSpan={unitCount} scope="colgroup" className="border-l text-center whitespace-normal">
+                {t("settings.roles.groups.businessUnit")}
+              </TableHead>
+            </TableRow>
+            <TableRow>
+              {columns.map((column, index) => (
+                <TableHead
+                  key={column.id}
+                  scope="col"
+                  data-testid={`role-column-${column.id}`}
+                  className={cn(
+                    "h-auto py-2 text-center align-bottom",
+                    (index === 0 || index === orgCount) && "border-l",
+                  )}
+                >
+                  <div className="flex flex-col items-center gap-1">
+                    <span>{t(`settings.roles.roleNames.${column.id}`)}</span>
+                    {column.enterprise ? <EnterpriseBadge edition={edition} roleId={column.id} /> : null}
+                  </div>
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {matrix.permissions.map((permission) => (
+              <TableRow key={permission.id} data-testid={`role-permission-${permission.id}`}>
+                <TableCell className="min-w-40 whitespace-normal">
+                  <div className="flex flex-col gap-0.5">
+                    <PermissionName id={permission.id} />
+                    <span className="text-muted-foreground text-xs">
+                      {t(`settings.roles.scopes.${permission.scope}`)}
+                    </span>
+                  </div>
+                </TableCell>
+                {columns.map((column, index) => {
+                  const granted = isGranted(permission, column);
+                  return (
+                    <TableCell
+                      key={column.id}
+                      data-testid={`role-cell-${permission.id}-${column.id}`}
+                      data-granted={granted}
+                      className={cn("px-1.5 text-center", (index === 0 || index === orgCount) && "border-l")}
+                    >
+                      {granted ? (
+                        <Check size={16} strokeWidth={1.75} aria-hidden="true" className="text-foreground inline" />
+                      ) : (
+                        <Minus
+                          size={16}
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                          className="text-muted-foreground inline"
+                        />
+                      )}
+                      <span className="sr-only">
+                        {granted ? t("settings.roles.granted") : t("settings.roles.notGranted")}
+                      </span>
+                    </TableCell>
+                  );
+                })}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+      {hasEnterpriseRole ? (
+        <p data-testid="roles-enterprise-note" className="text-muted-foreground text-xs">
+          {edition === "community" ? t("settings.roles.enterpriseUnavailableNote") : t("settings.roles.enterpriseNote")}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** The read-only role matrix of `GET /v1/roles` (spec §11 S5 AC 4). */
+export function RolesPage() {
+  const { t } = useTranslation();
+  const me = useMe();
+  const roles = useQuery(rolesQueryOptions());
+
+  return (
+    <div data-testid="page-settings-roles" className="flex flex-col">
+      <PageHeader title={t("nav.settingsRoles")} description={t("settings.roles.description")} />
+      {roles.isPending ? <QueryLoading testId="roles-loading" label={t("settings.roles.loading")} /> : null}
+      {roles.isError ? (
+        <QueryError
+          error={roles.error}
+          testId="roles-error"
+          message={t("settings.roles.loadFailed")}
+          retryLabel={t("settings.roles.retry")}
+          onRetry={() => void roles.refetch()}
+        />
+      ) : null}
+      {roles.data && me ? <RoleMatrixTable matrix={roles.data} edition={me.edition} /> : null}
+    </div>
+  );
+}

@@ -24,6 +24,7 @@ import { Route as AuthIndexRouteImport } from './routes/auth/index'
 import { Route as AuthForgotPasswordRouteImport } from './routes/auth/forgot-password'
 import { Route as AuthSignInRouteImport } from './routes/auth/sign-in'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
+import { Route as AppSettingsBusinessUnitsRouteImport } from './routes/_app/settings/business-units'
 import { Route as AppSettingsRolesRouteImport } from './routes/_app/settings/roles'
 import { Route as AppSettingsTeamRouteImport } from './routes/_app/settings/team'
 
@@ -101,6 +102,12 @@ const AppSettingsIndexRoute = AppSettingsIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppSettingsRouteRoute,
 } as any)
+const AppSettingsBusinessUnitsRoute =
+  AppSettingsBusinessUnitsRouteImport.update({
+    id: '/business-units',
+    path: '/business-units',
+    getParentRoute: () => AppSettingsRouteRoute,
+  } as any)
 const AppSettingsRolesRoute = AppSettingsRolesRouteImport.update({
   id: '/roles',
   path: '/roles',
@@ -126,6 +133,7 @@ export interface FileRoutesByFullPath {
   '/auth/forgot-password': typeof AuthForgotPasswordRoute
   '/auth/sign-in': typeof AuthSignInRoute
   '/auth/': typeof AuthIndexRoute
+  '/settings/business-units': typeof AppSettingsBusinessUnitsRoute
   '/settings/roles': typeof AppSettingsRolesRoute
   '/settings/team': typeof AppSettingsTeamRoute
   '/settings/': typeof AppSettingsIndexRoute
@@ -142,6 +150,7 @@ export interface FileRoutesByTo {
   '/auth/sign-in': typeof AuthSignInRoute
   '/': typeof AppIndexRoute
   '/auth': typeof AuthIndexRoute
+  '/settings/business-units': typeof AppSettingsBusinessUnitsRoute
   '/settings/roles': typeof AppSettingsRolesRoute
   '/settings/team': typeof AppSettingsTeamRoute
   '/settings': typeof AppSettingsIndexRoute
@@ -162,6 +171,7 @@ export interface FileRoutesById {
   '/auth/sign-in': typeof AuthSignInRoute
   '/_app/': typeof AppIndexRoute
   '/auth/': typeof AuthIndexRoute
+  '/_app/settings/business-units': typeof AppSettingsBusinessUnitsRoute
   '/_app/settings/roles': typeof AppSettingsRolesRoute
   '/_app/settings/team': typeof AppSettingsTeamRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
@@ -182,6 +192,7 @@ export interface FileRouteTypes {
     | '/auth/forgot-password'
     | '/auth/sign-in'
     | '/auth/'
+    | '/settings/business-units'
     | '/settings/roles'
     | '/settings/team'
     | '/settings/'
@@ -198,6 +209,7 @@ export interface FileRouteTypes {
     | '/auth/sign-in'
     | '/'
     | '/auth'
+    | '/settings/business-units'
     | '/settings/roles'
     | '/settings/team'
     | '/settings'
@@ -217,6 +229,7 @@ export interface FileRouteTypes {
     | '/auth/sign-in'
     | '/_app/'
     | '/auth/'
+    | '/_app/settings/business-units'
     | '/_app/settings/roles'
     | '/_app/settings/team'
     | '/_app/settings/'
@@ -334,6 +347,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsIndexRouteImport
       parentRoute: typeof AppSettingsRouteRoute
     }
+    '/_app/settings/business-units': {
+      id: '/_app/settings/business-units'
+      path: '/business-units'
+      fullPath: '/settings/business-units'
+      preLoaderRoute: typeof AppSettingsBusinessUnitsRouteImport
+      parentRoute: typeof AppSettingsRouteRoute
+    }
     '/_app/settings/roles': {
       id: '/_app/settings/roles'
       path: '/roles'
@@ -352,12 +372,14 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppSettingsRouteRouteChildren {
+  AppSettingsBusinessUnitsRoute: typeof AppSettingsBusinessUnitsRoute
   AppSettingsRolesRoute: typeof AppSettingsRolesRoute
   AppSettingsTeamRoute: typeof AppSettingsTeamRoute
   AppSettingsIndexRoute: typeof AppSettingsIndexRoute
 }
 
 const AppSettingsRouteRouteChildren: AppSettingsRouteRouteChildren = {
+  AppSettingsBusinessUnitsRoute: AppSettingsBusinessUnitsRoute,
   AppSettingsRolesRoute: AppSettingsRolesRoute,
   AppSettingsTeamRoute: AppSettingsTeamRoute,
   AppSettingsIndexRoute: AppSettingsIndexRoute,
