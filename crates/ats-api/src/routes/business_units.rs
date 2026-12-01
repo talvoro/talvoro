@@ -358,7 +358,15 @@ pub async fn update_business_unit(
     ApiJson(request): ApiJson<UpdateBusinessUnit>,
 ) -> Result<Json<BusinessUnitBody>, ApiError> {
     let mut tx = ctx.tenant_tx().await?;
-    let current = managed_unit(&ctx, &mut tx, &raw_id).await?;
+    let id = managed_unit(&ctx, &mut tx, &raw_id).await?.id;
+    // Every unit `PATCH` takes the organization lock first and reads the unit only after it, so
+    // a concurrent `PATCH` has committed by then and this one starts from its result: a stale
+    // read would write the old country back and skip the candidates' recompute. The unit row
+    // lock comes after the organization lock and before the candidates', in that order only.
+    repo::organizations::lock(&mut tx).await?;
+    let current = repo::business_units::get_for_update(&mut tx, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
     let previous_country = current.country_code.clone();
     let is_external_client = request
         .is_external_client
@@ -383,7 +391,6 @@ pub async fn update_business_unit(
             .privacy_contact_email
             .unwrap_or(current.privacy_contact_email),
     })?;
-    repo::organizations::lock(&mut tx).await?;
     if current.is_external_client
         && !is_external_client
         && repo::memberships::count_role_in_unit(

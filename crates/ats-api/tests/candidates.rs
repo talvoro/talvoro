@@ -766,9 +766,11 @@ async fn commit_during(
 }
 
 /// An open transaction that has done what the unit `PATCH` does when the unit's country
-/// becomes `country`: the unit row updated, its candidates' retention recomputed.
+/// becomes `country`: the organization locked, the unit row updated, its candidates' retention
+/// recomputed.
 async fn unit_country_change(org: &Org, unit: BusinessUnitId, country: &str) -> TenantTx {
     let mut tx = testing::tenant_tx(&org.app.pool, org.id).await;
+    repo::organizations::lock(&mut tx).await.unwrap();
     let current = repo::business_units::get(&mut tx, unit)
         .await
         .unwrap()
@@ -921,4 +923,43 @@ async fn a_unit_country_change_after_a_candidate_update_recomputes_its_date() {
     // A US unit with an EU-resident candidate keeps 365 days (AC 3).
     assert_eq!(stored["retention_until"], "2027-11-30T10:00:00Z");
     assert!(waited, "the unit's change waits for the candidate update");
+}
+
+/// A unit `PATCH` that changes only the name, sent while another changes the unit's country from
+/// `DE` to `US`, keeps the new country: it reads the unit after the other has committed, so the
+/// unit's country and its candidates' dates agree.
+#[tokio::test]
+async fn a_unit_rename_during_a_unit_country_change_keeps_the_new_country() {
+    let org = Org::new().await;
+    let dirk = org
+        .created(
+            org.de_unit,
+            json!({ "full_name": "Dirk", "email": "dirk@example.com" }),
+        )
+        .await;
+    assert_eq!(dirk["retention_until"], "2027-05-29T10:00:00Z");
+    let held = unit_country_change(&org, org.de_unit, "US").await;
+    let unit_path = format!("/v1/business-units/{}", org.de_unit);
+    let (renamed, waited) = commit_during(
+        &org.app.pool,
+        held,
+        org.call(
+            &org.owner,
+            "PATCH",
+            &unit_path,
+            Some(json!({ "name": "Berlin Office" })),
+        ),
+    )
+    .await;
+    assert_eq!(renamed.status, 200, "{}", renamed.text);
+    assert_eq!(renamed.json()["name"], "Berlin Office");
+    assert_eq!(renamed.json()["country_code"], "US");
+    let unit = org.call(&org.owner, "GET", &unit_path, None).await.json();
+    assert_eq!(unit, renamed.json());
+    let stored = org
+        .call(&org.owner, "GET", &uri(org.de_unit, &dirk), None)
+        .await
+        .json();
+    assert_eq!(stored["retention_until"], "2027-11-30T10:00:00Z");
+    assert!(waited, "the rename waits for the country change");
 }

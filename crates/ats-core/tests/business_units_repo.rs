@@ -204,6 +204,24 @@ async fn every_business_unit_query_filters_on_the_organization_and_the_unit() {
     );
     tx.commit().await.unwrap();
 
+    // get_for_update: likewise.
+    let mut tx = open(a).await;
+    assert!(
+        repo::business_units::get_for_update(&mut tx, b1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        repo::business_units::get_for_update(&mut tx, a1)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        a1
+    );
+    tx.commit().await.unwrap();
+
     // country_code and country_code_for_share: likewise.
     let mut tx = open(a).await;
     for unit in [b1, a1] {

@@ -89,6 +89,15 @@ FROM business_units
 WHERE /*tenant*/organization_id = $1 AND id = $2"
 );
 
+const GET_FOR_UPDATE: &str = concat!(
+    "SELECT ",
+    columns!(),
+    "
+FROM business_units
+WHERE /*tenant*/organization_id = $1 AND id = $2
+FOR UPDATE"
+);
+
 const INSERT: &str = "\
 INSERT INTO business_units (
     id, organization_id, name, country_code, tax_id, currency_code, distance_unit,
@@ -124,8 +133,9 @@ WHERE /*tenant*/organization_id = $1 AND archived_at IS NULL";
 
 /// The queries that address one unit by its ID. The REL-01 test runs each of them through this
 /// module's functions and proves they filter on both the organization and the unit.
-pub const UNIT_QUERIES: [&str; 7] = [
+pub const UNIT_QUERIES: [&str; 8] = [
     GET,
+    GET_FOR_UPDATE,
     INSERT,
     UPDATE,
     ARCHIVE,
@@ -179,8 +189,25 @@ pub async fn list(
 /// One unit of the transaction's organization, archived or not, or `None` (also for a unit of
 /// another organization).
 pub async fn get(tx: &mut TenantTx, id: BusinessUnitId) -> Result<Option<BusinessUnit>, DbError> {
+    fetch_unit(tx, GET, id).await
+}
+
+/// [`get`], with the unit's row locked until the transaction ends: it waits for an uncommitted
+/// change of the unit and reads the unit as that change left it.
+pub async fn get_for_update(
+    tx: &mut TenantTx,
+    id: BusinessUnitId,
+) -> Result<Option<BusinessUnit>, DbError> {
+    fetch_unit(tx, GET_FOR_UPDATE, id).await
+}
+
+async fn fetch_unit(
+    tx: &mut TenantTx,
+    query: &'static str,
+    id: BusinessUnitId,
+) -> Result<Option<BusinessUnit>, DbError> {
     let organization_id = tx.organization_id();
-    let row = sqlx::query(&tenant_sql(GET))
+    let row = sqlx::query(&tenant_sql(query))
         .bind(organization_id.as_uuid())
         .bind(id.as_uuid())
         .fetch_optional(tx.conn())
