@@ -1,10 +1,21 @@
 /**
  * Keys whose `pt-BR` value may equal the `en-US` value (i18n rule 6).
- * Keep this list short: brand names, the title template, and locale endonyms only.
+ * Keep this list short: brand names, the title template, locale endonyms, and acronyms that are
+ * the official name of a national identifier.
  */
 export const IDENTICAL_TRANSLATION_ALLOWLIST: readonly string[] = [
   "common.appName",
   "common.titleTemplate",
   "locale.en-US",
   "locale.pt-BR",
+  // The US Employer Identification Number and the Brazilian CNPJ are named by their acronyms in both languages.
+  "settings.businessUnits.taxIdKinds.ein",
+  "settings.businessUnits.taxIdKinds.cnpj",
 ];
+
+/**
+ * Key prefixes whose `pt-BR` values may equal the `en-US` values: country names, which are proper
+ * nouns and often the same in both languages ("Portugal", "Chile"). The bundles take them from
+ * CLDR, and `tests/locales.test.ts` checks that both bundles name every country the API knows.
+ */
+export const IDENTICAL_TRANSLATION_PREFIXES: readonly string[] = ["common.countries."];

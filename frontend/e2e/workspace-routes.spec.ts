@@ -27,20 +27,32 @@ const WORKSPACE_ROUTES: readonly RouteCase[] = (
   sidebarNav: `nav-${key}`,
 }));
 
-const SETTINGS_ROUTES: readonly RouteCase[] = [
-  { key: "team", headingKey: "nav.settingsTeam" },
-  { key: "roles", headingKey: "nav.settingsRoles" },
-].map(({ key, headingKey }) => ({
-  key: `settings-${key}`,
-  path: `/settings/${key}`,
-  testId: `page-settings-${key}`,
-  headingKey,
-  emptyPrefix: `settings.${key}`,
-  breadcrumbGroupKey: "nav.settings",
-  sidebarNav: "nav-settings",
-}));
+/** Settings pages that are still route shells. Business units and Roles have their own spec (`business-units.spec.ts`). */
+const SETTINGS_ROUTES: readonly RouteCase[] = [{ key: "team", headingKey: "nav.settingsTeam" }].map(
+  ({ key, headingKey }) => ({
+    key: `settings-${key}`,
+    path: `/settings/${key}`,
+    testId: `page-settings-${key}`,
+    headingKey,
+    emptyPrefix: `settings.${key}`,
+    breadcrumbGroupKey: "nav.settings",
+    sidebarNav: "nav-settings",
+  }),
+);
 
 const ALL_ROUTES = [...WORKSPACE_ROUTES, ...SETTINGS_ROUTES];
+
+/** Every settings page an owner may open, in sub-nav order. */
+const SETTINGS_PAGES = [
+  { testId: "nav-settings-team", labelKey: "nav.settingsTeam" },
+  { testId: "nav-settings-business-units", labelKey: "nav.settingsBusinessUnits" },
+  { testId: "nav-settings-roles", labelKey: "nav.settingsRoles" },
+] as const;
+
+/** `GET /v1/roles`, which the Roles page calls. */
+function rolesUrl(app: AppDriver): string {
+  return new URL("v1/roles", app.monitor.apiBase).toString();
+}
 
 /** AC-R1: the root test ID, the heading, and exactly one empty state with icon, title, and description. */
 async function expectRouteShell(app: AppDriver, route: RouteCase): Promise<void> {
@@ -108,31 +120,34 @@ test.describe("Workspace and settings routes", () => {
     await app.expectGlobalCriteria(team.headingKey);
   });
 
-  test("/settings redirects to Team, and the sub-nav switches between Team and Roles", async ({ app, page }) => {
+  test("/settings redirects to Team, and the sub-nav switches between the settings pages", async ({ app, page }) => {
     await app.open("/settings");
     await expect(page).toHaveURL("/settings/team");
-    const [team, roles] = SETTINGS_ROUTES as [RouteCase, RouteCase];
+    const [team] = SETTINGS_ROUTES as [RouteCase];
     await expectRouteShell(app, team);
 
     const subnav = page.getByTestId("settings-subnav");
     await expect(subnav).toHaveAccessibleName(app.t("settings.navLabel"));
-    await expect(subnav.getByRole("link")).toHaveText([app.t("nav.settingsTeam"), app.t("nav.settingsRoles")]);
+    await expect(subnav.getByRole("link")).toHaveText(SETTINGS_PAGES.map(({ labelKey }) => app.t(labelKey)));
     await expect(page.getByTestId("nav-settings-team")).toHaveAttribute("aria-current", "page");
     await expect(page.getByTestId("nav-settings-roles")).not.toHaveAttribute("aria-current", "page");
 
     await page.getByTestId("nav-settings-roles").click();
     await expect(page).toHaveURL("/settings/roles");
-    await expectRouteShell(app, roles);
+    await expect(page.getByTestId("page-settings-roles")).toBeVisible();
     await expect(page.getByTestId("nav-settings-roles")).toHaveAttribute("aria-current", "page");
     await expect(page.getByTestId("nav-settings-team")).not.toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("nav-settings")).toHaveAttribute("aria-current", "page");
 
     // Keyboard only: the sub-nav links take a --ring focus ring, and Enter navigates.
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.getByTestId("nav-settings-business-units")).toBeFocused();
     await page.keyboard.press("Shift+Tab");
     await expect(page.getByTestId("nav-settings-team")).toBeFocused();
     await expect.poll(() => focusRingUsesRingToken(page)).toBe(true);
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL("/settings/team");
-    await app.expectGlobalCriteria(team.headingKey);
+    await app.expectGlobalCriteria(team.headingKey, { apiRequests: [rolesUrl(app)] });
   });
 
   test("/pipeline and /interviews say the feature is coming, with no date", async ({ app, page }) => {
@@ -165,7 +180,8 @@ test.describe("Command palette", () => {
 
     // Every route is listed before filtering.
     const items = palette.locator('[data-testid^="command-item-"]');
-    await expect(items).toHaveCount(ALL_ROUTES.length + 1);
+    // Overview, the other workspace routes, and every settings page.
+    await expect(items).toHaveCount(WORKSPACE_ROUTES.length + 1 + SETTINGS_PAGES.length);
     await app.expectGlobalCriteria("nav.jobs");
     await page.screenshot({ path: testInfo.outputPath(`command-palette-${testInfo.project.name}.png`) });
 
@@ -193,8 +209,11 @@ test.describe("Command palette", () => {
     await page.keyboard.press("ControlOrMeta+k");
     await expect(palette).toBeVisible();
     await input.fill(app.t("nav.settings"));
-    await expect(page.getByTestId("command-item-nav-settings-team")).toBeVisible();
-    await expect(page.getByTestId("command-item-nav-settings-roles")).toBeVisible();
+    for (const { testId } of SETTINGS_PAGES) {
+      await expect(page.getByTestId(`command-item-${testId}`)).toBeVisible();
+    }
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("command-item-nav-settings-business-units")).toHaveAttribute("data-selected", "true");
     await page.keyboard.press("ArrowDown");
     await expect(page.getByTestId("command-item-nav-settings-roles")).toHaveAttribute("data-selected", "true");
     await page.keyboard.press("Enter");
@@ -208,7 +227,7 @@ test.describe("Command palette", () => {
     await input.fill("zzqxj");
     await expect(page.getByTestId("command-palette-empty")).toHaveText(app.t("shell.commandPalette.empty"));
     await expect(items).toHaveCount(0);
-    await app.expectGlobalCriteria("nav.settingsRoles");
+    await app.expectGlobalCriteria("nav.settingsRoles", { apiRequests: [rolesUrl(app)] });
   });
 
   test("Esc closes the palette and returns focus to the element that had it", async ({ app, page }) => {

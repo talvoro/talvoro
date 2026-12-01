@@ -2,7 +2,258 @@
   "common": {
     "appName": "Talvoro",
     "description": "Open-source, consent-first AI recruiting built for global engineering and people teams.",
-    "titleTemplate": "{{page}} · Talvoro"
+    "titleTemplate": "{{page}} · Talvoro",
+    "countries": {
+      "AD": "Andorra",
+      "AE": "United Arab Emirates",
+      "AF": "Afghanistan",
+      "AG": "Antigua & Barbuda",
+      "AI": "Anguilla",
+      "AL": "Albania",
+      "AM": "Armenia",
+      "AO": "Angola",
+      "AQ": "Antarctica",
+      "AR": "Argentina",
+      "AS": "American Samoa",
+      "AT": "Austria",
+      "AU": "Australia",
+      "AW": "Aruba",
+      "AX": "Åland Islands",
+      "AZ": "Azerbaijan",
+      "BA": "Bosnia & Herzegovina",
+      "BB": "Barbados",
+      "BD": "Bangladesh",
+      "BE": "Belgium",
+      "BF": "Burkina Faso",
+      "BG": "Bulgaria",
+      "BH": "Bahrain",
+      "BI": "Burundi",
+      "BJ": "Benin",
+      "BL": "St. Barthélemy",
+      "BM": "Bermuda",
+      "BN": "Brunei",
+      "BO": "Bolivia",
+      "BQ": "Caribbean Netherlands",
+      "BR": "Brazil",
+      "BS": "Bahamas",
+      "BT": "Bhutan",
+      "BV": "Bouvet Island",
+      "BW": "Botswana",
+      "BY": "Belarus",
+      "BZ": "Belize",
+      "CA": "Canada",
+      "CC": "Cocos (Keeling) Islands",
+      "CD": "Congo - Kinshasa",
+      "CF": "Central African Republic",
+      "CG": "Congo - Brazzaville",
+      "CH": "Switzerland",
+      "CI": "Côte d’Ivoire",
+      "CK": "Cook Islands",
+      "CL": "Chile",
+      "CM": "Cameroon",
+      "CN": "China",
+      "CO": "Colombia",
+      "CR": "Costa Rica",
+      "CU": "Cuba",
+      "CV": "Cape Verde",
+      "CW": "Curaçao",
+      "CX": "Christmas Island",
+      "CY": "Cyprus",
+      "CZ": "Czechia",
+      "DE": "Germany",
+      "DJ": "Djibouti",
+      "DK": "Denmark",
+      "DM": "Dominica",
+      "DO": "Dominican Republic",
+      "DZ": "Algeria",
+      "EC": "Ecuador",
+      "EE": "Estonia",
+      "EG": "Egypt",
+      "EH": "Western Sahara",
+      "ER": "Eritrea",
+      "ES": "Spain",
+      "ET": "Ethiopia",
+      "FI": "Finland",
+      "FJ": "Fiji",
+      "FK": "Falkland Islands",
+      "FM": "Micronesia",
+      "FO": "Faroe Islands",
+      "FR": "France",
+      "GA": "Gabon",
+      "GB": "United Kingdom",
+      "GD": "Grenada",
+      "GE": "Georgia",
+      "GF": "French Guiana",
+      "GG": "Guernsey",
+      "GH": "Ghana",
+      "GI": "Gibraltar",
+      "GL": "Greenland",
+      "GM": "Gambia",
+      "GN": "Guinea",
+      "GP": "Guadeloupe",
+      "GQ": "Equatorial Guinea",
+      "GR": "Greece",
+      "GS": "South Georgia & South Sandwich Islands",
+      "GT": "Guatemala",
+      "GU": "Guam",
+      "GW": "Guinea-Bissau",
+      "GY": "Guyana",
+      "HK": "Hong Kong SAR China",
+      "HM": "Heard & McDonald Islands",
+      "HN": "Honduras",
+      "HR": "Croatia",
+      "HT": "Haiti",
+      "HU": "Hungary",
+      "ID": "Indonesia",
+      "IE": "Ireland",
+      "IL": "Israel",
+      "IM": "Isle of Man",
+      "IN": "India",
+      "IO": "British Indian Ocean Territory",
+      "IQ": "Iraq",
+      "IR": "Iran",
+      "IS": "Iceland",
+      "IT": "Italy",
+      "JE": "Jersey",
+      "JM": "Jamaica",
+      "JO": "Jordan",
+      "JP": "Japan",
+      "KE": "Kenya",
+      "KG": "Kyrgyzstan",
+      "KH": "Cambodia",
+      "KI": "Kiribati",
+      "KM": "Comoros",
+      "KN": "St. Kitts & Nevis",
+      "KP": "North Korea",
+      "KR": "South Korea",
+      "KW": "Kuwait",
+      "KY": "Cayman Islands",
+      "KZ": "Kazakhstan",
+      "LA": "Laos",
+      "LB": "Lebanon",
+      "LC": "St. Lucia",
+      "LI": "Liechtenstein",
+      "LK": "Sri Lanka",
+      "LR": "Liberia",
+      "LS": "Lesotho",
+      "LT": "Lithuania",
+      "LU": "Luxembourg",
+      "LV": "Latvia",
+      "LY": "Libya",
+      "MA": "Morocco",
+      "MC": "Monaco",
+      "MD": "Moldova",
+      "ME": "Montenegro",
+      "MF": "St. Martin",
+      "MG": "Madagascar",
+      "MH": "Marshall Islands",
+      "MK": "North Macedonia",
+      "ML": "Mali",
+      "MM": "Myanmar (Burma)",
+      "MN": "Mongolia",
+      "MO": "Macao SAR China",
+      "MP": "Northern Mariana Islands",
+      "MQ": "Martinique",
+      "MR": "Mauritania",
+      "MS": "Montserrat",
+      "MT": "Malta",
+      "MU": "Mauritius",
+      "MV": "Maldives",
+      "MW": "Malawi",
+      "MX": "Mexico",
+      "MY": "Malaysia",
+      "MZ": "Mozambique",
+      "NA": "Namibia",
+      "NC": "New Caledonia",
+      "NE": "Niger",
+      "NF": "Norfolk Island",
+      "NG": "Nigeria",
+      "NI": "Nicaragua",
+      "NL": "Netherlands",
+      "NO": "Norway",
+      "NP": "Nepal",
+      "NR": "Nauru",
+      "NU": "Niue",
+      "NZ": "New Zealand",
+      "OM": "Oman",
+      "PA": "Panama",
+      "PE": "Peru",
+      "PF": "French Polynesia",
+      "PG": "Papua New Guinea",
+      "PH": "Philippines",
+      "PK": "Pakistan",
+      "PL": "Poland",
+      "PM": "St. Pierre & Miquelon",
+      "PN": "Pitcairn Islands",
+      "PR": "Puerto Rico",
+      "PS": "Palestinian Territories",
+      "PT": "Portugal",
+      "PW": "Palau",
+      "PY": "Paraguay",
+      "QA": "Qatar",
+      "RE": "Réunion",
+      "RO": "Romania",
+      "RS": "Serbia",
+      "RU": "Russia",
+      "RW": "Rwanda",
+      "SA": "Saudi Arabia",
+      "SB": "Solomon Islands",
+      "SC": "Seychelles",
+      "SD": "Sudan",
+      "SE": "Sweden",
+      "SG": "Singapore",
+      "SH": "St. Helena",
+      "SI": "Slovenia",
+      "SJ": "Svalbard & Jan Mayen",
+      "SK": "Slovakia",
+      "SL": "Sierra Leone",
+      "SM": "San Marino",
+      "SN": "Senegal",
+      "SO": "Somalia",
+      "SR": "Suriname",
+      "SS": "South Sudan",
+      "ST": "São Tomé & Príncipe",
+      "SV": "El Salvador",
+      "SX": "Sint Maarten",
+      "SY": "Syria",
+      "SZ": "Eswatini",
+      "TC": "Turks & Caicos Islands",
+      "TD": "Chad",
+      "TF": "French Southern Territories",
+      "TG": "Togo",
+      "TH": "Thailand",
+      "TJ": "Tajikistan",
+      "TK": "Tokelau",
+      "TL": "Timor-Leste",
+      "TM": "Turkmenistan",
+      "TN": "Tunisia",
+      "TO": "Tonga",
+      "TR": "Türkiye",
+      "TT": "Trinidad & Tobago",
+      "TV": "Tuvalu",
+      "TW": "Taiwan",
+      "TZ": "Tanzania",
+      "UA": "Ukraine",
+      "UG": "Uganda",
+      "UM": "U.S. Outlying Islands",
+      "US": "United States",
+      "UY": "Uruguay",
+      "UZ": "Uzbekistan",
+      "VA": "Vatican City",
+      "VC": "St. Vincent & Grenadines",
+      "VE": "Venezuela",
+      "VG": "British Virgin Islands",
+      "VI": "U.S. Virgin Islands",
+      "VN": "Vietnam",
+      "VU": "Vanuatu",
+      "WF": "Wallis & Futuna",
+      "WS": "Samoa",
+      "YE": "Yemen",
+      "YT": "Mayotte",
+      "ZA": "South Africa",
+      "ZM": "Zambia",
+      "ZW": "Zimbabwe"
+    }
   },
   "nav": {
     "groups": {
@@ -17,7 +268,8 @@
     "documents": "Documents",
     "settings": "Settings",
     "settingsTeam": "Team",
-    "settingsRoles": "Roles"
+    "settingsRoles": "Roles",
+    "settingsBusinessUnits": "Business units"
   },
   "shell": {
     "home": "Talvoro home",
@@ -39,12 +291,28 @@
       "signOut": "Sign out",
       "signingOut": "Signing out…",
       "signOutFailed": "Could not sign out. Try again."
+    },
+    "businessUnitSwitcher": {
+      "label": "Business unit",
+      "trigger": "Business unit: {{name}}. Switch business unit",
+      "menuLabel": "Switch business unit",
+      "none": "No business unit"
     }
   },
   "overview": {
     "empty": {
       "title": "Welcome to Talvoro",
       "description": "Your hiring workspace is ready. Jobs, candidates, and interviews will show up here."
+    },
+    "unit": {
+      "title": "Active business unit",
+      "description": "The unit chosen in the sidebar. Its country sets the currency and distance unit.",
+      "name": "Name",
+      "country": "Country",
+      "currency": "Currency",
+      "distance": "Distance unit",
+      "externalClient": "External client",
+      "none": "You are not a member of any business unit yet. Ask an owner or admin to add you to one."
     }
   },
   "jobs": {
@@ -92,9 +360,175 @@
       }
     },
     "roles": {
-      "empty": {
-        "title": "No roles yet",
-        "description": "Roles set what each team member can see and do."
+      "description": "What each role may do. Roles are built in and cannot be changed here.",
+      "loading": "Loading roles",
+      "loadFailed": "Roles could not be loaded.",
+      "retry": "Try again",
+      "permission": "Permission",
+      "scopes": {
+        "organization": "Organization",
+        "business_unit": "Business unit"
+      },
+      "groups": {
+        "organization": "Organization roles",
+        "businessUnit": "Business unit roles"
+      },
+      "roleNames": {
+        "owner": "Owner",
+        "admin": "Admin",
+        "member": "Member",
+        "recruiter": "Recruiter",
+        "hiring_manager": "Hiring manager",
+        "interviewer": "Interviewer",
+        "client_reviewer": "Client reviewer"
+      },
+      "enterprise": "Enterprise",
+      "enterpriseUnavailable": "Enterprise only",
+      "enterpriseNote": "Client reviewer is an Enterprise Edition role.",
+      "enterpriseUnavailableNote": "Client reviewer is an Enterprise Edition role. This installation runs the Community Edition, so it cannot be assigned.",
+      "granted": "Granted",
+      "notGranted": "Not granted",
+      "permissions": {
+        "organization": {
+          "read": "View the organization",
+          "manage": "Manage the organization"
+        },
+        "owners": {
+          "manage": "Manage owners"
+        },
+        "users": {
+          "read": "View the team directory",
+          "manage": "Manage users"
+        },
+        "business_units": {
+          "manage": "Manage business units"
+        },
+        "roles": {
+          "read": "View roles"
+        },
+        "api_keys": {
+          "manage": "Manage API keys"
+        },
+        "llm_credentials": {
+          "manage": "Manage AI provider settings"
+        },
+        "business_unit": {
+          "read": "View the business unit"
+        },
+        "jobs": {
+          "read": "View jobs",
+          "manage": "Manage jobs"
+        },
+        "candidates": {
+          "read": "View candidates",
+          "manage": "Manage candidates",
+          "pii": {
+            "read": "View candidate personal data"
+          }
+        },
+        "interviews": {
+          "feedback": {
+            "write": "Write interview feedback"
+          }
+        }
+      }
+    },
+    "businessUnits": {
+      "description": "Subsidiaries, country offices, and external clients. Each unit has its own country, currency, and distance unit.",
+      "create": "New business unit",
+      "loading": "Loading business units",
+      "loadFailed": "Business units could not be loaded.",
+      "retry": "Try again",
+      "columns": {
+        "name": "Name",
+        "country": "Country",
+        "taxId": "Tax ID",
+        "currency": "Currency",
+        "distance": "Distance",
+        "status": "Status",
+        "actions": "Actions"
+      },
+      "status": {
+        "active": "Active",
+        "archived": "Archived"
+      },
+      "externalClient": "External client",
+      "noTaxId": "None",
+      "actions": {
+        "edit": "Edit {{name}}",
+        "archive": "Archive {{name}}",
+        "unarchive": "Unarchive {{name}}"
+      },
+      "form": {
+        "createTitle": "New business unit",
+        "createDescription": "Currency and distance unit start from the country's defaults. You can change them.",
+        "editTitle": "Edit business unit",
+        "editDescription": "Changing the country checks the tax ID again. It keeps the currency and distance unit.",
+        "name": "Name",
+        "country": "Country",
+        "countryPlaceholder": "Select a country",
+        "taxIdHint": "Optional.",
+        "currency": "Currency",
+        "currencyHint": "Three-letter ISO 4217 code, such as BRL.",
+        "distance": "Distance unit",
+        "externalClient": "External client",
+        "externalClientHint": "A client company that an RPO agency hires for.",
+        "cancel": "Cancel",
+        "create": "Create",
+        "save": "Save",
+        "saving": "Saving"
+      },
+      "distanceUnits": {
+        "km": "Kilometers (km)",
+        "mi": "Miles (mi)"
+      },
+      "taxIdKinds": {
+        "ein": "EIN",
+        "vat": "VAT number",
+        "cnpj": "CNPJ",
+        "tax_id": "Tax ID"
+      },
+      "validation": {
+        "nameRequired": "Enter a name.",
+        "nameTooLong": "Use 120 characters or fewer.",
+        "countryRequired": "Select a country.",
+        "currencyFormat": "Enter a three-letter currency code, such as BRL."
+      },
+      "serverErrors": {
+        "invalid": "Check this field.",
+        "name": {
+          "invalid_length": "Use 1 to 120 characters."
+        },
+        "country_code": {
+          "unknown": "This country is not supported."
+        },
+        "currency_code": {
+          "unknown": "This currency code does not exist."
+        },
+        "tax_id": {
+          "unsupported_kind": "Tax IDs for organizations are not supported in this country.",
+          "invalid_format": "This tax ID does not have the country's format.",
+          "invalid_checksum": "The check digits of this tax ID are wrong.",
+          "invalid_value": "This tax ID is not a valid number."
+        }
+      },
+      "errors": {
+        "nameTaken": "Another active business unit already uses this name.",
+        "updateConflict": "Another active unit already uses this name, or this unit still has client reviewers.",
+        "lastActive": "You cannot archive the last active business unit.",
+        "failed": "The change could not be saved. Try again."
+      },
+      "archiveDialog": {
+        "title": "Archive {{name}}?",
+        "description": "Archived units leave the business unit switcher and accept no new members. Their data is kept.",
+        "confirm": "Archive",
+        "cancel": "Cancel"
+      },
+      "unarchiveDialog": {
+        "title": "Unarchive {{name}}?",
+        "description": "The unit returns to the business unit switcher and can take new members again.",
+        "confirm": "Unarchive",
+        "cancel": "Cancel"
       }
     }
   },
@@ -145,6 +579,12 @@
       "title": "Talvoro is not reachable",
       "description": "We could not check your session. Check your connection, then try again.",
       "retry": "Try again"
+    },
+    "forbidden": {
+      "title": "Access denied",
+      "description": "Your role does not allow you to open this page. Ask an owner or admin if you need access.",
+      "status": "Error 403",
+      "backHome": "Go to Overview"
     }
   },
   "theme": {

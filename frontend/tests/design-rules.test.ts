@@ -159,7 +159,13 @@ describe("design rules", () => {
  * The E2E string audit skips `[data-user-content]`, text that comes from the user's account. Only
  * the files listed here may mark text that way, so the marker cannot hide untranslated copy.
  */
-const USER_CONTENT_FILES = ["src/components/shell/user-menu.tsx"];
+const USER_CONTENT_FILES = [
+  "src/components/business-units/active-unit-card.tsx",
+  "src/components/business-units/business-units-page.tsx",
+  "src/components/roles/roles-page.tsx",
+  "src/components/shell/business-unit-switcher.tsx",
+  "src/components/shell/user-menu.tsx",
+];
 
 describe("user content marker", () => {
   it("appears only in the files that render account data", () => {
