@@ -33,8 +33,11 @@ const browser = {
 /**
  * Local (the default): the app shell asks the API's `/readyz` on every load and every app page needs
  * a session, so the scenarios run against a real API on a dedicated test database. The API applies
- * its migrations on start; `e2e/support/global-setup.ts` creates each project's organization with
+ * its migrations on start; `e2e/support/global-setup.ts` creates each project's organizations with
  * `bootstrap`.
+ *
+ * Invitation and password reset emails go to a local Mailpit (`MAILPIT_SMTP_PORT`, read back through
+ * `MAILPIT_HTTP_PORT` by `e2e/support/mailpit.ts`), which must be running before the run starts.
  */
 function localConfig(): PlaywrightTestConfig<AppOptions> {
   const port = Number(process.env.WEB_PORT ?? 4173);
@@ -43,6 +46,12 @@ function localConfig(): PlaywrightTestConfig<AppOptions> {
   const apiOrigin = `http://127.0.0.1:${apiPort}`;
   if (!process.env.DATABASE_URL) {
     throw new Error("E2E needs DATABASE_URL: a dedicated test database for the API the app shell calls.");
+  }
+  const smtpPort = process.env.MAILPIT_SMTP_PORT;
+  if (!smtpPort || !process.env.MAILPIT_HTTP_PORT) {
+    throw new Error(
+      "E2E needs MAILPIT_SMTP_PORT and MAILPIT_HTTP_PORT: a local Mailpit for the invitation and password reset emails.",
+    );
   }
   return {
     ...shared,
@@ -55,9 +64,25 @@ function localConfig(): PlaywrightTestConfig<AppOptions> {
         // The Community Edition API, built from this checkout. The first run compiles it.
         command: "cargo run --locked --quiet -p ats-api --no-default-features",
         cwd: "..",
-        // One origin (ADR 0003 §3): the browser talks to the API through the static server, so the
-        // API's `PUBLIC_ORIGIN` is the app's origin and its `Origin` check runs for real.
-        env: { TALVORO_LISTEN_ADDR: `127.0.0.1:${apiPort}`, PUBLIC_ORIGIN: new URL(baseURL).origin },
+        env: {
+          TALVORO_LISTEN_ADDR: `127.0.0.1:${apiPort}`,
+          // One origin (ADR 0003 §3): the browser talks to the API through the static server, so
+          // the API's `PUBLIC_ORIGIN` is the app's origin, its `Origin` check runs for real, and the
+          // emailed links open the app under test.
+          PUBLIC_ORIGIN: new URL(baseURL).origin,
+          // Plain SMTP to the local Mailpit (loopback only, so no TLS).
+          EMAIL_BACKEND: "smtp",
+          EMAIL_FROM: "Talvoro E2E <no-reply@talvoro.test>",
+          SMTP_HOST: "127.0.0.1",
+          SMTP_PORT: smtpPort,
+          SMTP_TLS: "none",
+          // The static server stands in for the deployment's reverse proxy, so the API reads the
+          // client address from `X-Forwarded-For`, as behind a real proxy. A scenario that asks for
+          // password reset emails sends its own address (`support/client-address.ts`), so the
+          // per-address limits (20 requests per hour, spec §7.4) hold for each scenario and never
+          // carry over between scenarios or runs.
+          TRUSTED_PROXY_CIDRS: "127.0.0.1/32,::1/128",
+        },
         url: `${apiOrigin}/healthz`,
         timeout: 15 * 60_000,
         reuseExistingServer: false,

@@ -1,0 +1,146 @@
+/**
+ * Arranges a scenario through the API, as an owner would through the app: business units, an
+ * invitation found in Mailpit, its acceptance. Each owner gets an API context of its own, so the
+ * browser's session is never touched; every unsafe request carries the app's `Origin`, so the API's
+ * `Origin` check runs for real.
+ */
+import { type APIRequestContext, type APIResponse, expect, type Page, request } from "@playwright/test";
+
+import type { E2eAccount } from "./accounts";
+import { emailedLink, linkToken } from "./mailpit";
+import { randomUUID } from "node:crypto";
+
+export type UnitRole = "recruiter" | "hiring_manager" | "interviewer";
+export type OrgRole = "owner" | "admin" | "member";
+export type Membership = { business_unit_id: string; role: UnitRole };
+
+/** A user a scenario created: their sign-in values and their ID. */
+export type CreatedUser = {
+  id: string;
+  email: string;
+  displayName: string;
+  password: string;
+  organizationSlug: string;
+};
+
+/** The password of every user a scenario creates. Only in the E2E test database. */
+export const MEMBER_PASSWORD = "e2e-member-password-0001";
+
+/** A fresh address in the organization's test domain: one per scenario, so Mailpit finds its mail. */
+export function uniqueEmail(account: E2eAccount, local: string): string {
+  return `${local}-${randomUUID().slice(0, 8)}@${account.organizationSlug}.example.com`;
+}
+
+async function ok<T>(response: APIResponse, what: string, status: number): Promise<T> {
+  expect(response.status(), what).toBe(status);
+  const text = await response.text();
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+export class OwnerApi {
+  private constructor(
+    private readonly context: APIRequestContext,
+    readonly account: E2eAccount,
+  ) {}
+
+  /** Signs `account` in, in an API context of its own. */
+  static async signIn(appOrigin: string, account: E2eAccount): Promise<OwnerApi> {
+    const context = await request.newContext({ baseURL: appOrigin, extraHTTPHeaders: { Origin: appOrigin } });
+    await ok(
+      await context.post("/v1/auth/sessions", {
+        data: { organization_slug: account.organizationSlug, email: account.email, password: account.password },
+      }),
+      "owner sign-in through the API",
+      200,
+    );
+    return new OwnerApi(context, account);
+  }
+
+  async dispose(): Promise<void> {
+    await this.context.dispose();
+  }
+
+  /** Creates a business unit and returns its ID. */
+  async createUnit(name: string, { externalClient = false } = {}): Promise<string> {
+    const unit = await ok<{ id: string }>(
+      await this.context.post("/v1/business-units", {
+        data: { name, country_code: "BR", is_external_client: externalClient },
+      }),
+      "create a business unit",
+      201,
+    );
+    return unit.id;
+  }
+
+  async archiveUnit(id: string): Promise<void> {
+    await ok(await this.context.post(`/v1/business-units/${id}/archive`), "archive a business unit", 200);
+  }
+
+  /** The ID of an active unit of the organization. */
+  async anyUnitId(): Promise<string> {
+    const { business_units: units } = await ok<{ business_units: { id: string; archived: boolean }[] }>(
+      await this.context.get("/v1/business-units"),
+      "list business units",
+      200,
+    );
+    const unit = units.find(({ archived }) => !archived);
+    expect(unit, "an active business unit").toBeDefined();
+    return unit?.id ?? "";
+  }
+
+  async invite(email: string, orgRole: OrgRole, memberships: Membership[] = []): Promise<string> {
+    const invitation = await ok<{ id: string }>(
+      await this.context.post("/v1/invitations", { data: { email, org_role: orgRole, memberships } }),
+      "invite",
+      201,
+    );
+    return invitation.id;
+  }
+
+  /**
+   * Invites a person and accepts the emailed invitation for them, in a context of its own, so the
+   * new user exists and the browser is still signed in as before.
+   */
+  async createUser(
+    local: string,
+    orgRole: OrgRole,
+    memberships: Membership[] = [],
+    displayName = `E2E ${local}`,
+  ): Promise<CreatedUser> {
+    const email = uniqueEmail(this.account, local);
+    await this.invite(email, orgRole, memberships);
+    const link = await emailedLink(email, "accept-invitation");
+    const context = await request.newContext({ baseURL: link.origin, extraHTTPHeaders: { Origin: link.origin } });
+    try {
+      const me = await ok<{ user: { id: string } }>(
+        await context.post("/v1/invitations/accept", {
+          data: { token: linkToken(link), display_name: displayName, password: MEMBER_PASSWORD },
+        }),
+        "accept the invitation",
+        200,
+      );
+      return {
+        id: me.user.id,
+        email,
+        displayName,
+        password: MEMBER_PASSWORD,
+        organizationSlug: this.account.organizationSlug,
+      };
+    } finally {
+      await context.dispose();
+    }
+  }
+}
+
+/** Signs the browser of `page` in as `user` through the API, replacing any session it had. */
+export async function signInAs(
+  page: Page,
+  appOrigin: string,
+  user: Pick<CreatedUser, "organizationSlug" | "email" | "password">,
+): Promise<void> {
+  const response = await page.request.post("/v1/auth/sessions", {
+    headers: { Origin: appOrigin },
+    data: { organization_slug: user.organizationSlug, email: user.email, password: user.password },
+  });
+  expect(response.status(), "sign-in through the API").toBe(200);
+}

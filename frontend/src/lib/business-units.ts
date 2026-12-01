@@ -15,6 +15,7 @@ export type CreateBusinessUnit = components["schemas"]["CreateBusinessUnit"];
 export type UpdateBusinessUnit = components["schemas"]["UpdateBusinessUnit"];
 export type DistanceUnit = components["schemas"]["DistanceUnitName"];
 export type RoleMatrix = components["schemas"]["RoleMatrix"];
+export type UnitMember = components["schemas"]["MemberBody"];
 
 export const DISTANCE_UNITS: readonly DistanceUnit[] = ["km", "mi"];
 
@@ -36,6 +37,36 @@ export function businessUnitsQueryOptions(client: ApiClient = apiClient) {
     queryFn: async ({ signal }) =>
       (await client.GET("/v1/business-units", { params: { query: { include_archived: true } }, signal }))
         .business_units,
+  });
+}
+
+/**
+ * `GET /v1/business-units/{id}`: one unit, through the API's business unit scope (spec §7.2). A
+ * unit of another organization is `404`, the same as one that does not exist; a unit of the
+ * caller's organization they may not read is `403` (spec §4 "Existence is private").
+ */
+export function businessUnitQueryOptions(businessUnitId: string, client: ApiClient = apiClient) {
+  return queryOptions({
+    queryKey: [...BUSINESS_UNITS_QUERY_KEY, businessUnitId],
+    queryFn: ({ signal }) =>
+      client.GET("/v1/business-units/{business_unit_id}", {
+        params: { path: { business_unit_id: businessUnitId } },
+        signal,
+      }),
+  });
+}
+
+/** `GET /v1/business-units/{id}/members`: the people who can act in the unit (spec §7.6). */
+export function businessUnitMembersQueryOptions(businessUnitId: string, client: ApiClient = apiClient) {
+  return queryOptions({
+    queryKey: [...BUSINESS_UNITS_QUERY_KEY, businessUnitId, "members"],
+    queryFn: async ({ signal }) =>
+      (
+        await client.GET("/v1/business-units/{business_unit_id}/members", {
+          params: { path: { business_unit_id: businessUnitId } },
+          signal,
+        })
+      ).members,
   });
 }
 

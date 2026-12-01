@@ -27,20 +27,11 @@ const WORKSPACE_ROUTES: readonly RouteCase[] = (
   sidebarNav: `nav-${key}`,
 }));
 
-/** Settings pages that are still route shells. Business units and Roles have their own spec (`business-units.spec.ts`). */
-const SETTINGS_ROUTES: readonly RouteCase[] = [{ key: "team", headingKey: "nav.settingsTeam" }].map(
-  ({ key, headingKey }) => ({
-    key: `settings-${key}`,
-    path: `/settings/${key}`,
-    testId: `page-settings-${key}`,
-    headingKey,
-    emptyPrefix: `settings.${key}`,
-    breadcrumbGroupKey: "nav.settings",
-    sidebarNav: "nav-settings",
-  }),
-);
-
-const ALL_ROUTES = [...WORKSPACE_ROUTES, ...SETTINGS_ROUTES];
+/**
+ * Every settings page has its own spec now: Team in `team.spec.ts`, Business units and Roles in
+ * `business-units.spec.ts`. Here only the Settings link, the redirect, and the sub-nav are checked.
+ */
+const ALL_ROUTES = WORKSPACE_ROUTES;
 
 /** Every settings page an owner may open, in sub-nav order. */
 const SETTINGS_PAGES = [
@@ -52,6 +43,25 @@ const SETTINGS_PAGES = [
 /** `GET /v1/roles`, which the Roles page calls. */
 function rolesUrl(app: AppDriver): string {
   return new URL("v1/roles", app.monitor.apiBase).toString();
+}
+
+/** `GET /v1/users` and `GET /v1/invitations`, which the Team page calls for an owner. */
+function teamUrls(app: AppDriver): string[] {
+  return ["v1/users", "v1/invitations"].map((path) => new URL(path, app.monitor.apiBase).toString());
+}
+
+/** The Team page, opened from the Settings link or the redirect, with the breadcrumb and the active links. */
+async function expectTeamPage(app: AppDriver): Promise<void> {
+  const { page } = app;
+  const root = page.getByTestId("page-settings-team");
+  await expect(root).toBeVisible();
+  await expect(root.getByRole("heading", { level: 1 })).toHaveText(app.t("nav.settingsTeam"));
+  await expect(page.getByTestId("team-users-table")).toBeVisible();
+  await expect(page.getByTestId("breadcrumb")).toHaveText(
+    new RegExp(`${app.t("nav.settings")}\\s*${app.t("nav.settingsTeam")}`),
+  );
+  await expect(page.getByTestId("nav-settings")).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("app-sidebar").locator('[aria-current="page"]')).toHaveCount(1);
 }
 
 /** AC-R1: the root test ID, the heading, and exactly one empty state with icon, title, and description. */
@@ -114,17 +124,14 @@ test.describe("Workspace and settings routes", () => {
     // The Settings link lands on the first settings page.
     await page.getByTestId("nav-settings").click();
     await expect(page).toHaveURL("/settings/team");
-    const team = SETTINGS_ROUTES[0] as RouteCase;
-    await expectRouteShell(app, team);
-    await expectNoDemoContent(page);
-    await app.expectGlobalCriteria(team.headingKey);
+    await expectTeamPage(app);
+    await app.expectGlobalCriteria("nav.settingsTeam", { apiRequests: teamUrls(app) });
   });
 
   test("/settings redirects to Team, and the sub-nav switches between the settings pages", async ({ app, page }) => {
     await app.open("/settings");
     await expect(page).toHaveURL("/settings/team");
-    const [team] = SETTINGS_ROUTES as [RouteCase];
-    await expectRouteShell(app, team);
+    await expectTeamPage(app);
 
     const subnav = page.getByTestId("settings-subnav");
     await expect(subnav).toHaveAccessibleName(app.t("settings.navLabel"));
@@ -147,7 +154,7 @@ test.describe("Workspace and settings routes", () => {
     await expect.poll(() => focusRingUsesRingToken(page)).toBe(true);
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL("/settings/team");
-    await app.expectGlobalCriteria(team.headingKey, { apiRequests: [rolesUrl(app)] });
+    await app.expectGlobalCriteria("nav.settingsTeam", { apiRequests: [rolesUrl(app), ...teamUrls(app)] });
   });
 
   test("/pipeline and /interviews say the feature is coming, with no date", async ({ app, page }) => {

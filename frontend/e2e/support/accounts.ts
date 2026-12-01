@@ -32,3 +32,19 @@ export function accountFor(projectName: string): BootstrapAccount {
     password: E2E_PASSWORD,
   };
 }
+
+/**
+ * The owner of a second organization of the same project (`e2e-pt-br-dark-other`), for the
+ * isolation scenarios between organizations (spec §11 S7 AC 5).
+ */
+export function otherAccountFor(projectName: string): BootstrapAccount {
+  const account = accountFor(projectName);
+  const slug = `${account.organizationSlug}-other`;
+  return {
+    organizationSlug: slug,
+    organizationName: `Globex Talent ${projectName}`,
+    email: `owner@${slug}.example.com`,
+    displayName: "Grace Hopper",
+    password: E2E_PASSWORD,
+  };
+}
