@@ -104,7 +104,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Identity provider (IdP)**: the organization's OIDC server that authenticates its people, for example its workforce directory.
 - **Issuer**: the identity provider's URL, which must equal the `issuer` of its discovery document and the `iss` of every ID token it signs.
 - **Allowed email domain**: an email domain whose people may sign in to the organization with SSO. Matched exactly, without subdomains.
-- **SSO sign-in flow**: one started SSO sign-in, bound to the browser by the `__Host-talvoro_sso` cookie, single-use, valid for 10 minutes.
+- **SSO sign-in flow**: one started SSO sign-in, bound to the browser by the `__Host-talvoro_sso` cookie, single-use, valid for 10 minutes. The cookie value is its only secret; the server stores only a hash of it and derives `state`, `nonce`, and the PKCE verifier from it.
 - **Redirect URI**: `<PUBLIC_ORIGIN>/v1/auth/sso/callback`, the one address the owner registers at the identity provider.
 - **Local test identity provider**: the OIDC provider that the E2E suite runs on the loopback interface (`oidc-provider`); it needs no network and no account.
 
