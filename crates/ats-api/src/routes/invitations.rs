@@ -236,7 +236,8 @@ async fn managed_invitation(
 /// Invite a person.
 ///
 /// Sends an email with a link that is valid for 7 days. A pending invitation to the same address
-/// is replaced. Needs `users.manage`, and `owners.manage` to invite an owner. Every business unit
+/// is replaced. Needs `users.manage`, and `owners.manage` to invite an owner or to replace an
+/// owner's invitation. Every business unit
 /// is looked up in the caller's organization first: a unit of another organization is `404`.
 #[utoipa::path(
     post,
@@ -247,7 +248,7 @@ async fn managed_invitation(
     responses(
         (status = 201, description = "The invitation; its email was sent.", body = InvitationBody),
         (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` to invite an owner or to replace an owner's pending invitation; Enterprise Feature: `client_reviewer`, which no edition grants until its PII masking exists; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not Found: a business unit of a membership is not in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Conflict: a user of this organization already has this email address.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation Failed. Codes: `email.invalid`, `memberships.not_member`, `memberships.duplicate_unit`, `memberships.archived_unit`, `memberships.client_reviewer_not_external`; or a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
@@ -290,6 +291,15 @@ pub async fn create_invitation(
     mail_setup(&state)?;
 
     repo::organizations::lock(&mut tx).await?;
+    // The new invitation replaces a pending one to the same address, which is a revocation:
+    // replacing an owner invitation needs `owners.manage`, whatever the new role.
+    let replaces_owner = repo::invitations::list_pending(&mut tx)
+        .await?
+        .iter()
+        .any(|pending| pending.email == email && pending.org_role == OrgRole::Owner);
+    if replaces_owner {
+        ctx.require(OrgPermission::OwnersManage)?;
+    }
     if repo::users::email_taken(&mut tx, &email).await? {
         return Err(ApiError::Conflict {
             detail: EMAIL_IN_USE,

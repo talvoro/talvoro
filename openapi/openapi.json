@@ -712,7 +712,7 @@
           },
           "role": {
             "$ref": "#/components/schemas/BusinessUnitRoleName",
-            "description": "`client_reviewer` is Enterprise only, and only in an external-client unit."
+            "description": "`client_reviewer` is Enterprise only, and only in an external-client unit. No build\ngrants it until its PII masking exists."
           }
         },
         "required": [
@@ -2309,7 +2309,7 @@
         ]
       },
       "post": {
-        "description": "Sends an email with a link that is valid for 7 days. A pending invitation to the same address\nis replaced. Needs `users.manage`, and `owners.manage` to invite an owner. Every business unit\nis looked up in the caller's organization first: a unit of another organization is `404`.",
+        "description": "Sends an email with a link that is valid for 7 days. A pending invitation to the same address\nis replaced. Needs `users.manage`, and `owners.manage` to invite an owner or to replace an\nowner's invitation. Every business unit\nis looked up in the caller's organization first: a unit of another organization is `404`.",
         "operationId": "createInvitation",
         "requestBody": {
           "content": {
@@ -2350,7 +2350,7 @@
                 }
               }
             },
-            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin."
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` to invite an owner or to replace an owner's pending invitation; Enterprise Feature: `client_reviewer`, which no edition grants until its PII masking exists; or CSRF Rejected: `Origin` is missing or not the public origin."
           },
           "404": {
             "content": {
@@ -3362,7 +3362,7 @@
                 }
               }
             },
-            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin."
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer`, which no edition grants until its PII masking exists; or CSRF Rejected: `Origin` is missing or not the public origin."
           },
           "404": {
             "content": {

@@ -6,7 +6,8 @@
 //! 1. every ID in the path and the body is resolved in the caller's organization: an ID of
 //!    another organization, or none at all, is `404 not-found`, whatever the caller's role;
 //! 2. the permission (`403 forbidden`);
-//! 3. the edition: `client_reviewer` in the Community build is `403 enterprise-feature`;
+//! 3. the edition: a role the build does not grant (`client_reviewer`, in every build until its
+//!    PII masking exists) is `403 enterprise-feature`;
 //! 4. validation (`422 validation-failed`);
 //! 5. the organization's invariants (`409 conflict`).
 
@@ -33,7 +34,8 @@ use crate::routes::roles::{unit_role, unit_role_name};
 pub struct MembershipBody {
     #[schema(value_type = String, format = "uuid")]
     pub business_unit_id: Uuid,
-    /// `client_reviewer` is Enterprise only, and only in an external-client unit.
+    /// `client_reviewer` is Enterprise only, and only in an external-client unit. No build
+    /// grants it until its PII masking exists.
     pub role: BusinessUnitRoleName,
 }
 
@@ -74,16 +76,18 @@ pub async fn resolve_memberships(
 }
 
 impl ResolvedMemberships {
-    /// Step 3: `client_reviewer` is an Enterprise role (spec §9.1).
+    /// Step 3: every requested role must be one `edition` grants (spec §9.1, see
+    /// [`BusinessUnitRole::grantable_in`]).
     pub fn check_edition(&self, edition: Edition) -> Result<(), ApiError> {
-        let wants_reviewer = self
+        if self
             .items
             .iter()
-            .any(|(_, role)| *role == BusinessUnitRole::ClientReviewer);
-        if wants_reviewer && edition != Edition::Enterprise {
-            return Err(ApiError::EnterpriseFeature);
+            .all(|(_, role)| role.grantable_in(edition))
+        {
+            Ok(())
+        } else {
+            Err(ApiError::EnterpriseFeature)
         }
-        Ok(())
     }
 
     /// Step 4: only `member` users have memberships, one per unit, never in an archived unit,

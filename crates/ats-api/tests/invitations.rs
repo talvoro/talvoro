@@ -409,6 +409,42 @@ async fn inviting_follows_the_role_rules_and_reports_every_error() {
         .status,
         201
     );
+    // Re-inviting the address of a pending owner invitation would replace it, so it needs
+    // `owners.manage` too, whatever the new role: the owner invitation stays pending.
+    let pending_owner = ids(
+        &common::call(
+            &app.router,
+            "GET",
+            "/v1/invitations",
+            &acme.owner_token,
+            None,
+        )
+        .await
+        .json(),
+        "invitations",
+    );
+    for role in ["member", "admin"] {
+        assert_problem(
+            &invite(&app, &admin_token, "new-owner@example.com", role, json!([])).await,
+            403,
+            "forbidden",
+        );
+    }
+    assert_eq!(
+        ids(
+            &common::call(
+                &app.router,
+                "GET",
+                "/v1/invitations",
+                &acme.owner_token,
+                None
+            )
+            .await
+            .json(),
+            "invitations",
+        ),
+        pending_owner
+    );
     // A member has no `users.manage`.
     assert_problem(
         &invite(&app, &recruiter_token, "x@example.com", "member", json!([])).await,
@@ -519,8 +555,8 @@ async fn inviting_follows_the_role_rules_and_reports_every_error() {
     assert_problem(&list, 403, "forbidden");
 }
 
-/// AC 6: in the Community build `client_reviewer` cannot be invited or assigned, while an
-/// external-client unit can still be marked as one.
+/// AC 6: in the Community build `client_reviewer` cannot be invited, assigned, or granted on
+/// acceptance, while an external-client unit can still be marked as one.
 #[tokio::test]
 async fn client_reviewer_is_an_enterprise_feature_in_the_community_build() {
     let (app, sender) = recording_app().await;
@@ -566,6 +602,26 @@ async fn client_reviewer_is_an_enterprise_feature_in_the_community_build() {
     )
     .await;
     assert_problem(&assigned, 403, "enterprise-feature");
+    assert!(
+        testing::snapshot(&app.pool, "business_unit_memberships")
+            .await
+            .is_empty()
+    );
+
+    // An invitation that names the role (stored directly, as no route creates one) creates
+    // the account without the membership.
+    let (_, token) = testing::insert_invitation(
+        &app.pool,
+        acme.id,
+        acme.owner,
+        "client@example.com",
+        OrgRole::Member,
+        &[(acme.unit, BusinessUnitRole::ClientReviewer)],
+        common::start_time(),
+    )
+    .await;
+    let accepted = accept(&app, token.expose(), "Client", "client long password").await;
+    assert_eq!(accepted.status, 200, "{}", accepted.text);
     assert!(
         testing::snapshot(&app.pool, "business_unit_memberships")
             .await

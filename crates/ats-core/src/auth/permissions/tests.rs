@@ -246,6 +246,22 @@ fn business_unit_roles_round_trip_and_only_client_reviewer_is_enterprise() {
     assert_eq!(BusinessUnitRole::parse("owner"), None);
 }
 
+/// Spec §9.1: no build grants `client_reviewer` until its PII masking exists (S10). The
+/// Enterprise build would otherwise show a client reviewer unmasked names and emails in the
+/// unit member directory (§7.6). Every other role is granted in both editions.
+#[test]
+fn no_edition_grants_client_reviewer_before_pii_masking() {
+    for role in BusinessUnitRole::ALL {
+        for edition in [Edition::Community, Edition::Enterprise] {
+            assert_eq!(
+                role.grantable_in(edition),
+                role != ClientReviewer,
+                "{role:?} in {edition:?}"
+            );
+        }
+    }
+}
+
 proptest! {
     /// For random members with random memberships, every permission in every unit (their own
     /// and others) agrees with the spec's table.

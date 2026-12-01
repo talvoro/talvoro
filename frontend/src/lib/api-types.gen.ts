@@ -321,7 +321,8 @@ export interface paths {
         /**
          * Invite a person.
          * @description Sends an email with a link that is valid for 7 days. A pending invitation to the same address
-         *     is replaced. Needs `users.manage`, and `owners.manage` to invite an owner. Every business unit
+         *     is replaced. Needs `users.manage`, and `owners.manage` to invite an owner or to replace an
+         *     owner's invitation. Every business unit
          *     is looked up in the caller's organization first: a unit of another organization is `404`.
          */
         post: operations["createInvitation"];
@@ -874,7 +875,10 @@ export interface components {
         MembershipBody: {
             /** Format: uuid */
             business_unit_id: string;
-            /** @description `client_reviewer` is Enterprise only, and only in an external-client unit. */
+            /**
+             * @description `client_reviewer` is Enterprise only, and only in an external-client unit. No build
+             *     grants it until its PII masking exists.
+             */
             role: components["schemas"]["BusinessUnitRoleName"];
         };
         /**
@@ -2017,7 +2021,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` to invite an owner or to replace an owner's pending invitation; Enterprise Feature: `client_reviewer`, which no edition grants until its PII masking exists; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2850,7 +2854,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer`, which no edition grants until its PII masking exists; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;
