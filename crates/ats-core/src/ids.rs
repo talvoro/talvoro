@@ -61,6 +61,8 @@ typed_ids! {
     ConsentId;
     /// One row of the compliance audit trail (`audit_logs`).
     AuditLogId;
+    /// One entry of the hash-chained AI audit log (`ai_scoring_audit_logs`), and its payload.
+    AiAuditEntryId;
     /// A magic link that opens the privacy portal for one candidate.
     PortalLinkId;
     /// A candidate's privacy portal session.

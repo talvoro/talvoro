@@ -16,10 +16,13 @@ records), and decision B5 of the consent and privacy spec (`docs/specs/consent-p
      owns nothing and holds only `SELECT` and `INSERT` on the append-only tables.
 3. **The append-only tables accept `INSERT` and `SELECT` only.** They are:
    - `privacy_consents`, the consent ledger;
-   - `audit_logs`, the compliance audit trail.
+   - `audit_logs`, the compliance audit trail;
+   - `ai_scoring_audit_logs`, the hash-chained AI audit log (since migration
+     `20261207000000_ai_audit_log.sql`).
 
-   The AI audit log (`ai_scoring_audit_logs`) joins this list when it ships; its migration and
-   this page will say so.
+   Its companion tables are ordinary: `ai_audit_payloads` (the erasable evaluations, which
+   erasure deletes) and `ai_audit_chain_heads` (each organization's last link, which every append
+   moves forward) keep read and write access.
 
 ### What protects the append-only tables
 
@@ -29,11 +32,12 @@ records), and decision B5 of the consent and privacy spec (`docs/specs/consent-p
 | Revoked privileges in the migration | The migration that creates each table revokes `UPDATE`, `DELETE`, and `TRUNCATE` from `PUBLIC` and from every role other than the owner that holds a grant on it, including grants from `ALTER DEFAULT PRIVILEGES`. | Every role except the owner. |
 | A separate API role | The API connects as a role that does not own the tables, so it cannot disable the triggers or grant itself the privileges back. | The API, and anyone who takes over the API's connection. |
 
-**Without a separate API role, the consent ledger and the compliance audit trail are protected by
-the triggers only.** A table owner can disable a trigger (`ALTER TABLE … DISABLE TRIGGER`), so an
+**Without a separate API role, the consent ledger, the compliance audit trail, and the AI audit
+log are protected by the triggers only.** A table owner can disable a trigger (`ALTER TABLE … DISABLE TRIGGER`), so an
 API that connects as the owner could still change or delete their rows. The API detects this: at
 startup, it logs one warning naming every append-only table its role can still update, delete
-from, or truncate. A single-role install (the API connects as the owner) stays supported for
+from, or truncate. A change to the AI audit log is still detected afterwards: it is hash-chained,
+and `POST /v1/ai-audit-logs/verify` reports a changed, removed, or inserted row. A single-role install (the API connects as the owner) stays supported for
 development and CI, with that warning.
 
 ## Setting up the two roles
@@ -75,8 +79,8 @@ are idempotent:
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO talvoro_api;
 
 -- The append-only tables: SELECT and INSERT only.
-REVOKE UPDATE, DELETE, TRUNCATE ON privacy_consents, audit_logs FROM talvoro_api;
-GRANT SELECT, INSERT ON privacy_consents, audit_logs TO talvoro_api;
+REVOKE UPDATE, DELETE, TRUNCATE ON privacy_consents, audit_logs, ai_scoring_audit_logs FROM talvoro_api;
+GRANT SELECT, INSERT ON privacy_consents, audit_logs, ai_scoring_audit_logs TO talvoro_api;
 ```
 
 Run the API and the workers as `talvoro_api`, and let only the owner migrate:
@@ -94,7 +98,7 @@ Connected as the API role, this query must return no rows:
 SELECT table_name, privilege_type
 FROM information_schema.role_table_grants
 WHERE grantee = current_user
-  AND table_name IN ('privacy_consents', 'audit_logs')
+  AND table_name IN ('privacy_consents', 'audit_logs', 'ai_scoring_audit_logs')
   AND privilege_type IN ('UPDATE', 'DELETE', 'TRUNCATE');
 ```
 

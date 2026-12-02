@@ -27,6 +27,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::ai::candidate::{
+    CandidateCallError, CandidateCompletion, CandidateRequest, CanonicalInputs,
+};
 use crate::ai::clock::{self, Clock};
 use crate::ai::credentials::{CredentialResolver, ProviderConfig};
 use crate::ai::provider::{
@@ -36,10 +39,12 @@ use crate::ai::sanitize::{self, Nonce};
 use crate::ai::usage::{self, Operation, UsageOutcome, UsageRecord, UsageStore};
 use crate::ai::{
     AiCallContext, EmbedRequest, Embeddings, LlmError, StructuredRequest, StructuredResponse,
-    TokenUsage,
+    TokenUsage, UntrustedInput,
 };
 use crate::config::{ConfigError, env_lookup, parse_var};
 use crate::db::DbError;
+use crate::privacy::ai_audit::canonical_inputs;
+use crate::privacy::guard::ConsentTicket;
 
 /// Gateway limits, read once at startup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,6 +307,61 @@ impl LlmGateway {
         let result = self.run_complete(ctx, &request, &mut tally).await;
         self.finish(ctx, tally, result.as_ref().err()).await;
         result
+    }
+
+    /// A structured completion over candidate data: the only way candidate data reaches a
+    /// provider (consent and privacy spec §7.2). `ticket` is the consent that covered the read of
+    /// every input. A ticket of another organization than `ctx`, or an input read for another
+    /// candidate or organization than the ticket's, is refused before anything is sent
+    /// ([`CandidateCallError::TicketMismatch`]). Otherwise the call runs exactly as
+    /// [`Self::complete`], and the answer carries the ticket, the usage record's ID, and the
+    /// canonical inputs the commit needs.
+    pub async fn complete_for_candidate<T: DeserializeOwned>(
+        &self,
+        ctx: &AiCallContext,
+        ticket: &ConsentTicket,
+        request: CandidateRequest,
+    ) -> Result<CandidateCompletion<T>, CandidateCallError> {
+        let organization = ticket.organization_id();
+        let covered = ctx.organization_id == organization.as_uuid()
+            && request.inputs.iter().all(|input| {
+                input.organization_id() == organization
+                    && input.candidate_id() == ticket.candidate_id()
+            });
+        if !covered {
+            return Err(CandidateCallError::TicketMismatch);
+        }
+        let inputs = CanonicalInputs(canonical_inputs(
+            request
+                .inputs
+                .iter()
+                .map(|input| (input.label().as_str(), input.text())),
+        ));
+        let structured = StructuredRequest {
+            instructions: request.instructions,
+            untrusted: request
+                .inputs
+                .iter()
+                .map(|input| UntrustedInput::new(input.label(), input.text()))
+                .collect(),
+            schema: request.schema,
+            max_output_tokens: request.max_output_tokens,
+        };
+        let mut tally = self.tally(Operation::Structured);
+        let result = self.run_complete(ctx, &structured, &mut tally).await;
+        let usage_record_id = self.finish(ctx, tally, result.as_ref().err()).await;
+        let response: StructuredResponse<T> = result?;
+        Ok(CandidateCompletion {
+            value: response.value,
+            usage: response.usage,
+            model: response.model,
+            provider: response.provider,
+            usage_record_id,
+            ticket: ticket.clone(),
+            llm_purpose: ctx.purpose,
+            request_id: ctx.request_id.clone(),
+            inputs,
+        })
     }
 
     /// Embeds each input. Sanitization, the rate limit, the budget, credentials, and usage
@@ -641,10 +701,12 @@ impl LlmGateway {
         }
     }
 
-    async fn finish(&self, ctx: &AiCallContext, tally: Tally, error: Option<&LlmError>) {
+    /// Writes the call's usage record and log line. Returns the record's ID.
+    async fn finish(&self, ctx: &AiCallContext, tally: Tally, error: Option<&LlmError>) -> Uuid {
         let now = self.clock.now();
         let outcome = error.map_or(UsageOutcome::Success, LlmError::outcome);
         let record = UsageRecord {
+            id: Uuid::new_v4(),
             organization_id: ctx.organization_id,
             purpose: ctx.purpose,
             operation: tally.operation,
@@ -686,6 +748,7 @@ impl LlmGateway {
                 "llm usage record could not be written"
             );
         }
+        record.id
     }
 }
 
