@@ -11,6 +11,7 @@ use std::borrow::Cow;
 
 use jiff::Timestamp;
 
+pub mod audit_logs;
 pub mod business_units;
 pub mod candidates;
 pub mod invitations;
@@ -18,6 +19,8 @@ pub mod llm_credentials;
 pub mod memberships;
 pub mod organizations;
 pub mod password_resets;
+pub mod portal;
+pub mod privacy_consents;
 pub mod sessions;
 pub mod users;
 

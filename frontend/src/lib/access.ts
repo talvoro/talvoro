@@ -18,7 +18,9 @@ export type OrgPermission =
   | "business_units.manage"
   | "roles.read"
   | "api_keys.manage"
-  | "llm_credentials.manage";
+  | "llm_credentials.manage"
+  | "privacy.read"
+  | "privacy.manage";
 
 /** Permissions checked in one business unit (spec §6.2). */
 export type UnitPermission =

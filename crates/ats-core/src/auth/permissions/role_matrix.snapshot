@@ -9,6 +9,8 @@ business_units.manage | organization | owner, admin | - | admin
 roles.read | organization | owner, admin, member | recruiter, hiring_manager, interviewer | admin
 api_keys.manage | organization | owner, admin | - | -
 llm_credentials.manage | organization | owner, admin | - | -
+privacy.read | organization | owner, admin | - | admin
+privacy.manage | organization | owner, admin | - | -
 business_unit.read | business_unit | owner, admin | recruiter, hiring_manager, interviewer, client_reviewer | admin, recruiter, hiring_manager, interviewer
 jobs.read | business_unit | owner, admin | recruiter, hiring_manager, interviewer, client_reviewer | admin, recruiter, hiring_manager, interviewer
 jobs.manage | business_unit | owner, admin | recruiter | admin, recruiter

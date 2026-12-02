@@ -122,6 +122,10 @@ pub enum ApiError {
     /// §4).
     #[error("candidate anonymized")]
     CandidateAnonymized,
+    /// A consent grant names a notice version or hash that is no longer current (consent and
+    /// privacy spec §4).
+    #[error("notice changed")]
+    NoticeChanged,
     #[error("rate limited")]
     RateLimited { retry_after: Duration },
     #[error("budget exhausted")]
@@ -182,6 +186,7 @@ impl ApiError {
             Self::InvalidToken => &INVALID_TOKEN,
             Self::Conflict { .. } => &CONFLICT,
             Self::CandidateAnonymized => &CANDIDATE_ANONYMIZED,
+            Self::NoticeChanged => &NOTICE_CHANGED,
             Self::RateLimited { .. } => &RATE_LIMITED,
             Self::BudgetExhausted { .. } => &BUDGET_EXHAUSTED,
             Self::NotReady { .. } => &NOT_READY,
@@ -332,6 +337,8 @@ kinds! {
         "The request conflicts with the current state of the resource.";
     CANDIDATE_ANONYMIZED: "candidate-anonymized", GONE, "Candidate Anonymized",
         "This candidate's personal data was erased; the record can no longer change.";
+    NOTICE_CHANGED: "notice-changed", CONFLICT, "Notice Changed",
+        "The notice changed since it was shown. Read the current notice and decide again.";
     RATE_LIMITED: "rate-limited", TOO_MANY_REQUESTS, "Rate Limited",
         "Too many requests. Retry after the time given in the Retry-After header.";
     BUDGET_EXHAUSTED: "budget-exhausted", TOO_MANY_REQUESTS, "Budget Exhausted",

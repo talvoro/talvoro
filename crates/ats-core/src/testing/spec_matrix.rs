@@ -29,6 +29,9 @@ pub fn user_holds(
         OrgPermission::RolesRead => owner_or_admin || !only_client_reviewer,
         OrgPermission::ApiKeysManage => owner_or_admin,
         OrgPermission::LlmCredentialsManage => owner_or_admin,
+        // Consent and privacy spec §7.10.
+        OrgPermission::PrivacyRead => owner_or_admin,
+        OrgPermission::PrivacyManage => owner_or_admin,
     }
 }
 
@@ -65,12 +68,15 @@ pub fn unit_role_holds(role: BusinessUnitRole, permission: UnitPermission) -> bo
 }
 
 /// Whether an organization-wide `admin` API key holds `permission`: "the admin row minus
-/// `api_keys.manage` and `llm_credentials.manage`".
+/// `api_keys.manage` and `llm_credentials.manage`", and never `privacy.manage` ("users only,
+/// never an API key", consent and privacy spec §7.10).
 pub fn admin_key_holds(permission: OrgPermission) -> bool {
     user_holds(OrgRole::Admin, &[], permission)
         && !matches!(
             permission,
-            OrgPermission::ApiKeysManage | OrgPermission::LlmCredentialsManage
+            OrgPermission::ApiKeysManage
+                | OrgPermission::LlmCredentialsManage
+                | OrgPermission::PrivacyManage
         )
 }
 

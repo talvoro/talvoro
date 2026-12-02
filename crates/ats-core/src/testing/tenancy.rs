@@ -313,6 +313,71 @@ pub async fn until_someone_waits_on(pool: &PgPool, pid: i32) {
     }
 }
 
+/// Returns once at least `count` other backends wait, directly or behind another waiter, for a
+/// lock that the backend `pid` holds: a test that holds a row lock learns, without a sleep, that
+/// every racing request reached it. Postgres queues a second waiter for the same row behind the
+/// first one, so `pg_blocking_pids` of that waiter names the first waiter, not `pid`.
+pub async fn until_waiters_on(pool: &PgPool, pid: i32, count: i64) {
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "WITH RECURSIVE waiters(pid) AS (
+                 SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+                 UNION
+                 SELECT a.pid FROM pg_stat_activity a, waiters w
+                 WHERE w.pid = ANY(pg_blocking_pids(a.pid))
+             )
+             SELECT count(*) FROM waiters",
+        )
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+        .expect("read lock waits");
+        if waiting >= count {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Opens a privacy portal session for one candidate at `now` without a magic link, as if a link
+/// with `evidence_message_id` had been redeemed. Returns its ID and cookie token.
+pub async fn insert_portal_session(
+    pool: &PgPool,
+    organization_id: OrganizationId,
+    business_unit_id: BusinessUnitId,
+    candidate_id: crate::ids::CandidateId,
+    evidence_message_id: &str,
+    now: jiff::Timestamp,
+) -> (crate::ids::PortalSessionId, SessionToken) {
+    let token = SessionToken::generate();
+    let id = crate::ids::PortalSessionId::new();
+    let absolute = crate::ai::clock::add(now, crate::portal::SESSION_ABSOLUTE_TIMEOUT);
+    let idle = crate::ai::clock::add(now, crate::portal::SESSION_IDLE_TIMEOUT).min(absolute);
+    let mut tx = SystemTx::begin(pool).await.expect("begin");
+    sqlx::query(
+        "INSERT INTO portal_sessions (id, organization_id, business_unit_id, candidate_id,
+             token_sha256, evidence_message_id, created_at, last_seen_at, idle_expires_at,
+             absolute_expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7::float8 / 1000000),
+             to_timestamp($7::float8 / 1000000), to_timestamp($8::float8 / 1000000),
+             to_timestamp($9::float8 / 1000000))",
+    )
+    .bind(id.as_uuid())
+    .bind(organization_id.as_uuid())
+    .bind(business_unit_id.as_uuid())
+    .bind(candidate_id.as_uuid())
+    .bind(&token.hash()[..])
+    .bind(evidence_message_id)
+    .bind(micros(now))
+    .bind(micros(idle))
+    .bind(micros(absolute))
+    .execute(tx.conn())
+    .await
+    .expect("insert portal session");
+    tx.commit().await.expect("commit");
+    (id, token)
+}
+
 /// How many rows of `table` the transaction sees.
 pub async fn count_rows(tx: &mut TenantTx, table: &str) -> i64 {
     assert!(

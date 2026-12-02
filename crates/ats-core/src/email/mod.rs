@@ -245,6 +245,7 @@ pub struct OutboundEmail {
     html_body: Option<String>,
     idempotency_key: IdempotencyKey,
     tags: Vec<EmailTag>,
+    message_id: Option<String>,
 }
 
 impl OutboundEmail {
@@ -272,7 +273,27 @@ impl OutboundEmail {
             html_body: None,
             idempotency_key,
             tags: Vec::new(),
+            message_id: None,
         })
+    }
+
+    /// Sends the message with this `Message-ID` (without angle brackets) instead of a new one,
+    /// so the caller can store it before sending, as evidence of what it sent. It must be
+    /// `<local>@<domain>`: a local part of letters, digits, `.`, `_`, and `-` (1 to 128), and a
+    /// domain of letters, digits, `.`, and `-` (1 to 253); otherwise
+    /// [`EmailError::InvalidHeader`].
+    pub fn with_message_id(mut self, message_id: impl Into<String>) -> Result<Self, EmailError> {
+        let message_id = message_id.into();
+        if !is_valid_message_id(&message_id) {
+            return Err(EmailError::InvalidHeader);
+        }
+        self.message_id = Some(message_id);
+        Ok(self)
+    }
+
+    /// The `Message-ID` set by [`OutboundEmail::with_message_id`], if any.
+    pub fn message_id(&self) -> Option<&str> {
+        self.message_id.as_deref()
     }
 
     pub fn with_html_body(mut self, html_body: impl Into<String>) -> Self {
@@ -331,6 +352,7 @@ impl fmt::Debug for OutboundEmail {
             .field("html_body", &self.html_body.as_ref().map(|_| REDACTED))
             .field("idempotency_key", &self.idempotency_key.as_str())
             .field("tags", &self.tags.len())
+            .field("message_id", &self.message_id)
             .finish()
     }
 }
@@ -352,6 +374,28 @@ pub trait EmailSender: Send + Sync {
 /// A new, unique `Message-ID` value (without angle brackets) in the sender's domain.
 pub(crate) fn new_message_id(from: &Mailbox) -> String {
     format!("{}@{}", uuid::Uuid::new_v4().simple(), from.domain())
+}
+
+/// The `Message-ID` of `email`: the one the caller set, or a new one in the sender's domain.
+pub(crate) fn message_id_for(email: &OutboundEmail, from: &Mailbox) -> String {
+    email
+        .message_id()
+        .map_or_else(|| new_message_id(from), str::to_owned)
+}
+
+/// Whether `value` is a `Message-ID` [`OutboundEmail::with_message_id`] accepts.
+pub fn is_valid_message_id(value: &str) -> bool {
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    (1..=128).contains(&local.len())
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && (1..=253).contains(&domain.len())
+        && domain
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
 /// The one log line of a send: IDs, counts, and the outcome only.
@@ -410,6 +454,42 @@ mod tests {
         assert_ne!(a, b);
         assert!(a.ends_with("@talvoro.test"), "{a}");
         assert!(a.bytes().all(|b| b.is_ascii_graphic()) && !a.contains(['<', '>']));
+        assert!(is_valid_message_id(&a), "{a}");
+    }
+
+    #[test]
+    fn a_preset_message_id_is_used_and_validated() {
+        let from = Mailbox::new("no-reply@talvoro.test").unwrap();
+        let email = || {
+            OutboundEmail::new(
+                vec![Mailbox::new("ana@example.com").unwrap()],
+                "Subject",
+                "Body",
+                IdempotencyKey::new("k").unwrap(),
+            )
+            .unwrap()
+        };
+        assert_ne!(
+            message_id_for(&email(), &from),
+            message_id_for(&email(), &from)
+        );
+        let preset = email().with_message_id("abc.123@ats.example.com").unwrap();
+        assert_eq!(preset.message_id(), Some("abc.123@ats.example.com"));
+        assert_eq!(message_id_for(&preset, &from), "abc.123@ats.example.com");
+        for bad in [
+            "",
+            "no-at-sign",
+            "a@b\r\nBcc: x@y",
+            "<a@b>",
+            "a b@c",
+            "@domain",
+            "local@",
+        ] {
+            assert!(
+                matches!(email().with_message_id(bad), Err(EmailError::InvalidHeader)),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

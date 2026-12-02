@@ -600,7 +600,7 @@ async fn the_role_matrix_is_published_read_only() {
         ])
     );
     let permissions = roles["permissions"].as_array().unwrap();
-    assert_eq!(permissions.len(), 16);
+    assert_eq!(permissions.len(), 18);
     assert_eq!(
         permissions[0],
         json!({
@@ -619,6 +619,21 @@ async fn the_role_matrix_is_published_read_only() {
         pii["business_unit_roles"],
         json!(["recruiter", "hiring_manager"])
     );
+    // Consent and privacy spec §7.10: owners and admins; never an API key for `privacy.manage`.
+    let privacy = |id: &str| permissions.iter().find(|p| p["id"] == id).unwrap().clone();
+    assert_eq!(
+        privacy("privacy.read"),
+        json!({
+            "id": "privacy.read", "scope": "organization",
+            "organization_roles": ["owner", "admin"], "business_unit_roles": [],
+            "api_key_grants": ["admin"],
+        })
+    );
+    assert_eq!(
+        privacy("privacy.manage")["organization_roles"],
+        json!(["owner", "admin"])
+    );
+    assert_eq!(privacy("privacy.manage")["api_key_grants"], json!([]));
 
     // A member who is only a client reviewer may not read it; one with no membership may.
     let (reviewer, reviewer_token) = org.user("reviewer@example.com", OrgRole::Member).await;

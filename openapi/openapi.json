@@ -25,6 +25,118 @@
         ],
         "type": "object"
       },
+      "AuditActor": {
+        "description": "Who acted.",
+        "properties": {
+          "id": {
+            "description": "`null` for `system`.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "`user`, `api_key`, `candidate`, or `system`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "AuditLogEntry": {
+        "description": "One row of the trail.",
+        "properties": {
+          "action": {
+            "description": "One of the actions of the spec, such as `consent.granted`.",
+            "type": "string"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/AuditActor"
+          },
+          "business_unit_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "details": {
+            "description": "Typed per action: IDs, purposes, versions, and outcomes only, never personal data.",
+            "type": "object"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/AuditSubject"
+          },
+          "trace_id": {
+            "description": "The request ID of the request that caused it, when Talvoro generated it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "actor",
+          "action",
+          "subject",
+          "details",
+          "occurred_at"
+        ],
+        "type": "object"
+      },
+      "AuditLogList": {
+        "description": "A page of the trail.",
+        "properties": {
+          "items": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/AuditLogEntry"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Pass it as `cursor` for the next page; `null` on the last page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "AuditSubject": {
+        "description": "What the action was about.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Such as `candidate`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "type": "object"
+      },
       "BrandingConfigBody": {
         "additionalProperties": false,
         "description": "A business unit's branding. Every member is optional; unknown members are rejected.",
@@ -168,6 +280,10 @@
             "format": "uuid",
             "type": "string"
           },
+          "consents": {
+            "$ref": "#/components/schemas/ConsentSummary",
+            "description": "The state of each consent purpose, from the consent ledger. Only the candidate changes\nit, in the privacy portal."
+          },
           "country_code": {
             "description": "Country of residence, ISO 3166-1 alpha-2. Selects the second privacy profile.",
             "type": [
@@ -232,6 +348,7 @@
           "created_at",
           "last_activity_at",
           "retention_until",
+          "consents",
           "masked_fields"
         ],
         "type": "object"
@@ -290,6 +407,192 @@
           "fail"
         ],
         "type": "string"
+      },
+      "ConsentActionBody": {
+        "description": "What the candidate did, as the ledger recorded it.",
+        "enum": [
+          "granted",
+          "withdrawn",
+          "expired"
+        ],
+        "type": "string"
+      },
+      "ConsentDecision": {
+        "additionalProperties": false,
+        "description": "A consent decision, with the notice the candidate saw.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ConsentDecisionAction"
+          },
+          "notice_sha256": {
+            "description": "The `sha256` of the purpose's notice the candidate read.",
+            "type": "string"
+          },
+          "notice_version": {
+            "description": "The `version` of the purpose's notice the candidate read.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "notice_version",
+          "notice_sha256"
+        ],
+        "type": "object"
+      },
+      "ConsentDecisionAction": {
+        "description": "Grant or withdraw.",
+        "enum": [
+          "grant",
+          "withdraw"
+        ],
+        "type": "string"
+      },
+      "ConsentDecisionResult": {
+        "description": "A purpose's state after a decision, with the receipt of its latest ledger row.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/PurposeBody"
+          },
+          "receipt": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ConsentReceipt",
+                "description": "`null` when the candidate never decided (a withdrawal of a purpose never granted)."
+              }
+            ]
+          },
+          "since": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ConsentStatusBody"
+          }
+        },
+        "required": [
+          "purpose",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ConsentReceipt": {
+        "description": "A consent receipt: everything the candidate needs to prove what they agreed to.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ConsentActionBody"
+          },
+          "business_unit_name": {
+            "type": "string"
+          },
+          "consent_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notice": {
+            "$ref": "#/components/schemas/ReceiptNoticeBody"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "organization_name": {
+            "type": "string"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/PurposeBody"
+          }
+        },
+        "required": [
+          "consent_id",
+          "purpose",
+          "action",
+          "occurred_at",
+          "organization_name",
+          "business_unit_name",
+          "notice"
+        ],
+        "type": "object"
+      },
+      "ConsentStateBody": {
+        "description": "The state of one purpose, as staff see it.",
+        "properties": {
+          "expires_at": {
+            "description": "When an active grant expires (`talent_pool`). `null` otherwise.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "description": "Since when the status holds. `null` for `none`.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ConsentStatusBody"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "ConsentStatusBody": {
+        "description": "The state of one consent purpose.",
+        "enum": [
+          "active",
+          "withdrawn",
+          "expired",
+          "none"
+        ],
+        "type": "string"
+      },
+      "ConsentSummary": {
+        "description": "The state of every purpose, from the consent ledger.",
+        "properties": {
+          "ai_scoring": {
+            "$ref": "#/components/schemas/ConsentStateBody"
+          },
+          "interview_recording": {
+            "$ref": "#/components/schemas/ConsentStateBody"
+          },
+          "talent_pool": {
+            "$ref": "#/components/schemas/ConsentStateBody"
+          }
+        },
+        "required": [
+          "ai_scoring",
+          "interview_recording",
+          "talent_pool"
+        ],
+        "type": "object"
       },
       "Country": {
         "description": "One country's pack, regional defaults, and organization tax ID kind.",
@@ -992,6 +1295,30 @@
         ],
         "type": "object"
       },
+      "NoticeBody": {
+        "description": "A notice in the candidate's locale.",
+        "properties": {
+          "sha256": {
+            "description": "SHA-256 of the notice template, 64 lowercase hex digits. A grant names it.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The notice, filled for this controller (Markdown).",
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "sha256",
+          "text"
+        ],
+        "type": "object"
+      },
       "NoticeKindName": {
         "description": "Which notice.",
         "enum": [
@@ -1217,6 +1544,313 @@
         ],
         "type": "string"
       },
+      "PortalAiEvaluation": {
+        "description": "An AI evaluation of the candidate's data (filled from ATS-002 S5).",
+        "properties": {
+          "feature": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/PurposeBody"
+          }
+        },
+        "required": [
+          "id",
+          "occurred_at",
+          "purpose",
+          "feature",
+          "provider",
+          "model"
+        ],
+        "type": "object"
+      },
+      "PortalCandidateBody": {
+        "description": "The candidate's own record.",
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "full_name": {
+            "type": "string"
+          },
+          "locale": {
+            "$ref": "#/components/schemas/CandidateLocale"
+          }
+        },
+        "required": [
+          "full_name",
+          "email",
+          "locale"
+        ],
+        "type": "object"
+      },
+      "PortalConsentState": {
+        "description": "The state of one purpose, as the candidate sees it.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt_id": {
+            "description": "The latest ledger row, whose receipt `getPortalConsentReceipt` returns. `null` for\n`none`.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ConsentStatusBody"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "PortalConsents": {
+        "description": "The state of every purpose, as the candidate sees it.",
+        "properties": {
+          "ai_scoring": {
+            "$ref": "#/components/schemas/PortalConsentState"
+          },
+          "interview_recording": {
+            "$ref": "#/components/schemas/PortalConsentState"
+          },
+          "talent_pool": {
+            "$ref": "#/components/schemas/PortalConsentState"
+          }
+        },
+        "required": [
+          "ai_scoring",
+          "interview_recording",
+          "talent_pool"
+        ],
+        "type": "object"
+      },
+      "PortalController": {
+        "description": "The controller: the organization and the business unit that hold the candidate's data.",
+        "properties": {
+          "business_unit_name": {
+            "type": "string"
+          },
+          "country_code": {
+            "description": "ISO 3166-1 alpha-2.",
+            "type": "string"
+          },
+          "organization_name": {
+            "type": "string"
+          },
+          "privacy_contact_email": {
+            "description": "`null` when the unit has none; the notices then point to the portal.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "organization_name",
+          "business_unit_name",
+          "country_code"
+        ],
+        "type": "object"
+      },
+      "PortalLinkRequest": {
+        "additionalProperties": false,
+        "description": "A magic link request.",
+        "properties": {
+          "email": {
+            "description": "Compared case-insensitively after trimming.",
+            "type": "string"
+          },
+          "organization_slug": {
+            "description": "The organization's slug, from the portal's address.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organization_slug",
+          "email"
+        ],
+        "type": "object"
+      },
+      "PortalMe": {
+        "description": "What the privacy portal shows the signed-in candidate.",
+        "properties": {
+          "ai_evaluations": {
+            "description": "Empty until the AI audit log arrives.",
+            "items": {
+              "$ref": "#/components/schemas/PortalAiEvaluation"
+            },
+            "type": "array"
+          },
+          "candidate": {
+            "$ref": "#/components/schemas/PortalCandidateBody"
+          },
+          "consents": {
+            "$ref": "#/components/schemas/PortalConsents"
+          },
+          "controller": {
+            "$ref": "#/components/schemas/PortalController"
+          },
+          "notices": {
+            "$ref": "#/components/schemas/PortalNotices"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/PortalProfile"
+          },
+          "requests": {
+            "description": "Empty until privacy requests arrive.",
+            "items": {
+              "$ref": "#/components/schemas/PortalPrivacyRequest"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "candidate",
+          "controller",
+          "profile",
+          "notices",
+          "consents",
+          "ai_evaluations",
+          "requests"
+        ],
+        "type": "object"
+      },
+      "PortalNotices": {
+        "description": "The privacy notice and one notice per purpose.",
+        "properties": {
+          "ai_scoring": {
+            "$ref": "#/components/schemas/NoticeBody"
+          },
+          "interview_recording": {
+            "$ref": "#/components/schemas/NoticeBody"
+          },
+          "privacy": {
+            "$ref": "#/components/schemas/NoticeBody"
+          },
+          "talent_pool": {
+            "$ref": "#/components/schemas/NoticeBody"
+          }
+        },
+        "required": [
+          "privacy",
+          "ai_scoring",
+          "interview_recording",
+          "talent_pool"
+        ],
+        "type": "object"
+      },
+      "PortalPrivacyRequest": {
+        "description": "A privacy request of the candidate (filled from ATS-002 S6).",
+        "properties": {
+          "completed_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "due_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "has_response": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "description": "`export`, `erasure`, `human_review`, or `dispute`.",
+            "type": "string"
+          },
+          "status": {
+            "description": "`open`, `scheduled`, `completed`, or `rejected`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "created_at",
+          "due_at",
+          "has_response"
+        ],
+        "type": "object"
+      },
+      "PortalProfile": {
+        "description": "The effective privacy profile's deadlines and the candidate's dates.",
+        "properties": {
+          "legal_hold_until": {
+            "description": "The end of the legal hold after the last activity. `null` without a legal hold.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "response_days": {
+            "$ref": "#/components/schemas/ResponseDays"
+          },
+          "retention_until": {
+            "description": "When the candidate's data is due for anonymization.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "response_days",
+          "retention_until"
+        ],
+        "type": "object"
+      },
+      "PortalSessionRequest": {
+        "additionalProperties": false,
+        "description": "A magic link to redeem.",
+        "properties": {
+          "token": {
+            "description": "From the link's fragment.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
       "ProblemDetails": {
         "description": "An RFC 7807 Problem Details body: the body of every error response\n(`application/problem+json`).",
         "properties": {
@@ -1268,6 +1902,15 @@
           "detail"
         ],
         "type": "object"
+      },
+      "PurposeBody": {
+        "description": "A consent purpose.",
+        "enum": [
+          "ai_scoring",
+          "interview_recording",
+          "talent_pool"
+        ],
+        "type": "string"
       },
       "PutLlmCredentials": {
         "additionalProperties": false,
@@ -1333,6 +1976,66 @@
           "ready"
         ],
         "type": "string"
+      },
+      "ReceiptNoticeBody": {
+        "description": "The notice a receipt proves.",
+        "properties": {
+          "locale": {
+            "$ref": "#/components/schemas/CandidateLocale"
+          },
+          "pack": {
+            "description": "`us`, `eu`, `br`, or `generic`.",
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "text": {
+            "description": "The notice as shown, filled for this controller. `null` when this build no longer has\nthat version.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pack",
+          "version",
+          "locale",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "ResponseDays": {
+        "description": "Response deadlines for each right, in calendar days.",
+        "properties": {
+          "erasure": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "export": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "review": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "export",
+          "erasure",
+          "review"
+        ],
+        "type": "object"
       },
       "RetentionDays": {
         "description": "Retention after last activity, in days. Always `min_days <= default_days <= max_days`.",
@@ -1752,6 +2455,119 @@
         "summary": "Readiness: the database, the migrations, and the object store are ready.",
         "tags": [
           "health"
+        ]
+      }
+    },
+    "/v1/audit-logs": {
+      "get": {
+        "description": "Needs `privacy.read`. Newest first, `limit` per page (default 50, at most 100); pass\n`next_cursor` back as `cursor` for the next page.",
+        "operationId": "listAuditLogs",
+        "parameters": [
+          {
+            "description": "Only rows about subjects of this kind, such as `candidate`.",
+            "in": "query",
+            "name": "subject_kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only rows about this subject.",
+            "in": "query",
+            "name": "subject_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only rows of this action, such as `consent.granted`.",
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The `next_cursor` of the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "1 to 100. Default 50.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditLogList"
+                }
+              }
+            },
+            "description": "A page of the organization's trail."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Malformed Request: a query parameter has the wrong type, `limit` is outside 1 to 100, `action` is not an action of the trail, or `cursor` is not one this API returned."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller lacks `privacy.read`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "The compliance audit trail.",
+        "tags": [
+          "privacy"
         ]
       }
     },
@@ -4126,6 +4942,453 @@
         ]
       }
     },
+    "/v1/portal/consents/receipts/{consent_id}": {
+      "get": {
+        "description": "One ledger row of the signed-in candidate, with the notice it records.",
+        "operationId": "getPortalConsentReceipt",
+        "parameters": [
+          {
+            "description": "The ledger row's ID.",
+            "in": "path",
+            "name": "consent_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsentReceipt"
+                }
+              }
+            },
+            "description": "The receipt."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such ledger row of the signed-in candidate."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "A consent receipt.",
+        "tags": [
+          "portal"
+        ]
+      }
+    },
+    "/v1/portal/consents/{purpose}": {
+      "put": {
+        "description": "`grant` records the purpose's notice the candidate saw, which must be the current one\n(`409 notice-changed` otherwise); a `talent_pool` grant expires after the pack's talent pool\nvalidity. Granting a purpose that is already active under the same notice changes nothing and\nreturns the existing receipt. `withdraw` takes effect at once; withdrawing a purpose that is\nnot active changes nothing. Only the candidate can do this: no staff route writes consent.\nThe request must carry `Origin` equal to the public origin.",
+        "operationId": "putPortalConsent",
+        "parameters": [
+          {
+            "description": "The consent purpose.",
+            "in": "path",
+            "name": "purpose",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PurposeBody"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsentDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsentDecisionResult"
+                }
+              }
+            },
+            "description": "The purpose's state and the receipt of its latest ledger row."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such purpose."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Notice Changed: the grant names a notice version or hash that is not the current one."
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Candidate Anonymized: the candidate's personal data was erased."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed: a field is missing, unknown, or of the wrong type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Grant or withdraw consent.",
+        "tags": [
+          "portal"
+        ]
+      }
+    },
+    "/v1/portal/links": {
+      "post": {
+        "description": "For each candidate with this email in the organization who is not anonymized, in every\nbusiness unit, a single-use link to `/privacy/{organization_slug}/open` that works for 24\nhours is emailed in the candidate's locale. At most 3 emails per organization and email per\nhour. The response is the same `202` with the same empty body in every case: an unknown\norganization or email, an anonymized candidate, several candidates, and an address over its\nlimit. The request must carry `Origin` equal to the public origin.",
+        "operationId": "requestPortalLink",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PortalLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted. The same empty response whether or not a candidate exists."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: the request carries an `Authorization` header, which no portal request may."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Code: `email.invalid`; or a field is missing, unknown, or of the wrong type."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Rate Limited: too many link requests from this address (20 per hour).",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the limit resets.",
+                "schema": {
+                  "format": "int64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Request a privacy portal link.",
+        "tags": [
+          "portal"
+        ]
+      }
+    },
+    "/v1/portal/me": {
+      "get": {
+        "description": "Their record, the controller, the effective privacy profile's deadlines and dates, every\nnotice in their locale, and the state of each consent.",
+        "operationId": "getPortalMe",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalMe"
+                }
+              }
+            },
+            "description": "The signed-in candidate's overview."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "The signed-in candidate's privacy overview.",
+        "tags": [
+          "portal"
+        ]
+      }
+    },
+    "/v1/portal/sessions": {
+      "post": {
+        "description": "The link works once. On success the response sets the `__Host-talvoro_portal` cookie\n(`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain`). The session belongs to the\nlink's candidate, lasts at most 2 hours, and ends after 30 minutes without activity. The\nrequest must carry `Origin` equal to the public origin.",
+        "operationId": "createPortalSession",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PortalSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalMe"
+                }
+              }
+            },
+            "description": "Signed in to the portal.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "The `__Host-talvoro_portal` session cookie.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid Token: the link is unknown, expired, or used."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: the request carries an `Authorization` header, which no portal request may."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "CSRF Rejected: `Origin` is missing or not the public origin. The link still works."
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Candidate Anonymized: the candidate's personal data was erased."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed: a field is missing, unknown, or of the wrong type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Open a privacy portal session with a link.",
+        "tags": [
+          "portal"
+        ]
+      }
+    },
+    "/v1/portal/sessions/current": {
+      "delete": {
+        "description": "Ends the current portal session and clears the cookie. Without a valid portal session it\nstill returns `204` and clears the cookie; a staff session is never touched. The request must\ncarry `Origin` equal to the public origin.",
+        "operationId": "deleteCurrentPortalSession",
+        "responses": {
+          "204": {
+            "description": "Signed out, or there was no portal session. The cookie is cleared.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Clears the `__Host-talvoro_portal` cookie.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "CSRF Rejected: `Origin` is missing or not the public origin. The session is kept."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Sign out of the privacy portal.",
+        "tags": [
+          "portal"
+        ]
+      }
+    },
     "/v1/roles": {
       "get": {
         "description": "The built-in organization roles, business unit roles, and the permissions each holds.\nRead-only: roles cannot be edited. `client_reviewer` is listed in both editions and marked\n`enterprise`. Needs `roles.read`.",
@@ -4651,6 +5914,14 @@
     {
       "description": "Invitations, users, roles, and business unit memberships.",
       "name": "team"
+    },
+    {
+      "description": "The candidate privacy portal: sign-in by magic link, the candidate's overview, and consent with receipts.",
+      "name": "portal"
+    },
+    {
+      "description": "The compliance audit trail and the privacy registers.",
+      "name": "privacy"
     },
     {
       "description": "The organization's own LLM provider configuration and key (bring your own key).",

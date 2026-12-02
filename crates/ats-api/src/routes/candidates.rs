@@ -15,16 +15,24 @@
 
 use std::fmt;
 
+use std::collections::BTreeMap;
+
 use ats_core::auth::permissions::UnitPermission;
 use ats_core::candidates::{self, CandidateDraft, ListCursor, ValidCandidate};
-use ats_core::country_packs::{CountryCode, NoticeLocale};
+use ats_core::country_packs::{CountryCode, NoticeKind, NoticeLocale, NoticeValues, Purpose};
 use ats_core::extensions::pii::PiiField;
 use ats_core::ids::CandidateId;
+use ats_core::portal::{links, message_domain, portal_path};
+use ats_core::privacy::audit::{
+    Actor, AuditEvent, CandidateField, NewAuditEntry, Subject, TraceId,
+};
+use ats_core::privacy::consents::{self, ConsentState};
 use ats_core::repo;
 use ats_core::repo::candidates::{Candidate, CreatedBy, WriteError};
-use axum::Json;
+use ats_core::tenancy::TenantTx;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -32,8 +40,11 @@ use uuid::Uuid;
 use crate::app::AppState;
 use crate::auth::{AuthContext, BusinessUnitScope, Principal};
 use crate::error::{ApiError, ApiJson, FieldError, ProblemDetails};
+use crate::request_id::RequestId;
+use crate::routes::auth::trace_id;
 use crate::routes::masking::PersonMasker;
 use crate::routes::patch::present;
+use crate::routes::portal::{ConsentSummary, PrivacyNoticeEmail, send_privacy_notice};
 
 const EMAIL_TAKEN: &str =
     "Another candidate of this business unit who is not anonymized has this email.";
@@ -101,6 +112,9 @@ pub struct CandidateBody {
     /// Set once by erasure. Every PII field is `null` from then on.
     #[schema(format = "date-time")]
     pub anonymized_at: Option<String>,
+    /// The state of each consent purpose, from the consent ledger. Only the candidate changes
+    /// it, in the privacy portal.
+    pub consents: ConsentSummary,
     /// The fields masked for the caller, written as `null`. Always empty in the Community
     /// Edition; in the Enterprise Edition a `client_reviewer` of an external-client unit gets
     /// `email` and `phone` here and a `full_name` shortened to the given name and the last
@@ -119,6 +133,7 @@ impl fmt::Debug for CandidateBody {
             .field("country_code", &self.country_code)
             .field("locale", &self.locale)
             .field("anonymized_at", &self.anonymized_at)
+            .field("consents", &self.consents)
             .field("masked_fields", &self.masked_fields)
             .finish()
     }
@@ -239,6 +254,82 @@ fn created_by(ctx: &AuthContext) -> CreatedBy {
     }
 }
 
+fn actor(ctx: &AuthContext) -> Actor {
+    match ctx.principal {
+        Principal::User { user_id, .. } => Actor::User(user_id),
+    }
+}
+
+/// Writes one `audit_logs` row about `candidate` in `tx`, by the caller.
+async fn audit(
+    tx: &mut TenantTx,
+    scope: &BusinessUnitScope,
+    candidate: CandidateId,
+    event: AuditEvent,
+    request_id: &Option<Extension<RequestId>>,
+    now: jiff::Timestamp,
+) -> Result<(), ApiError> {
+    repo::audit_logs::append(
+        tx,
+        &NewAuditEntry {
+            business_unit_id: Some(scope.business_unit.id),
+            actor: actor(&scope.ctx),
+            subject: Subject::Candidate(candidate),
+            event,
+            trace_id: TraceId::parse(trace_id(request_id)),
+            occurred_at: now,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// The names of the fields that differ between `before` and `after`.
+fn changed_fields(before: &ValidCandidate, after: &ValidCandidate) -> Vec<CandidateField> {
+    let mut fields = Vec::new();
+    if before.full_name != after.full_name {
+        fields.push(CandidateField::FullName);
+    }
+    if before.email != after.email {
+        fields.push(CandidateField::Email);
+    }
+    if before.phone != after.phone {
+        fields.push(CandidateField::Phone);
+    }
+    if before.country != after.country {
+        fields.push(CandidateField::CountryCode);
+    }
+    if before.locale != after.locale {
+        fields.push(CandidateField::Locale);
+    }
+    fields
+}
+
+/// The consent summaries of `found` (candidates of the scope's unit) at `now`.
+async fn consent_summaries(
+    tx: &mut TenantTx,
+    scope: &BusinessUnitScope,
+    found: &[Candidate],
+    now: jiff::Timestamp,
+) -> Result<BTreeMap<CandidateId, BTreeMap<Purpose, ConsentState>>, ApiError> {
+    let unit_country = CountryCode::parse(&scope.business_unit.country_code)
+        .ok_or_else(|| ApiError::internal("a business unit holds an unknown country code"))?;
+    Ok(consents::summaries(tx, scope.business_unit.id, unit_country, found, now).await?)
+}
+
+fn summary_of(
+    summaries: &BTreeMap<CandidateId, BTreeMap<Purpose, ConsentState>>,
+    candidate: CandidateId,
+) -> ConsentSummary {
+    ConsentSummary::from_states(|purpose| {
+        summaries
+            .get(&candidate)
+            .and_then(|states| states.get(&purpose))
+            .copied()
+            .unwrap_or_else(|| ConsentState::of(None, jiff::Timestamp::UNIX_EPOCH, 1, false))
+    })
+}
+
 /// The candidate's retention date after activity at `last_activity_at` (spec §6.4), under the
 /// effective profile of the unit's country and the candidate's country of residence (§6.3).
 fn retention_until(
@@ -256,7 +347,12 @@ fn retention_until(
 }
 
 /// A candidate as `scope`'s caller may see it.
-fn body(scope: &BusinessUnitScope, state: &AppState, candidate: Candidate) -> CandidateBody {
+fn body(
+    scope: &BusinessUnitScope,
+    state: &AppState,
+    candidate: Candidate,
+    consents: ConsentSummary,
+) -> CandidateBody {
     let masker = PersonMasker {
         masker: state.extensions.pii_masker.as_ref(),
         viewer: scope.ctx.viewer(),
@@ -293,6 +389,7 @@ fn body(scope: &BusinessUnitScope, state: &AppState, candidate: Candidate) -> Ca
         last_activity_at: candidate.last_activity_at.to_string(),
         retention_until: candidate.retention_until.to_string(),
         anonymized_at: candidate.anonymized_at.map(|at| at.to_string()),
+        consents,
         masked_fields,
     }
 }
@@ -319,6 +416,7 @@ fn body(scope: &BusinessUnitScope, state: &AppState, candidate: Candidate) -> Ca
 )]
 pub async fn create_candidate(
     State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
     scope: BusinessUnitScope,
     ApiJson(request): ApiJson<CreateCandidate>,
 ) -> Result<(StatusCode, Json<CandidateBody>), ApiError> {
@@ -357,13 +455,83 @@ pub async fn create_candidate(
     )
     .await
     .map_err(write_error)?;
+    audit(
+        &mut tx,
+        &scope,
+        candidate.id,
+        AuditEvent::CandidateCreated,
+        &request_id,
+        now,
+    )
+    .await?;
+    // The privacy notice goes to the candidate because their data was not collected from them
+    // (GDPR art. 14). Its link is stored with the candidate; the email is sent after the
+    // response.
+    let notice_email = match (&state.email, &state.auth.public_origin) {
+        (Some(_), Some(origin)) => {
+            let organization = repo::organizations::current(&mut tx)
+                .await?
+                .ok_or(ApiError::Unauthenticated)?;
+            let link = links::create_for_candidate(
+                &mut tx,
+                scope.business_unit.id,
+                candidate.id,
+                now,
+                &message_domain(origin),
+            )
+            .await?;
+            let unit_country = CountryCode::parse(&unit_country).ok_or_else(|| {
+                ApiError::internal("a business unit holds an unknown country code")
+            })?;
+            let profile = candidates::effective_profile(unit_country, valid.country);
+            let portal_url = format!(
+                "{}{}",
+                origin.trim_end_matches('/'),
+                portal_path(&organization.slug)
+            );
+            let notice = profile
+                .notices
+                .get(NoticeKind::Privacy, valid.locale)
+                .render(&NoticeValues {
+                    organization_name: organization.name.clone(),
+                    business_unit_name: scope.business_unit.name.clone(),
+                    privacy_contact: scope
+                        .business_unit
+                        .privacy_contact_email
+                        .clone()
+                        .unwrap_or_else(|| portal_url.clone()),
+                    retention_days: candidates::retention_days(&profile),
+                    portal_url,
+                });
+            Some(PrivacyNoticeEmail {
+                organization_id: scope.ctx.organization_id,
+                business_unit_id: scope.business_unit.id,
+                candidate_id: candidate.id,
+                organization_slug: organization.slug,
+                organization_name: organization.name,
+                business_unit_name: scope.business_unit.name.clone(),
+                to: valid.email.clone(),
+                locale: valid.locale,
+                notice,
+                link,
+                trace_id: trace_id(&request_id).to_owned(),
+            })
+        }
+        _ => None,
+    };
+    let summaries =
+        consent_summaries(&mut tx, &scope, std::slice::from_ref(&candidate), now).await?;
     tx.commit().await?;
     tracing::info!(
         candidate_id = %candidate.id,
         business_unit_id = %scope.business_unit.id,
         "candidate created"
     );
-    let body = body(&scope, &state, candidate);
+    if let Some(email) = notice_email {
+        send_privacy_notice(&state, email);
+    }
+    let consents = summary_of(&summaries, candidate.id);
+    let body = body(&scope, &state, candidate, consents);
     Ok((StatusCode::CREATED, Json(body)))
 }
 
@@ -416,9 +584,10 @@ pub async fn list_candidates(
         limit + 1,
     )
     .await?;
-    tx.commit().await?;
     let more = found.len() > limit as usize;
     found.truncate(limit as usize);
+    let summaries = consent_summaries(&mut tx, &scope, &found, state.clock.now()).await?;
+    tx.commit().await?;
     let next_cursor = found
         .last()
         .filter(|_| more)
@@ -426,7 +595,10 @@ pub async fn list_candidates(
     Ok(Json(CandidateList {
         items: found
             .into_iter()
-            .map(|candidate| body(&scope, &state, candidate))
+            .map(|candidate| {
+                let consents = summary_of(&summaries, candidate.id);
+                body(&scope, &state, candidate, consents)
+            })
             .collect(),
         next_cursor,
     }))
@@ -458,13 +630,22 @@ pub async fn get_candidate(
 ) -> Result<Json<CandidateBody>, ApiError> {
     let id = candidate_id(&raw_id)?;
     let mut tx = scope.ctx.tenant_tx().await?;
-    let candidate = repo::candidates::get(&mut tx, scope.business_unit.id, id).await?;
-    tx.commit().await?;
-    let candidate = candidate.ok_or(ApiError::NotFound)?;
+    let candidate = repo::candidates::get(&mut tx, scope.business_unit.id, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
     scope
         .ctx
         .require_in(scope.business_unit.id, UnitPermission::CandidatesRead)?;
-    Ok(Json(body(&scope, &state, candidate)))
+    let summaries = consent_summaries(
+        &mut tx,
+        &scope,
+        std::slice::from_ref(&candidate),
+        state.clock.now(),
+    )
+    .await?;
+    tx.commit().await?;
+    let consents = summary_of(&summaries, candidate.id);
+    Ok(Json(body(&scope, &state, candidate, consents)))
 }
 
 /// Update a candidate.
@@ -495,6 +676,7 @@ pub async fn get_candidate(
 )]
 pub async fn update_candidate(
     State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
     scope: BusinessUnitScope,
     Path((_, raw_id)): Path<(String, String)>,
     ApiJson(request): ApiJson<UpdateCandidate>,
@@ -528,11 +710,14 @@ pub async fn update_candidate(
                 .to_owned(),
         ),
     })?;
-    if valid == stored {
-        tx.commit().await?;
-        return Ok(Json(body(&scope, &state, current)));
-    }
     let now = state.clock.now();
+    if valid == stored {
+        let summaries =
+            consent_summaries(&mut tx, &scope, std::slice::from_ref(&current), now).await?;
+        tx.commit().await?;
+        let consents = summary_of(&summaries, current.id);
+        return Ok(Json(body(&scope, &state, current, consents)));
+    }
     // The unit's country as of now, read without a lock: a change of the unit's country that
     // locked this candidate first has committed by the time `get_for_update` returns, so this
     // reads the new country; one that comes later waits for this row and recomputes it after
@@ -546,9 +731,23 @@ pub async fn update_candidate(
         .await
         .map_err(write_error)?
         .ok_or(ApiError::NotFound)?;
+    audit(
+        &mut tx,
+        &scope,
+        id,
+        AuditEvent::CandidateUpdated {
+            fields: changed_fields(&stored, &valid),
+        },
+        &request_id,
+        now,
+    )
+    .await?;
+    let summaries =
+        consent_summaries(&mut tx, &scope, std::slice::from_ref(&candidate), now).await?;
     tx.commit().await?;
     tracing::info!(candidate_id = %id, business_unit_id = %unit, "candidate updated");
-    Ok(Json(body(&scope, &state, candidate)))
+    let consents = summary_of(&summaries, candidate.id);
+    Ok(Json(body(&scope, &state, candidate, consents)))
 }
 
 #[cfg(test)]
@@ -588,6 +787,9 @@ mod tests {
             last_activity_at: String::new(),
             retention_until: String::new(),
             anonymized_at: None,
+            consents: ConsentSummary::from_states(|_| {
+                ConsentState::of(None, jiff::Timestamp::UNIX_EPOCH, 1, false)
+            }),
             masked_fields: Vec::new(),
         };
         for shown in [
