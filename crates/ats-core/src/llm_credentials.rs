@@ -186,9 +186,45 @@ pub fn key_required_issue() -> FieldIssue {
     )
 }
 
+/// What a save without a submitted key does with the stored key (spec §7.9, "Changing the
+/// endpoint").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OmittedKey {
+    /// Keep the stored key (or none).
+    Keep,
+    /// Remove the stored key: the endpoint changed and the new provider needs none.
+    Remove,
+    /// Refuse the save with [`key_required_issue`].
+    Required,
+}
+
+/// Whether `new` names another endpoint than `stored`: another provider, or another `base_url`
+/// (added, removed, or changed). Both sides are already normalized by [`validate`], so spaces
+/// and a trailing slash never count.
+pub fn endpoint_changes(stored: &StoredLlmCredentials, new: &ValidCredentials) -> bool {
+    stored.provider != new.provider || stored.base_url != new.base_url
+}
+
+/// The rule for a save that omits the key. A stored key is only ever sent to the endpoint it was
+/// saved for: when the endpoint changes, a provider that needs a key needs it again, and a
+/// provider that needs none drops the stored one. Otherwise the stored key is kept, and a
+/// provider that needs a key fails without one stored.
+pub fn omitted_key(stored: Option<&StoredLlmCredentials>, new: &ValidCredentials) -> OmittedKey {
+    let changed = stored.is_some_and(|stored| endpoint_changes(stored, new));
+    let usable_key = !changed && stored.is_some_and(|stored| stored.api_key_ciphertext.is_some());
+    if new.provider.requires_api_key() && !usable_key {
+        OmittedKey::Required
+    } else if changed {
+        OmittedKey::Remove
+    } else {
+        OmittedKey::Keep
+    }
+}
+
 /// Saves the transaction's organization's configuration. A submitted key is encrypted for this
 /// organization first; without `keys` that fails with [`SaveError::EncryptionNotConfigured`]
-/// before anything is written. Without a submitted key, the stored one is kept.
+/// before anything is written. Without a submitted key, [`omitted_key`] decides: the stored key
+/// is kept only while the endpoint stays the same.
 pub async fn save(
     tx: &mut TenantTx,
     keys: Option<&SecretKeys>,
@@ -205,14 +241,22 @@ pub async fn save(
         }
         None => KeyChange::Keep,
     };
-    // Serializes saves of one organization, so the "key stored" check below cannot race.
+    // Serializes saves of one organization, so the stored row read below cannot change before
+    // the write.
     repo::organizations::lock(tx).await?;
-    if api_key == KeyChange::Keep && credentials.provider.requires_api_key() {
-        let stored = repo::llm_credentials::get(tx).await?;
-        if stored.and_then(|s| s.api_key_ciphertext).is_none() {
-            return Err(SaveError::Invalid(vec![key_required_issue()]));
+    let api_key = match api_key {
+        KeyChange::Keep => {
+            let stored = repo::llm_credentials::get(tx).await?;
+            match omitted_key(stored.as_ref(), &credentials) {
+                OmittedKey::Keep => KeyChange::Keep,
+                OmittedKey::Remove => KeyChange::Remove,
+                OmittedKey::Required => {
+                    return Err(SaveError::Invalid(vec![key_required_issue()]));
+                }
+            }
         }
-    }
+        change => change,
+    };
     let new = NewLlmCredentials {
         provider: credentials.provider,
         base_url: credentials.base_url,
@@ -500,6 +544,110 @@ mod tests {
                 name: "LLM_CREDENTIALS_FALLBACK"
             })
         );
+    }
+
+    fn stored(provider: ProviderKind, base_url: Option<&str>, key: bool) -> StoredLlmCredentials {
+        StoredLlmCredentials {
+            provider,
+            base_url: base_url.map(str::to_owned),
+            model: "m".to_owned(),
+            embedding_model: None,
+            api_key_ciphertext: key.then(|| vec![1, 2, 3]),
+            updated_at: Timestamp::UNIX_EPOCH,
+            updated_by: UserId::from_uuid(uuid::Uuid::nil()),
+        }
+    }
+
+    fn valid(provider: &str, base_url: Option<&str>, model: &str) -> ValidCredentials {
+        validate(CredentialsInput {
+            provider: provider.to_owned(),
+            base_url: base_url.map(str::to_owned),
+            model: model.to_owned(),
+            ..CredentialsInput::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn an_omitted_key_follows_the_endpoint() {
+        use OmittedKey::{Keep, Remove, Required};
+        let url = Some("https://a.example.com/v1");
+        let openai = stored(ProviderKind::OpenAiCompatible, url, true);
+        let cases = [
+            // Nothing stored.
+            (None, valid("anthropic", url, "m"), Required),
+            (None, valid("ollama", url, "m"), Keep),
+            // Same endpoint, after normalization; only the model changes.
+            (Some(&openai), valid("openai-compatible", url, "m2"), Keep),
+            (
+                Some(&openai),
+                valid(
+                    "openai-compatible",
+                    Some(" https://a.example.com/v1/ "),
+                    "m",
+                ),
+                Keep,
+            ),
+            // A changed, removed, or added `base_url`, or another provider.
+            (
+                Some(&openai),
+                valid("openai-compatible", Some("https://b.example.com/v1"), "m"),
+                Required,
+            ),
+            (
+                Some(&openai),
+                valid("openai-compatible", None, "m"),
+                Required,
+            ),
+            (Some(&openai), valid("gemini", url, "m"), Required),
+            (Some(&openai), valid("ollama", url, "m"), Remove),
+            (Some(&openai), valid("ollama", None, "m"), Remove),
+        ];
+        for (stored, new, expected) in cases {
+            assert_eq!(omitted_key(stored, &new), expected, "{stored:?} -> {new:?}");
+        }
+        let unset = stored(ProviderKind::Anthropic, None, false);
+        assert_eq!(
+            omitted_key(Some(&unset), &valid("anthropic", Some("https://h"), "m")),
+            Required
+        );
+        assert_eq!(
+            omitted_key(Some(&unset), &valid("anthropic", None, "m")),
+            Required
+        );
+        assert_eq!(
+            omitted_key(Some(&unset), &valid("ollama", Some("http://h"), "m")),
+            Remove
+        );
+    }
+
+    proptest! {
+        /// A stored key is kept only for the endpoint it was saved for, and an omitted key never
+        /// leaves a key-requiring provider without one.
+        #[test]
+        fn an_omitted_key_is_kept_only_for_the_same_endpoint(
+            stored_provider in prop::sample::select(PROVIDERS.to_vec()),
+            stored_url in prop::option::of(prop::sample::select(vec!["https://a.example.com", "https://b.example.com/v1"])),
+            key_set in any::<bool>(),
+            new_provider in prop::sample::select(vec!["openai-compatible", "anthropic", "gemini", "ollama"]),
+            new_url in prop::option::of(prop::sample::select(vec!["https://a.example.com", " https://a.example.com/ ", "https://b.example.com/v1/", "https://c.example.com", "  "])),
+        ) {
+            let old = stored(stored_provider, stored_url, key_set);
+            let new = valid(new_provider, new_url, "m");
+            let same = old.provider == new.provider && old.base_url == new.base_url;
+            let decision = omitted_key(Some(&old), &new);
+            if decision == OmittedKey::Keep && key_set {
+                prop_assert!(same, "kept a key for another endpoint");
+            }
+            if new.provider.requires_api_key() {
+                prop_assert_eq!(
+                    decision == OmittedKey::Required,
+                    !(same && key_set)
+                );
+            } else {
+                prop_assert_eq!(decision, if same { OmittedKey::Keep } else { OmittedKey::Remove });
+            }
+        }
     }
 
     proptest! {
