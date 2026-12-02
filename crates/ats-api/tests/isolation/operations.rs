@@ -31,6 +31,13 @@
 //! an encrypted key, whose model name carries the organization's ID, so the digest compares
 //! `llm_credentials` rows too, and a response that leaked another organization's configuration
 //! would carry one of its IDs.
+//!
+//! Since ATS-002 S3 (AC 10) the digest compares rows of `privacy_consents`, `audit_logs`,
+//! `portal_links`, and `portal_sessions` too, and each case also signs a candidate of the
+//! caller's organization in to the privacy portal and calls **every portal operation** with that
+//! portal session: with the other organization's IDs (a candidate's ledger row among them) where
+//! an operation takes one, `404` and no row changes; otherwise no row of another organization
+//! changes, and no response names another organization's ID.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -392,6 +399,44 @@ fn plans(
         ("post", "/v1/users/{user_id}/reactivate") => {
             under("/v1/users", "POST", "/reactivate", None)
         }
+        // A portal link for an address the other organization does not have: `202`, nothing of
+        // it changes. (A link for one of its candidates would rightly be stored there.)
+        ("post", "/v1/portal/links") => vec![Plan::own(
+            "POST",
+            "/v1/portal/links",
+            Some(json!({ "organization_slug": target.slug, "email": email })),
+        )],
+        ("post", "/v1/portal/sessions") => vec![Plan::own(
+            "POST",
+            "/v1/portal/sessions",
+            Some(json!({ "token": UNKNOWN_TOKEN })),
+        )],
+        ("delete", "/v1/portal/sessions/current") => {
+            vec![Plan::own("DELETE", "/v1/portal/sessions/current", None)]
+        }
+        // A staff session is not a portal session: `401`, whatever the IDs.
+        ("get", "/v1/portal/me") => vec![Plan::own("GET", "/v1/portal/me", None)],
+        ("put", "/v1/portal/consents/{purpose}") => vec![Plan::own(
+            "PUT",
+            "/v1/portal/consents/ai_scoring",
+            Some(json!({ "action": "grant", "notice_version": 1, "notice_sha256": "x" })),
+        )],
+        ("get", "/v1/portal/consents/receipts/{consent_id}") => foreign_ids(target)
+            .into_iter()
+            .map(|id| Plan::own("GET", format!("/v1/portal/consents/receipts/{id}"), None))
+            .collect(),
+        // The trail of the caller's organization only, also when filtered on another's IDs.
+        ("get", "/v1/audit-logs") => {
+            let mut plans = vec![Plan::own("GET", "/v1/audit-logs", None)];
+            plans.extend(target.candidates.iter().take(1).map(|c| {
+                Plan::own(
+                    "GET",
+                    format!("/v1/audit-logs?subject_kind=candidate&subject_id={}", c.id),
+                    None,
+                )
+            }));
+            plans
+        }
         // The caller's own organization's configuration: these operations take no ID.
         ("get", "/v1/llm-credentials") => vec![Plan::own("GET", "/v1/llm-credentials", None)],
         ("put", "/v1/llm-credentials") => vec![
@@ -414,6 +459,66 @@ fn plans(
         ("delete", "/v1/llm-credentials") => {
             vec![Plan::own("DELETE", "/v1/llm-credentials", None)]
         }
+        _ => return None,
+    };
+    Some(plans)
+}
+
+/// The requests a portal session makes for one portal operation, or `None` for an operation
+/// outside `/v1/portal/`. `foreign_consent` is a ledger row of the target organization's
+/// candidate; `notice` is the caller's current `ai_scoring` notice (`version`, `sha256`).
+fn portal_plans(
+    method: &str,
+    path: &str,
+    target: &Tenant,
+    foreign_consent: Option<ats_core::ids::ConsentId>,
+    notice: &(u64, String),
+    n: u32,
+) -> Option<Vec<Plan>> {
+    let email = format!("portal-{n}-{}@example.com", uuid::Uuid::new_v4().simple());
+    let plans = match (method, path) {
+        // A link for an address the other organization does not have: `202`, nothing changes.
+        ("post", "/v1/portal/links") => vec![Plan::own(
+            "POST",
+            "/v1/portal/links",
+            Some(json!({ "organization_slug": target.slug, "email": email })),
+        )],
+        ("post", "/v1/portal/sessions") => vec![Plan::own(
+            "POST",
+            "/v1/portal/sessions",
+            Some(json!({ "token": UNKNOWN_TOKEN })),
+        )],
+        ("delete", "/v1/portal/sessions/current") => {
+            vec![Plan::own("DELETE", "/v1/portal/sessions/current", None)]
+        }
+        ("get", "/v1/portal/me") => vec![Plan::own("GET", "/v1/portal/me", None)],
+        // A grant, a withdrawal, and a stale notice: only the caller's ledger changes.
+        ("put", "/v1/portal/consents/{purpose}") => ["grant", "withdraw"]
+            .into_iter()
+            .map(|action| {
+                Plan::own(
+                    "PUT",
+                    "/v1/portal/consents/ai_scoring",
+                    Some(json!({
+                        "action": action,
+                        "notice_version": notice.0,
+                        "notice_sha256": notice.1,
+                    })),
+                )
+            })
+            .chain([Plan::own(
+                "PUT",
+                "/v1/portal/consents/talent_pool",
+                Some(json!({ "action": "grant", "notice_version": 1, "notice_sha256": "x" })),
+            )])
+            .collect(),
+        // The other organization's ledger row, and every other ID of it, as the receipt.
+        ("get", "/v1/portal/consents/receipts/{consent_id}") => foreign_consent
+            .map(|id| id.to_string())
+            .into_iter()
+            .chain(foreign_ids(target))
+            .map(|id| Plan::foreign("GET", format!("/v1/portal/consents/receipts/{id}"), None))
+            .collect(),
         _ => return None,
     };
     Some(plans)
@@ -535,6 +640,143 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
             }
         }
     }
+    run_portal_case(app, own, target, others, n).await;
+}
+
+/// Signs a candidate of `own` in to the privacy portal and calls every portal operation with the
+/// IDs of `target` (ATS-002 S3 AC 10). `others` holds every ID of the other organizations.
+async fn run_portal_case(
+    app: &AuthApp,
+    own: &Tenant,
+    target: &Tenant,
+    mut others: BTreeSet<String>,
+    n: u32,
+) {
+    let now = common::start_time();
+    let unit = own.units[0].id;
+    let candidate = ats_core::testing::insert_candidate(
+        &app.pool,
+        own.id,
+        unit,
+        own.users[0].id,
+        "Portal Caller",
+        &format!("portal-caller-{n}@example.com"),
+        now,
+    )
+    .await;
+    // A ledger row of the other organization's candidate, to ask for as a receipt.
+    let foreign_consent = match target.candidates.first() {
+        Some(foreign) => {
+            let id = ats_core::ids::ConsentId::new();
+            let mut tx = ats_core::testing::tenant_tx(&app.pool, target.id).await;
+            ats_core::repo::privacy_consents::append(
+                &mut tx,
+                &ats_core::privacy::consents::ConsentRecord {
+                    id,
+                    business_unit_id: foreign.unit,
+                    candidate_id: foreign.id,
+                    purpose: ats_core::country_packs::Purpose::AiScoring,
+                    action: ats_core::privacy::consents::ConsentAction::Granted,
+                    notice: ats_core::privacy::consents::NoticeIdentity {
+                        pack: "generic".to_owned(),
+                        version: 1,
+                        locale: ats_core::country_packs::NoticeLocale::EnUs,
+                        sha256: "a".repeat(64),
+                    },
+                    source: ats_core::privacy::consents::ConsentSource::Portal,
+                    evidence_message_id: Some(format!("evidence-{n}@ats.talvoro.test")),
+                    expires_at: None,
+                    occurred_at: now,
+                },
+            )
+            .await
+            .expect("a foreign ledger row");
+            tx.commit().await.unwrap();
+            others.insert(id.to_string());
+            Some(id)
+        }
+        None => None,
+    };
+    let session = || {
+        ats_core::testing::insert_portal_session(
+            &app.pool,
+            own.id,
+            unit,
+            candidate,
+            "evidence@ats.talvoro.test",
+            now,
+        )
+    };
+    let (_, token) = session().await;
+    let me = common::send(
+        &app.router,
+        common::portal::portal_request(
+            "GET",
+            "/v1/portal/me",
+            Some(token.cookie_value()),
+            None,
+            common::PEER,
+        ),
+    )
+    .await;
+    assert_eq!(me.status, 200, "{}", me.text);
+    let notice = &me.json()["notices"]["ai_scoring"];
+    let notice = (
+        notice["version"].as_u64().unwrap(),
+        notice["sha256"].as_str().unwrap().to_owned(),
+    );
+
+    let mut checked = 0;
+    for (method, path) in documented_operations() {
+        let Some(plans) = portal_plans(method, &path, target, foreign_consent, &notice, n) else {
+            continue;
+        };
+        assert!(!plans.is_empty(), "{method} {path}");
+        for plan in plans {
+            let (_, token) = session().await;
+            let before = ats_core::testing::tenant_digest(&app.pool).await;
+            let request = common::portal::portal_request(
+                plan.method,
+                &plan.uri,
+                Some(token.cookie_value()),
+                plan.body.as_ref(),
+                &next_peer(),
+            );
+            let response = common::send(&app.router, request).await;
+            // A link request finishes in the background.
+            app.background.idle().await;
+            let after = ats_core::testing::tenant_digest(&app.pool).await;
+            let what = format!(
+                "portal {} {}: {} {}",
+                plan.method, plan.uri, response.status, response.text
+            );
+            assert!(response.status.as_u16() < 500, "{what}");
+            if plan.foreign {
+                assert_eq!(response.status, 404, "{what}");
+                assert_eq!(after, before, "a row changed: {what}");
+            } else {
+                for (key, digest) in &before {
+                    if key.1 != own.id.as_uuid() {
+                        assert_eq!(after.get(key), Some(digest), "{key:?} changed: {what}");
+                    }
+                }
+                for key in after.keys() {
+                    if key.1 != own.id.as_uuid() {
+                        assert!(before.contains_key(key), "{key:?} gained rows: {what}");
+                    }
+                }
+            }
+            let text = without_instance(&response.text);
+            for id in &others {
+                assert!(
+                    !text.contains(id.as_str()),
+                    "another organization's ID {id}: {what}"
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked >= 7, "{checked}");
 }
 
 /// Stores an LLM configuration for `tenant` with an encrypted key, under the test key of every
@@ -571,11 +813,15 @@ pub fn check(cases: u32) {
     // The digest covers the S6 tables: invitations, their memberships, and reset tokens.
     let tables = runtime.block_on(ats_core::testing::tenant_tables(&app.pool));
     for table in [
+        "audit_logs",
         "candidates",
         "invitations",
         "invitation_memberships",
         "password_reset_tokens",
         "business_unit_memberships",
+        "portal_links",
+        "portal_sessions",
+        "privacy_consents",
         "sessions",
         "llm_credentials",
     ] {

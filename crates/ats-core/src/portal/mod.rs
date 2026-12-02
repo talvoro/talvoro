@@ -1,0 +1,123 @@
+//! The candidate privacy portal (consent and privacy spec §7.3, §7.4; ADR 0004 §6).
+//!
+//! A candidate is not a `users` row and never gets an `AuthContext`. They sign in with a magic
+//! link emailed to the address on their record, which opens a portal session for exactly one
+//! candidate. This module holds the named system-scope functions that run before the tenant is
+//! known ([`links::candidates_for_link`], [`links::redeem`], [`sessions::authenticate`], and the
+//! purges), and mints the [`TenantScope`] of a portal session as [`crate::auth::sessions`] does
+//! for staff. Everything after runs in a [`crate::tenancy::TenantTx`] opened from that scope,
+//! through functions that filter on the organization, the business unit, and the candidate.
+//!
+//! - [`links`]: requesting a link, the link of a new candidate, and redeeming a link.
+//! - [`sessions`]: looking a session up by its cookie token, ending it, and the purge.
+//! - [`throttle`]: the per-IP and per-(organization, email) link limits.
+//! - [`consents`]: granting and withdrawing consent, and receipts.
+//! - [`overview`]: what the portal shows the signed-in candidate.
+//! - [`emails`]: the magic link and privacy notice emails, in the candidate's locale.
+
+pub mod consents;
+pub mod emails;
+pub mod links;
+pub mod overview;
+pub mod sessions;
+pub mod throttle;
+
+use std::time::Duration;
+
+use jiff::Timestamp;
+
+use crate::ids::{BusinessUnitId, CandidateId, OrganizationId, PortalSessionId};
+use crate::tenancy::TenantScope;
+
+/// How long a magic link works (decision P9).
+pub const LINK_VALIDITY: Duration = Duration::from_secs(24 * 60 * 60);
+/// A portal session ends this long after it was opened, however active (decision P9).
+pub const SESSION_ABSOLUTE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+/// A portal session unused this long ends (decision P9).
+pub const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// The idle expiry is extended at most once per this interval, as for staff sessions.
+pub const EXTEND_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The portal's path for an organization: `/privacy/{organization_slug}`.
+pub fn portal_path(organization_slug: &str) -> String {
+    format!("/privacy/{organization_slug}")
+}
+
+/// The path of the page that opens a magic link. The token goes in the fragment.
+pub fn open_path(organization_slug: &str) -> String {
+    format!("/privacy/{organization_slug}/open")
+}
+
+/// The domain of the Message-IDs Talvoro generates for portal emails: the host of
+/// `PUBLIC_ORIGIN` (`https://ats.example.com:8443` gives `ats.example.com`).
+pub fn message_domain(public_origin: &str) -> String {
+    let host = public_origin
+        .split_once("://")
+        .map_or(public_origin, |(_, rest)| rest);
+    let host = host.split(['/', ':']).next().unwrap_or_default();
+    if !host.is_empty()
+        && host.len() <= 253
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    {
+        host.to_ascii_lowercase()
+    } else {
+        "talvoro.invalid".to_owned()
+    }
+}
+
+/// A new, unique Message-ID (without angle brackets) in `domain`.
+pub fn new_message_id(domain: &str) -> String {
+    format!("{}@{domain}", uuid::Uuid::new_v4().simple())
+}
+
+/// An authenticated portal session: the candidate it belongs to and the scope to open tenant
+/// transactions with. Only this module creates one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortalPrincipal {
+    scope: TenantScope,
+    pub session_id: PortalSessionId,
+    pub business_unit_id: BusinessUnitId,
+    pub candidate_id: CandidateId,
+    /// When the session was opened (the recent sign-in rule of erasure reads it).
+    pub created_at: Timestamp,
+    /// The Message-ID of the link email that opened the session. Every consent the session
+    /// writes stores it as evidence that the candidate controls the address.
+    pub evidence_message_id: String,
+}
+
+impl PortalPrincipal {
+    pub fn scope(&self) -> &TenantScope {
+        &self.scope
+    }
+
+    pub fn organization_id(&self) -> OrganizationId {
+        self.scope.organization_id()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_message_domain_is_the_public_origin_host() {
+        assert_eq!(message_domain("https://ats.example.com"), "ats.example.com");
+        assert_eq!(message_domain("http://localhost:3101"), "localhost");
+        assert_eq!(
+            message_domain("https://ATS.Example.com/"),
+            "ats.example.com"
+        );
+        assert_eq!(message_domain("https://[::1]:80"), "talvoro.invalid");
+        let id = new_message_id("ats.example.com");
+        assert!(crate::email::is_valid_message_id(&id), "{id}");
+        assert!(id.ends_with("@ats.example.com"));
+    }
+
+    #[test]
+    fn paths_name_the_organization() {
+        assert_eq!(portal_path("acme"), "/privacy/acme");
+        assert_eq!(open_path("acme"), "/privacy/acme/open");
+    }
+}

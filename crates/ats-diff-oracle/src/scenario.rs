@@ -6,7 +6,9 @@
 //! acceptance, a membership change, the member directory of an internal and an external-client
 //! unit read by a non-reviewer, candidate creation, list, read, and update (an external-client
 //! unit included, its candidates read by a non-reviewer), the `403` and `404` isolation cases,
-//! the `Origin` check, and sign-out. API keys join it with their slice.
+//! the `Origin` check, and sign-out. Since ATS-002 S3 it ends with the privacy portal: a
+//! candidate of an internal unit asks for a link, signs in with the emailed token, reads the
+//! portal, grants and withdraws a consent, and signs out. API keys join it with their slice.
 
 use std::fmt::Write as _;
 
@@ -28,6 +30,8 @@ enum As<'a> {
     Anonymous,
     /// The session cookie of a signed-in user.
     User(&'a str),
+    /// The portal session cookie of a signed-in candidate.
+    Portal(&'a str),
 }
 
 /// What a request carries besides its method and path.
@@ -35,7 +39,7 @@ enum As<'a> {
 struct Request {
     body: Option<Value>,
     /// The body as the transcript shows it, when it carries a secret the scenario read at run
-    /// time (an invitation token).
+    /// time (an invitation or portal link token).
     shown_body: Option<Value>,
     without_origin: bool,
 }
@@ -54,6 +58,8 @@ impl Request {
 struct Answer {
     status: u16,
     session_cookie: Option<String>,
+    /// The value of a `__Host-talvoro_portal` cookie the answer set.
+    portal_cookie: Option<String>,
     body: Value,
 }
 
@@ -91,8 +97,14 @@ impl Run {
         self.heading(title);
         let shown_path = self.normalizer.text(path);
         let _ = writeln!(self.out, "> {method} {shown_path}");
-        if let As::User(_) = who {
-            let _ = writeln!(self.out, "> cookie: session");
+        match who {
+            As::User(_) => {
+                let _ = writeln!(self.out, "> cookie: session");
+            }
+            As::Portal(_) => {
+                let _ = writeln!(self.out, "> cookie: portal");
+            }
+            As::Anonymous => {}
         }
         if request.without_origin {
             let _ = writeln!(self.out, "> (no Origin)");
@@ -108,8 +120,14 @@ impl Run {
         if !request.without_origin {
             builder = builder.header(ORIGIN, server::ORIGIN);
         }
-        if let As::User(cookie) = who {
-            builder = builder.header(COOKIE, format!("__Host-talvoro_session={cookie}"));
+        match who {
+            As::User(cookie) => {
+                builder = builder.header(COOKIE, format!("__Host-talvoro_session={cookie}"));
+            }
+            As::Portal(cookie) => {
+                builder = builder.header(COOKIE, format!("__Host-talvoro_portal={cookie}"));
+            }
+            As::Anonymous => {}
         }
         if let Some(body) = &request.body {
             builder = builder
@@ -145,22 +163,19 @@ impl Run {
         };
 
         let _ = writeln!(self.out, "< {status} {content_type}");
-        let mut session_cookie = None;
         for header in &set_cookie {
             let shown = self.normalizer.set_cookie(header);
             let _ = writeln!(self.out, "< set-cookie: {shown}");
-            session_cookie = header
-                .strip_prefix("__Host-talvoro_session=")
-                .and_then(|rest| rest.split(';').next())
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned);
         }
+        let session_cookie = cookie_value(&set_cookie, "__Host-talvoro_session");
+        let portal_cookie = cookie_value(&set_cookie, "__Host-talvoro_portal");
         if !body.is_null() {
             self.json_lines("< ", &body);
         }
         Answer {
             status,
             session_cookie,
+            portal_cookie,
             body,
         }
     }
@@ -199,6 +214,21 @@ impl Run {
     }
 }
 
+/// The value of the first non-empty `name` cookie among `set_cookie` headers.
+///
+/// A response may set several cookies; a later header for another cookie
+/// never clears a value found earlier.
+fn cookie_value(set_cookie: &[String], name: &str) -> Option<String> {
+    set_cookie.iter().find_map(|header| {
+        header
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+            .and_then(|rest| rest.split(';').next())
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    })
+}
+
 fn id(value: &Value) -> String {
     value
         .as_str()
@@ -219,6 +249,15 @@ fn last_link_token(email: &EmailApi) -> String {
         .next()
         .unwrap_or_default()
         .to_owned()
+}
+
+/// Returns once the email stand-in has received more than `count` messages. The API sends some
+/// messages after it answered (a portal link, the privacy notice of a new candidate); the
+/// stand-in runs on this runtime, so yielding lets it record them.
+async fn until_more_than(email: &EmailApi, count: usize) {
+    while email.sent().len() <= count {
+        tokio::task::yield_now().await;
+    }
 }
 
 /// Runs the scenario against `binary` on a fresh database and returns the normalized
@@ -719,7 +758,132 @@ pub async fn run(binary: &Binary) -> String {
     )
     .await;
 
+    // The privacy portal (ATS-002 S3): a candidate of an internal unit signs in with the link
+    // emailed to them, reads the portal, grants and withdraws a consent, and signs out.
+    let before = email.sent().len();
+    let portal_candidate = run
+        .call(
+            "the owner creates a candidate for the privacy portal",
+            owner,
+            Method::POST,
+            &format!("/v1/business-units/{engineering}/candidates"),
+            Request::json(json!({
+                "full_name": "Paula Portal",
+                "email": "paula@candidates.example",
+                "locale": "en-US",
+            })),
+        )
+        .await;
+    assert_eq!(portal_candidate.status, 201, "{}", portal_candidate.body);
+    until_more_than(&email, before).await;
+    let before = email.sent().len();
+    run.call(
+        "the candidate asks for a privacy portal link",
+        As::Anonymous,
+        Method::POST,
+        "/v1/portal/links",
+        Request::json(json!({
+            "organization_slug": "acme", "email": "paula@candidates.example",
+        })),
+    )
+    .await;
+    until_more_than(&email, before).await;
+    {
+        let sent = email.sent();
+        let message = sent.last().expect("the portal link email");
+        let _ = writeln!(
+            run.out,
+            "email to {}: {}",
+            message["to"], message["subject"]
+        );
+    }
+    let token = last_link_token(&email);
+    let opened = run
+        .call(
+            "the candidate signs in to the privacy portal",
+            As::Anonymous,
+            Method::POST,
+            "/v1/portal/sessions",
+            Request {
+                body: Some(json!({ "token": token })),
+                shown_body: Some(json!({ "token": "<portal-token>" })),
+                without_origin: false,
+            },
+        )
+        .await;
+    assert_eq!(opened.status, 200, "{}", opened.body);
+    let portal_cookie = opened.portal_cookie.expect("a portal cookie");
+    let portal = As::Portal(&portal_cookie);
+    let me = run
+        .call(
+            "the candidate reads the privacy portal",
+            portal,
+            Method::GET,
+            "/v1/portal/me",
+            Request::default(),
+        )
+        .await;
+    assert_eq!(me.status, 200, "{}", me.body);
+    let notice = me.body["notices"]["ai_scoring"].clone();
+    for (title, action) in [
+        ("the candidate grants consent to AI scoring", "grant"),
+        ("the candidate withdraws consent to AI scoring", "withdraw"),
+    ] {
+        let decided = run
+            .call(
+                title,
+                portal,
+                Method::PUT,
+                "/v1/portal/consents/ai_scoring",
+                Request::json(json!({
+                    "action": action,
+                    "notice_version": notice["version"],
+                    "notice_sha256": notice["sha256"],
+                })),
+            )
+            .await;
+        assert_eq!(decided.status, 200, "{}", decided.body);
+    }
+    run.call(
+        "the candidate signs out of the privacy portal",
+        portal,
+        Method::DELETE,
+        "/v1/portal/sessions/current",
+        Request::default(),
+    )
+    .await;
+
     // Stops the server.
     run.server = None;
     run.out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cookie_value;
+
+    #[test]
+    fn both_cookies_of_one_response_are_kept() {
+        let headers = vec![
+            "__Host-talvoro_session=s3ss; Path=/; Secure; HttpOnly".to_owned(),
+            "__Host-talvoro_portal=p0rt; Path=/; Secure; HttpOnly".to_owned(),
+        ];
+        assert_eq!(
+            cookie_value(&headers, "__Host-talvoro_session").as_deref(),
+            Some("s3ss")
+        );
+        assert_eq!(
+            cookie_value(&headers, "__Host-talvoro_portal").as_deref(),
+            Some("p0rt")
+        );
+    }
+
+    #[test]
+    fn a_cleared_cookie_has_no_value_and_names_match_exactly() {
+        let headers = vec![
+            "__Host-talvoro_session=; Max-Age=0; Path=/".to_owned(),
+            "__Host-talvoro_session_other=x; Path=/".to_owned(),
+        ];
+        assert_eq!(cookie_value(&headers, "__Host-talvoro_session"), None);
+    }
 }

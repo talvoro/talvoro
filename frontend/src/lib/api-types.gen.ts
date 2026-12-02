@@ -61,6 +61,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/audit-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The compliance audit trail.
+         * @description Needs `privacy.read`. Newest first, `limit` per page (default 50, at most 100); pass
+         *     `next_cursor` back as `cursor` for the next page.
+         */
+        get: operations["listAuditLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/password-reset": {
         parameters: {
             query?: never;
@@ -595,6 +616,142 @@ export interface paths {
         patch: operations["updateOrganization"];
         trace?: never;
     };
+    "/v1/portal/consents/receipts/{consent_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A consent receipt.
+         * @description One ledger row of the signed-in candidate, with the notice it records.
+         */
+        get: operations["getPortalConsentReceipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/portal/consents/{purpose}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Grant or withdraw consent.
+         * @description `grant` records the purpose's notice the candidate saw, which must be the current one
+         *     (`409 notice-changed` otherwise); a `talent_pool` grant expires after the pack's talent pool
+         *     validity. Granting a purpose that is already active under the same notice changes nothing and
+         *     returns the existing receipt. `withdraw` takes effect at once; withdrawing a purpose that is
+         *     not active changes nothing. Only the candidate can do this: no staff route writes consent.
+         *     The request must carry `Origin` equal to the public origin.
+         */
+        put: operations["putPortalConsent"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/portal/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request a privacy portal link.
+         * @description For each candidate with this email in the organization who is not anonymized, in every
+         *     business unit, a single-use link to `/privacy/{organization_slug}/open` that works for 24
+         *     hours is emailed in the candidate's locale. At most 3 emails per organization and email per
+         *     hour. The response is the same `202` with the same empty body in every case: an unknown
+         *     organization or email, an anonymized candidate, several candidates, and an address over its
+         *     limit. The request must carry `Origin` equal to the public origin.
+         */
+        post: operations["requestPortalLink"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/portal/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The signed-in candidate's privacy overview.
+         * @description Their record, the controller, the effective privacy profile's deadlines and dates, every
+         *     notice in their locale, and the state of each consent.
+         */
+        get: operations["getPortalMe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/portal/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open a privacy portal session with a link.
+         * @description The link works once. On success the response sets the `__Host-talvoro_portal` cookie
+         *     (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain`). The session belongs to the
+         *     link's candidate, lasts at most 2 hours, and ends after 30 minutes without activity. The
+         *     request must carry `Origin` equal to the public origin.
+         */
+        post: operations["createPortalSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/portal/sessions/current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Sign out of the privacy portal.
+         * @description Ends the current portal session and clears the cookie. Without a valid portal session it
+         *     still returns `204` and clears the cookie; a staff session is never touched. The request must
+         *     carry `Origin` equal to the public origin.
+         */
+        delete: operations["deleteCurrentPortalSession"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/roles": {
         parameters: {
             query?: never;
@@ -738,6 +895,47 @@ export interface components {
             /** @description From the link's fragment. */
             token: string;
         };
+        /** @description Who acted. */
+        AuditActor: {
+            /**
+             * Format: uuid
+             * @description `null` for `system`.
+             */
+            id?: string | null;
+            /** @description `user`, `api_key`, `candidate`, or `system`. */
+            kind: string;
+        };
+        /** @description One row of the trail. */
+        AuditLogEntry: {
+            /** @description One of the actions of the spec, such as `consent.granted`. */
+            action: string;
+            actor: components["schemas"]["AuditActor"];
+            /** Format: uuid */
+            business_unit_id?: string | null;
+            /** @description Typed per action: IDs, purposes, versions, and outcomes only, never personal data. */
+            details: Record<string, never>;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            occurred_at: string;
+            subject: components["schemas"]["AuditSubject"];
+            /** @description The request ID of the request that caused it, when Talvoro generated it. */
+            trace_id?: string | null;
+        };
+        /** @description A page of the trail. */
+        AuditLogList: {
+            /** @description Newest first. */
+            items: components["schemas"]["AuditLogEntry"][];
+            /** @description Pass it as `cursor` for the next page; `null` on the last page. */
+            next_cursor?: string | null;
+        };
+        /** @description What the action was about. */
+        AuditSubject: {
+            /** Format: uuid */
+            id: string;
+            /** @description Such as `candidate`. */
+            kind: string;
+        };
         /** @description A business unit's branding. Every member is optional; unknown members are rejected. */
         BrandingConfigBody: {
             /** @description A color as `#RRGGBB`. */
@@ -799,6 +997,11 @@ export interface components {
             anonymized_at?: string | null;
             /** Format: uuid */
             business_unit_id: string;
+            /**
+             * @description The state of each consent purpose, from the consent ledger. Only the candidate changes
+             *     it, in the privacy portal.
+             */
+            consents: components["schemas"]["ConsentSummary"];
             /** @description Country of residence, ISO 3166-1 alpha-2. Selects the second privacy profile. */
             country_code?: string | null;
             /** Format: date-time */
@@ -857,6 +1060,76 @@ export interface components {
         };
         /** @enum {string} */
         CheckStatus: "pass" | "fail";
+        /**
+         * @description What the candidate did, as the ledger recorded it.
+         * @enum {string}
+         */
+        ConsentActionBody: "granted" | "withdrawn" | "expired";
+        /** @description A consent decision, with the notice the candidate saw. */
+        ConsentDecision: {
+            action: components["schemas"]["ConsentDecisionAction"];
+            /** @description The `sha256` of the purpose's notice the candidate read. */
+            notice_sha256: string;
+            /**
+             * Format: int32
+             * @description The `version` of the purpose's notice the candidate read.
+             */
+            notice_version: number;
+        };
+        /**
+         * @description Grant or withdraw.
+         * @enum {string}
+         */
+        ConsentDecisionAction: "grant" | "withdraw";
+        /** @description A purpose's state after a decision, with the receipt of its latest ledger row. */
+        ConsentDecisionResult: {
+            /** Format: date-time */
+            expires_at?: string | null;
+            purpose: components["schemas"]["PurposeBody"];
+            receipt?: null | components["schemas"]["ConsentReceipt"];
+            /** Format: date-time */
+            since?: string | null;
+            status: components["schemas"]["ConsentStatusBody"];
+        };
+        /** @description A consent receipt: everything the candidate needs to prove what they agreed to. */
+        ConsentReceipt: {
+            action: components["schemas"]["ConsentActionBody"];
+            business_unit_name: string;
+            /** Format: uuid */
+            consent_id: string;
+            /** Format: date-time */
+            expires_at?: string | null;
+            notice: components["schemas"]["ReceiptNoticeBody"];
+            /** Format: date-time */
+            occurred_at: string;
+            organization_name: string;
+            purpose: components["schemas"]["PurposeBody"];
+        };
+        /** @description The state of one purpose, as staff see it. */
+        ConsentStateBody: {
+            /**
+             * Format: date-time
+             * @description When an active grant expires (`talent_pool`). `null` otherwise.
+             */
+            expires_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Since when the status holds. `null` for `none`.
+             */
+            since?: string | null;
+            status: components["schemas"]["ConsentStatusBody"];
+        };
+        /**
+         * @description The state of one consent purpose.
+         * @enum {string}
+         */
+        ConsentStatusBody: "active" | "withdrawn" | "expired" | "none";
+        /** @description The state of every purpose, from the consent ledger. */
+        ConsentSummary: {
+            ai_scoring: components["schemas"]["ConsentStateBody"];
+            interview_recording: components["schemas"]["ConsentStateBody"];
+            talent_pool: components["schemas"]["ConsentStateBody"];
+        };
         /** @description One country's pack, regional defaults, and organization tax ID kind. */
         Country: {
             /** @description ISO 3166-1 alpha-2, such as `BR`. */
@@ -1122,6 +1395,15 @@ export interface components {
              */
             role: components["schemas"]["BusinessUnitRoleName"];
         };
+        /** @description A notice in the candidate's locale. */
+        NoticeBody: {
+            /** @description SHA-256 of the notice template, 64 lowercase hex digits. A grant names it. */
+            sha256: string;
+            /** @description The notice, filled for this controller (Markdown). */
+            text: string;
+            /** Format: int32 */
+            version: number;
+        };
         /**
          * @description Which notice.
          * @enum {string}
@@ -1222,6 +1504,113 @@ export interface components {
          * @enum {string}
          */
         PermissionScope: "organization" | "business_unit";
+        /** @description An AI evaluation of the candidate's data (filled from ATS-002 S5). */
+        PortalAiEvaluation: {
+            feature: string;
+            /** Format: uuid */
+            id: string;
+            model: string;
+            /** Format: date-time */
+            occurred_at: string;
+            provider: string;
+            purpose: components["schemas"]["PurposeBody"];
+        };
+        /** @description The candidate's own record. */
+        PortalCandidateBody: {
+            email: string;
+            full_name: string;
+            locale: components["schemas"]["CandidateLocale"];
+        };
+        /** @description The state of one purpose, as the candidate sees it. */
+        PortalConsentState: {
+            /** Format: date-time */
+            expires_at?: string | null;
+            /**
+             * Format: uuid
+             * @description The latest ledger row, whose receipt `getPortalConsentReceipt` returns. `null` for
+             *     `none`.
+             */
+            receipt_id?: string | null;
+            /** Format: date-time */
+            since?: string | null;
+            status: components["schemas"]["ConsentStatusBody"];
+        };
+        /** @description The state of every purpose, as the candidate sees it. */
+        PortalConsents: {
+            ai_scoring: components["schemas"]["PortalConsentState"];
+            interview_recording: components["schemas"]["PortalConsentState"];
+            talent_pool: components["schemas"]["PortalConsentState"];
+        };
+        /** @description The controller: the organization and the business unit that hold the candidate's data. */
+        PortalController: {
+            business_unit_name: string;
+            /** @description ISO 3166-1 alpha-2. */
+            country_code: string;
+            organization_name: string;
+            /** @description `null` when the unit has none; the notices then point to the portal. */
+            privacy_contact_email?: string | null;
+        };
+        /** @description A magic link request. */
+        PortalLinkRequest: {
+            /** @description Compared case-insensitively after trimming. */
+            email: string;
+            /** @description The organization's slug, from the portal's address. */
+            organization_slug: string;
+        };
+        /** @description What the privacy portal shows the signed-in candidate. */
+        PortalMe: {
+            /** @description Empty until the AI audit log arrives. */
+            ai_evaluations: components["schemas"]["PortalAiEvaluation"][];
+            candidate: components["schemas"]["PortalCandidateBody"];
+            consents: components["schemas"]["PortalConsents"];
+            controller: components["schemas"]["PortalController"];
+            notices: components["schemas"]["PortalNotices"];
+            profile: components["schemas"]["PortalProfile"];
+            /** @description Empty until privacy requests arrive. */
+            requests: components["schemas"]["PortalPrivacyRequest"][];
+        };
+        /** @description The privacy notice and one notice per purpose. */
+        PortalNotices: {
+            ai_scoring: components["schemas"]["NoticeBody"];
+            interview_recording: components["schemas"]["NoticeBody"];
+            privacy: components["schemas"]["NoticeBody"];
+            talent_pool: components["schemas"]["NoticeBody"];
+        };
+        /** @description A privacy request of the candidate (filled from ATS-002 S6). */
+        PortalPrivacyRequest: {
+            /** Format: date-time */
+            completed_at?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            due_at: string;
+            has_response: boolean;
+            /** Format: uuid */
+            id: string;
+            /** @description `export`, `erasure`, `human_review`, or `dispute`. */
+            kind: string;
+            /** @description `open`, `scheduled`, `completed`, or `rejected`. */
+            status: string;
+        };
+        /** @description The effective privacy profile's deadlines and the candidate's dates. */
+        PortalProfile: {
+            /**
+             * Format: date-time
+             * @description The end of the legal hold after the last activity. `null` without a legal hold.
+             */
+            legal_hold_until?: string | null;
+            response_days: components["schemas"]["ResponseDays"];
+            /**
+             * Format: date-time
+             * @description When the candidate's data is due for anonymization.
+             */
+            retention_until: string;
+        };
+        /** @description A magic link to redeem. */
+        PortalSessionRequest: {
+            /** @description From the link's fragment. */
+            token: string;
+        };
         /**
          * @description An RFC 7807 Problem Details body: the body of every error response
          *     (`application/problem+json`).
@@ -1247,6 +1636,11 @@ export interface components {
             /** @description A stable URI that identifies the problem type, such as `urn:talvoro:problem:not-found`. */
             type: string;
         };
+        /**
+         * @description A consent purpose.
+         * @enum {string}
+         */
+        PurposeBody: "ai_scoring" | "interview_recording" | "talent_pool";
         /** @description A complete LLM provider configuration. */
         PutLlmCredentials: {
             /**
@@ -1272,6 +1666,29 @@ export interface components {
         };
         /** @enum {string} */
         ReadyStatus: "ready";
+        /** @description The notice a receipt proves. */
+        ReceiptNoticeBody: {
+            locale: components["schemas"]["CandidateLocale"];
+            /** @description `us`, `eu`, `br`, or `generic`. */
+            pack: string;
+            sha256: string;
+            /**
+             * @description The notice as shown, filled for this controller. `null` when this build no longer has
+             *     that version.
+             */
+            text?: string | null;
+            /** Format: int32 */
+            version: number;
+        };
+        /** @description Response deadlines for each right, in calendar days. */
+        ResponseDays: {
+            /** Format: int32 */
+            erasure: number;
+            /** Format: int32 */
+            export: number;
+            /** Format: int32 */
+            review: number;
+        };
         /** @description Retention after last activity, in days. Always `min_days <= default_days <= max_days`. */
         RetentionDays: {
             /**
@@ -1492,6 +1909,73 @@ export interface operations {
             };
             /** @description Not Ready: a check failed. `checks` lists each check's result, never its cause. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listAuditLogs: {
+        parameters: {
+            query?: {
+                /** @description Only rows about subjects of this kind, such as `candidate`. */
+                subject_kind?: string;
+                /** @description Only rows about this subject. */
+                subject_id?: string;
+                /** @description Only rows of this action, such as `consent.granted`. */
+                action?: string;
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: string;
+                /** @description 1 to 100. Default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of the organization's trail. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditLogList"];
+                };
+            };
+            /** @description Malformed Request: a query parameter has the wrong type, `limit` is outside 1 to 100, `action` is not an action of the trail, or `cursor` is not one this API returned. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthenticated: no session, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller lacks `privacy.read`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3402,6 +3886,371 @@ export interface operations {
             };
             /** @description Validation Failed: `name` is not 1 to 120 characters (`name.invalid_length`), or a field is missing, unknown, or of the wrong type. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getPortalConsentReceipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The ledger row's ID. */
+                consent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The receipt. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsentReceipt"];
+                };
+            };
+            /** @description Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no such ledger row of the signed-in candidate. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    putPortalConsent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The consent purpose. */
+                purpose: components["schemas"]["PurposeBody"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConsentDecision"];
+            };
+        };
+        responses: {
+            /** @description The purpose's state and the receipt of its latest ledger row. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsentDecisionResult"];
+                };
+            };
+            /** @description Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no such purpose. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Notice Changed: the grant names a notice version or hash that is not the current one. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Candidate Anonymized: the candidate's personal data was erased. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed: a field is missing, unknown, or of the wrong type. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    requestPortalLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PortalLinkRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted. The same empty response whether or not a candidate exists. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthenticated: the request carries an `Authorization` header, which no portal request may. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed. Code: `email.invalid`; or a field is missing, unknown, or of the wrong type. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Rate Limited: too many link requests from this address (20 per hour). */
+            429: {
+                headers: {
+                    /** @description Seconds until the limit resets. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getPortalMe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The signed-in candidate's overview. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PortalMe"];
+                };
+            };
+            /** @description Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    createPortalSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PortalSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Signed in to the portal. */
+            200: {
+                headers: {
+                    /** @description The `__Host-talvoro_portal` session cookie. */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PortalMe"];
+                };
+            };
+            /** @description Invalid Token: the link is unknown, expired, or used. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthenticated: the request carries an `Authorization` header, which no portal request may. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description CSRF Rejected: `Origin` is missing or not the public origin. The link still works. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Candidate Anonymized: the candidate's personal data was erased. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed: a field is missing, unknown, or of the wrong type. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    deleteCurrentPortalSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signed out, or there was no portal session. The cookie is cleared. */
+            204: {
+                headers: {
+                    /** @description Clears the `__Host-talvoro_portal` cookie. */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description CSRF Rejected: `Origin` is missing or not the public origin. The session is kept. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

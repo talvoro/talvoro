@@ -187,6 +187,8 @@ The migration adds a foreign key to `organizations(id)` on `organization_id` in 
 | `roles.read` | org | everyone except users who are only `client_reviewer` |
 | `api_keys.manage` | org | owner, admin (users only, never a key) |
 | `llm_credentials.manage` | org | owner, admin (users only, never a key) |
+| `privacy.read` | org | owner, admin, organization-wide admin API keys (consent and privacy spec §7.10) |
+| `privacy.manage` | org | owner, admin (users only, never a key; consent and privacy spec §7.10) |
 | `business_unit.read` | unit | owner, admin, and every membership role in that unit |
 | `jobs.read` | unit | owner, admin, recruiter, hiring_manager, interviewer, client_reviewer |
 | `jobs.manage` | unit | owner, admin, recruiter |
@@ -197,7 +199,7 @@ The migration adds a foreign key to `organizations(id)` on `organization_id` in 
 
 - The `jobs.*`, `candidates.*`, and `interviews.*` rows are reserved here so later epics enforce them without changing roles. A later epic may narrow a grant to "assigned only" (for example interviewers on their own interviews), and may add permissions through a change to this spec.
 - The matrix is code in `ats-core`, exposed read-only by `GET /v1/roles`, and covered by a snapshot test so any change is visible in review.
-- An organization-wide `admin` API key gets the admin row minus `api_keys.manage` and `llm_credentials.manage`. A business unit key gets exactly its role's grants in its unit and `organization.read`.
+- An organization-wide `admin` API key gets the admin row minus `api_keys.manage`, `llm_credentials.manage`, and `privacy.manage`. A business unit key gets exactly its role's grants in its unit and `organization.read`.
 
 ## 7. Contracts
 

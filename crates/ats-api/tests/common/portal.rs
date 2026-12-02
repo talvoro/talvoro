@@ -1,0 +1,116 @@
+//! Helpers for the privacy portal tests (consent and privacy spec §7.3, §7.4).
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::Request;
+use serde_json::{Value, json};
+
+use super::{AuthApp, ORIGIN, TestResponse};
+
+/// The portal cookie's name.
+pub const PORTAL_COOKIE: &str = "__Host-talvoro_portal";
+
+/// A request with an optional portal cookie, the public `Origin`, the socket peer `peer`, and an
+/// optional JSON body.
+pub fn portal_request(
+    method: &str,
+    uri: &str,
+    portal_token: Option<&str>,
+    body: Option<&Value>,
+    peer: &str,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(axum::http::Method::from_bytes(method.as_bytes()).expect("a method"))
+        .uri(uri)
+        .header("origin", ORIGIN);
+    if let Some(token) = portal_token {
+        builder = builder.header("cookie", format!("{PORTAL_COOKIE}={token}"));
+    }
+    let request = match body {
+        Some(body) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+    super::from_peer(request, peer)
+}
+
+/// Sends [`portal_request`] from the default peer.
+pub async fn portal_call(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    portal_token: &str,
+    body: Option<Value>,
+) -> TestResponse {
+    super::send(
+        router,
+        portal_request(method, uri, Some(portal_token), body.as_ref(), super::PEER),
+    )
+    .await
+}
+
+/// `POST /v1/portal/links` from `peer`, then waits for the work it started after the response.
+pub async fn request_link(app: &AuthApp, slug: &str, email: &str, peer: &str) -> TestResponse {
+    let body = json!({ "organization_slug": slug, "email": email });
+    let response = super::send(
+        &app.router,
+        portal_request("POST", "/v1/portal/links", None, Some(&body), peer),
+    )
+    .await;
+    app.background.idle().await;
+    response
+}
+
+/// `POST /v1/portal/sessions` with a link token.
+pub async fn redeem(router: &Router, token: &str) -> TestResponse {
+    super::send(
+        router,
+        portal_request(
+            "POST",
+            "/v1/portal/sessions",
+            None,
+            Some(&json!({ "token": token })),
+            super::PEER,
+        ),
+    )
+    .await
+}
+
+impl TestResponse {
+    /// The portal session token of a `Set-Cookie: __Host-talvoro_portal=…` response.
+    pub fn portal_cookie(&self) -> String {
+        let value = self.set_cookie();
+        let pair = value.split(';').next().unwrap();
+        let token = pair
+            .strip_prefix(&format!("{PORTAL_COOKIE}="))
+            .expect("the portal cookie");
+        assert!(!token.is_empty(), "a portal token: {value}");
+        token.to_owned()
+    }
+}
+
+/// `POST /v1/business-units/{unit}/candidates` as the staff session `token`; the candidate's ID.
+pub async fn create_candidate(
+    app: &AuthApp,
+    token: &str,
+    unit: ats_core::ids::BusinessUnitId,
+    body: Value,
+) -> TestResponse {
+    let response = super::call(
+        &app.router,
+        "POST",
+        &format!("/v1/business-units/{unit}/candidates"),
+        token,
+        Some(body),
+    )
+    .await;
+    app.background.idle().await;
+    response
+}
+
+/// The portal path of the page that opens a link.
+pub fn open_path(slug: &str) -> String {
+    format!("/privacy/{slug}/open")
+}

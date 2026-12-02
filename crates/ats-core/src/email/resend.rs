@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::email::{
     BoxFuture, EmailError, EmailSender, IDEMPOTENCY_HEADER, Mailbox, OutboundEmail, SentEmail,
-    log_send, new_message_id,
+    log_send, message_id_for,
 };
 use crate::secret::Secret;
 
@@ -118,7 +118,7 @@ impl ResendSender {
 impl EmailSender for ResendSender {
     fn send(&self, email: OutboundEmail) -> BoxFuture<'_, Result<SentEmail, EmailError>> {
         Box::pin(async move {
-            let message_id = new_message_id(&self.from);
+            let message_id = message_id_for(&email, &self.from);
             let result = self.deliver(&email, &message_id).await.map(|()| SentEmail {
                 message_id: message_id.clone(),
             });

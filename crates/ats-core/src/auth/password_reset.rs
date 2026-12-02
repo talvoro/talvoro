@@ -133,14 +133,26 @@ impl ResetThrottle {
     }
 
     async fn take(&self, key: &[u8; 32], start: Timestamp, limit: i32) -> Result<bool, DbError> {
-        let taken: Option<i32> = sqlx::query_scalar(TAKE)
-            .bind(&key[..])
-            .bind(start.as_second())
-            .bind(limit)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(taken.is_some())
+        take_window(&self.pool, key, start, limit).await
     }
+}
+
+/// Counts one use of `key` in the window that starts at `start`; `false` when the key has used
+/// its `limit` there. The fixed-window counters of ADR 0003 §2, shared by every limit that keys
+/// on hashes with its own domain prefix (password reset links, privacy portal links).
+pub(crate) async fn take_window(
+    pool: &PgPool,
+    key: &[u8; 32],
+    start: Timestamp,
+    limit: i32,
+) -> Result<bool, DbError> {
+    let taken: Option<i32> = sqlx::query_scalar(TAKE)
+        .bind(&key[..])
+        .bind(start.as_second())
+        .bind(limit)
+        .fetch_optional(pool)
+        .await?;
+    Ok(taken.is_some())
 }
 
 /// A reset link to send: the token (for the email only) and who it goes to. `Debug` never shows

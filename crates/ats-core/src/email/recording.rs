@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::email::{
-    BoxFuture, EmailError, EmailSender, Mailbox, OutboundEmail, SentEmail, log_send, new_message_id,
+    BoxFuture, EmailError, EmailSender, Mailbox, OutboundEmail, SentEmail, log_send, message_id_for,
 };
 
 /// One message the fake accepted.
@@ -52,7 +52,7 @@ impl EmailSender for RecordingEmailSender {
                 address: "fake@recording.invalid".to_owned(),
                 display_name: None,
             };
-            let message_id = new_message_id(&from);
+            let message_id = message_id_for(&email, &from);
             let result = match lock(&self.failures).pop_front() {
                 Some(error) => Err(error),
                 None => {
