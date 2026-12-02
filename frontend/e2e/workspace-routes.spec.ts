@@ -38,6 +38,7 @@ const SETTINGS_PAGES = [
   { testId: "nav-settings-team", labelKey: "nav.settingsTeam" },
   { testId: "nav-settings-business-units", labelKey: "nav.settingsBusinessUnits" },
   { testId: "nav-settings-roles", labelKey: "nav.settingsRoles" },
+  { testId: "nav-settings-ai", labelKey: "nav.settingsAi" },
 ] as const;
 
 /** `GET /v1/roles`, which the Roles page calls. */
