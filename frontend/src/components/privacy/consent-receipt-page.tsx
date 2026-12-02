@@ -156,7 +156,11 @@ function ReceiptView({ organizationSlug, receipt }: { organizationSlug: string; 
         </Row>
         <Row label={t("privacy.receipt.noticeVersion")} testId="consent-receipt-notice-version">
           <span className={MONO_CLASSES} {...USER_CONTENT}>
-            {`${notice.pack} · v${notice.version} · ${notice.locale}`}
+            {t("privacy.receipt.noticeVersionValue", {
+              pack: notice.pack,
+              version: notice.version,
+              locale: notice.locale,
+            })}
           </span>
         </Row>
         <Row label={t("privacy.receipt.noticeHash")} testId="consent-receipt-notice-hash">

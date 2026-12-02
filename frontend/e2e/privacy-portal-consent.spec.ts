@@ -12,6 +12,7 @@
  */
 import type { Page, Request } from "@playwright/test";
 
+import type { E2eAccount } from "./support/accounts";
 import { type AppDriver, expect, test } from "./support/app-test";
 import { useOwnClientAddress } from "./support/client-address";
 import { emailedPortalLink, linkToken } from "./support/mailpit";
@@ -93,6 +94,37 @@ async function requestLink(app: AppDriver, organizationSlug: string, email: stri
   await expect(confirmation).toContainText(app.t("privacy.request.sentTitle"));
   await expect(confirmation).toContainText(app.t("privacy.request.sentDescription"));
   await expect(page.getByTestId("privacy-request-form")).toHaveCount(0);
+}
+
+/**
+ * Creates a candidate through the staff API, asks for their link on the request page, and opens it:
+ * the page shows the portal home. The caller gives the page its own client address first
+ * (`useOwnClientAddress`). Returns the overview the session answered with.
+ */
+async function signInToPortal(app: AppDriver, account: E2eAccount): Promise<PortalMe> {
+  const { page } = app;
+  const slug = account.organizationSlug;
+  const owner = await OwnerApi.signIn(app.monitor.appOrigin, account);
+  const unitId = await owner.anyUnitId();
+  const email = uniqueEmail(account, "candidate");
+  await owner.createCandidate(unitId, {
+    fullName: `Ada Candidate ${randomUUID().slice(0, 8)}`,
+    email,
+    locale: app.locale,
+  });
+  await owner.dispose();
+  // The first email is the privacy notice sent on creation; the second is the requested link.
+  await emailedPortalLink(email, slug, 1);
+  await openRequestPage(app, slug);
+  await requestLink(app, slug, email);
+  const link = await emailedPortalLink(email, slug, 2);
+  const sessionsUrl = apiUrl(app, "v1/portal/sessions");
+  const opened = page.waitForResponse((response) => response.url() === sessionsUrl);
+  await page.goto(link.toString());
+  const sessionResponse = await opened;
+  expect(sessionResponse.status()).toBe(200);
+  await expect(page.getByTestId("privacy-portal")).toBeVisible();
+  return (await sessionResponse.json()) as PortalMe;
 }
 
 test.describe("Privacy portal consent", () => {
@@ -270,6 +302,87 @@ test.describe("Privacy portal consent", () => {
       apiRequests: [meUrl, linksUrl, sessionsUrl, consentUrl, receiptUrl, signOutUrl],
     });
     await screenshot(page, `privacy-invalid-link-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+  });
+
+  test("a grant whose portal session ended shows the request form with the reason", async ({
+    app,
+    page,
+    account,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const slug = account.organizationSlug;
+    const meUrl = apiUrl(app, "v1/portal/me");
+    const consentUrl = apiUrl(app, "v1/portal/consents/ai_scoring");
+    await useOwnClientAddress(page);
+    await signInToPortal(app, account);
+
+    // The session ends while the page is open: the portal cookie is gone, as after it expired.
+    await page.context().clearCookies({ name: "__Host-talvoro_portal" });
+    app.monitor.expectErrorResponse({ url: consentUrl, status: 401 });
+    expect(await answerTo(page, "PUT", consentUrl, () => page.getByTestId("consent-grant-ai_scoring").click())).toBe(
+      401,
+    );
+
+    // The page forgets the overview and shows the request form with the reason, not a silent click.
+    await expect(page.getByTestId("privacy-session-ended")).toHaveText(app.t("privacy.request.sessionEnded"));
+    await expect(page.getByTestId("privacy-request-form")).toBeVisible();
+    await expect(page.getByTestId("privacy-portal")).toHaveCount(0);
+    await expect(page).toHaveURL(new URL(`/privacy/${slug}?notice=session-ended`, app.monitor.appOrigin).toString());
+    await app.expectGlobalCriteria("privacy.home.title", {
+      apiRequests: [meUrl, apiUrl(app, "v1/portal/links"), apiUrl(app, "v1/portal/sessions"), consentUrl],
+    });
+    await screenshot(page, `privacy-session-ended-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+  });
+
+  test("a grant naming a notice that changed shows the message and reloads the notice", async ({
+    app,
+    page,
+    account,
+  }) => {
+    test.setTimeout(120_000);
+    const meUrl = apiUrl(app, "v1/portal/me");
+    const consentUrl = apiUrl(app, "v1/portal/consents/ai_scoring");
+    await useOwnClientAddress(page);
+    const me = await signInToPortal(app, account);
+    const card = page.getByTestId("consent-card-ai_scoring");
+
+    // The grant names a notice the API no longer serves, as when the notice changed after the
+    // page loaded it: the real API answers `409 notice-changed`.
+    await page.route(consentUrl, (route) =>
+      route.continue({
+        postData: JSON.stringify({ ...route.request().postDataJSON(), notice_sha256: "0".repeat(64) }),
+      }),
+    );
+    app.monitor.expectErrorResponse({ url: consentUrl, status: 409 });
+    const reloaded = page.waitForResponse((response) => response.url() === meUrl && response.status() === 200);
+    expect(await answerTo(page, "PUT", consentUrl, () => card.getByTestId("consent-grant-ai_scoring").click())).toBe(
+      409,
+    );
+    await reloaded;
+    await expect(card.getByTestId("consent-notice-changed-ai_scoring")).toHaveText(
+      app.t("privacy.consents.noticeChanged"),
+    );
+    await expect(card.getByTestId("consent-status-ai_scoring")).toHaveText(app.t("privacy.consents.status.none"));
+    await expect(card.getByTestId("consent-notice-version-ai_scoring")).toHaveText(
+      String(me.notices.ai_scoring.version),
+    );
+
+    // Granting again with the notice on the card works.
+    await page.unroute(consentUrl);
+    const grant = page.waitForRequest((candidate) => candidate.url() === consentUrl);
+    expect(await answerTo(page, "PUT", consentUrl, () => card.getByTestId("consent-grant-ai_scoring").click())).toBe(
+      200,
+    );
+    expect(body(await grant)).toEqual({
+      action: "grant",
+      notice_version: me.notices.ai_scoring.version,
+      notice_sha256: me.notices.ai_scoring.sha256,
+    });
+    await expect(card.getByTestId("consent-status-ai_scoring")).toHaveText(app.t("privacy.consents.status.active"));
+    await expect(card.getByTestId("consent-notice-changed-ai_scoring")).toHaveCount(0);
+    await app.expectGlobalCriteria("privacy.home.title", {
+      apiRequests: [meUrl, apiUrl(app, "v1/portal/links"), apiUrl(app, "v1/portal/sessions"), consentUrl],
+    });
   });
 
   test("the request page gives the same confirmation for an email that has no candidate", async ({

@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 
 import { FileText } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -13,6 +13,7 @@ import {
   type ConsentReceipt,
   type ConsentStatus,
   decideConsent,
+  endPortalSession,
   isNoticeChanged,
   isSignedOutOfPortal,
   PORTAL_ME_QUERY_KEY,
@@ -54,6 +55,7 @@ export function ConsentCard({
   const { t } = useTranslation();
   const formatDate = useFormatDate();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const mutation = useMutation({
     mutationFn: (action: ConsentDecisionAction) => decideConsent(purpose, action, notice),
     onSuccess: (result) => {
@@ -79,9 +81,20 @@ export function ConsentCard({
       );
     },
     onError: (error) => {
-      // A changed notice or an ended session: the overview loads again, with the current notice,
-      // or the page falls back to the request form.
-      if (isNoticeChanged(error) || isSignedOutOfPortal(error)) {
+      // An ended session: forget what the portal loaded and show the request form with the reason.
+      // Invalidating alone would keep the cached overview on screen and hide the failure.
+      if (isSignedOutOfPortal(error)) {
+        endPortalSession(queryClient);
+        void navigate({
+          to: "/privacy/$organizationSlug",
+          params: { organizationSlug },
+          search: { notice: "session-ended" },
+          replace: true,
+        });
+        return;
+      }
+      // A changed notice: the overview loads again, with the current notice.
+      if (isNoticeChanged(error)) {
         void queryClient.invalidateQueries({ queryKey: PORTAL_ME_QUERY_KEY });
       }
     },

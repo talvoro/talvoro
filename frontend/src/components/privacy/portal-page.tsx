@@ -33,12 +33,7 @@ export function PortalPage() {
     return <PortalHome organizationSlug={organizationSlug} me={me.data} />;
   }
   if (me.isError && isSignedOutOfPortal(me.error)) {
-    return (
-      <PortalRequestCard
-        organizationSlug={organizationSlug}
-        reason={notice === "signed-out" ? "signed-out" : "visit"}
-      />
-    );
+    return <PortalRequestCard organizationSlug={organizationSlug} reason={notice ?? "visit"} />;
   }
   if (me.isError) {
     return (

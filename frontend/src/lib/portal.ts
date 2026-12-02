@@ -48,13 +48,7 @@ export function portalReceiptQueryKey(consentId: string) {
 
 /** Whether the API refused the link itself (unknown, expired, used, or an erased candidate). */
 export function isInvalidPortalLink(error: unknown): error is ApiError {
-  return (
-    isApiError(error) &&
-    (error.type === INVALID_TOKEN_TYPE ||
-      error.type === CANDIDATE_ANONYMIZED_TYPE ||
-      error.status === 400 ||
-      error.status === 410)
-  );
+  return isApiError(error) && (error.type === INVALID_TOKEN_TYPE || error.type === CANDIDATE_ANONYMIZED_TYPE);
 }
 
 /** Whether the browser holds no portal session, or one that ended. */

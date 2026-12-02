@@ -802,7 +802,8 @@
       "sentDescription": "Se esta organização tiver uma candidatura com esse e-mail, enviamos para ele um link do portal de privacidade. O link funciona uma vez, por 24 horas.",
       "invalidLinkTitle": "Este link não funciona",
       "invalidLinkDescription": "O link está incompleto, expirou ou já foi usado. Peça um novo abaixo.",
-      "signedOut": "Você saiu do portal de privacidade."
+      "signedOut": "Você saiu do portal de privacidade.",
+      "sessionEnded": "Sua sessão no portal de privacidade terminou. Peça um novo link para continuar. Nada foi alterado."
     },
     "open": {
       "title": "Abrindo o seu portal de privacidade",
@@ -887,6 +888,7 @@
       "occurredAt": "Registrado em",
       "expiresAt": "Válido até",
       "noticeVersion": "Aviso (pacote, versão, idioma)",
+      "noticeVersionValue": "{{pack}} · versão {{version}} · {{locale}}",
       "noticeHash": "SHA-256 do aviso",
       "receiptId": "ID do comprovante",
       "noticeTitle": "O aviso que você viu",

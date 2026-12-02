@@ -10,8 +10,8 @@ import { FormField } from "@/components/auth/form-field";
 import { Button } from "@/components/ui/button";
 import { requestPortalLink } from "@/lib/portal";
 
-/** Why the request form shows: a first visit, a refused link, or a sign-out. */
-export type PortalRequestReason = "visit" | "invalid-link" | "signed-out";
+/** Why the request form shows: a first visit, a refused link, a sign-out, or an ended session. */
+export type PortalRequestReason = "visit" | "invalid-link" | "signed-out" | "session-ended";
 
 /**
  * `/privacy/{organization_slug}` without a portal session (spec §7.3, §9 S4 AC 1): asks for an
@@ -56,6 +56,13 @@ export function PortalRequestCard({
         <div role="status" aria-live="polite">
           <AuthNotice testId="privacy-signed-out">
             <p>{t("privacy.request.signedOut")}</p>
+          </AuthNotice>
+        </div>
+      ) : null}
+      {reason === "session-ended" && !sent ? (
+        <div role="alert" aria-live="assertive">
+          <AuthNotice testId="privacy-session-ended">
+            <p>{t("privacy.request.sessionEnded")}</p>
           </AuthNotice>
         </div>
       ) : null}
