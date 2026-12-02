@@ -218,10 +218,12 @@ pub async fn commit<T>(
     .await;
     match guard {
         Ok(proof) if proof.matches(&ticket) => {
-            let id = append(tx, &proof, entry, now).await.map_err(|err| match err {
-                AppendError::Database(db) => CommitError::Database(db),
-                other => CommitError::Database(DbError::Query(Box::new(other))),
-            })?;
+            let id = append(tx, &proof, entry, now)
+                .await
+                .map_err(|err| match err {
+                    AppendError::Database(db) => CommitError::Database(db),
+                    other => CommitError::Database(DbError::Query(Box::new(other))),
+                })?;
             Ok(Committed::Stored(id))
         }
         Ok(_) | Err(ConsentError::NoActiveConsent { .. } | ConsentError::CandidateAnonymized) => {

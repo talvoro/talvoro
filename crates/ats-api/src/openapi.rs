@@ -25,8 +25,8 @@ use crate::app::AppState;
 use crate::error::{PROBLEM_JSON, ProblemDetails};
 use crate::health;
 use crate::routes::{
-    ai_audit_logs, audit_logs, auth, business_units, candidates, countries, files, invitations, llm_credentials,
-    organization, password_reset, portal, roles, users,
+    ai_audit_logs, audit_logs, auth, business_units, candidates, countries, files, invitations,
+    llm_credentials, organization, password_reset, portal, roles, users,
 };
 
 /// The fixed parts of the document. The version is the API contract's version, written here by

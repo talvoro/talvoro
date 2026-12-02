@@ -339,13 +339,9 @@ pub async fn verify_ai_audit_logs(
         Principal::User { user_id, .. } => Actor::User(user_id),
     };
     let mut tx = ctx.tenant_tx().await?;
-    let report = ai_audit::verify_and_record(
-        &mut tx,
-        actor,
-        TraceId::parse(trace_id(&request_id)),
-        now,
-    )
-    .await?;
+    let report =
+        ai_audit::verify_and_record(&mut tx, actor, TraceId::parse(trace_id(&request_id)), now)
+            .await?;
     tx.commit().await?;
     Ok(Json(report.into()))
 }

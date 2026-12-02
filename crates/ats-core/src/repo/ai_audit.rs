@@ -384,8 +384,13 @@ pub async fn digest_and_salt(
         .bind(entry.as_uuid())
         .fetch_optional(tx.conn())
         .await?;
-    row.map(|row| Ok((hash(&row, "input_digest")?, row.try_get::<Option<Vec<u8>>, _>("salt")?)))
-        .transpose()
+    row.map(|row| {
+        Ok((
+            hash(&row, "input_digest")?,
+            row.try_get::<Option<Vec<u8>>, _>("salt")?,
+        ))
+    })
+    .transpose()
 }
 
 /// The UUID form of an entry ID, for callers that hold a [`ChainRow`].

@@ -1,0 +1,954 @@
+//! ATS-002 S5 on a real PostgreSQL 17 database, as a role that cannot bypass row-level security,
+//! with the gateway's fake provider and a manual clock. No test sleeps: in-flight calls stop on
+//! the fake's gate, and lock waits are observed in `pg_locks`.
+//!
+//! - AC 1, 2: the test feature scores a candidate through the three steps of spec §7.2.
+//! - AC 4: a withdrawal, or a withdrawal and a new grant, committed while the call is in flight
+//!   discards the result: no result, no audit row, one `ai.discarded_consent_changed`.
+//! - AC 5: a proof is refused in another transaction; `complete_for_candidate` refuses a ticket
+//!   of another organization or candidate; the insert trigger refuses an audit row whose consent
+//!   is not the latest grant.
+//! - AC 6 (core part): no active consent means no gateway call and `ai.skipped_no_consent`.
+//! - AC 7 (vector): the encoding of a fixed row matches the committed test vector.
+//! - AC 8: concurrent appends in one organization keep one valid chain; an append in another
+//!   organization does not wait for them.
+//! - AC 11: the input digest matches the original inputs and not changed ones while the salt
+//!   exists; verification cannot tell; after erasure nothing can be compared.
+//! - AC 13 and REL-01: every query of `repo::ai_audit` filters on the organization (and the unit
+//!   and candidate where it names one), proven with row-level security open.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ats_core::ai::{
+    AiCallContext, CandidateCallError, CandidateRequest, Clock, FakeProvider, FakeStep, ManualClock,
+};
+use ats_core::auth::OrgRole;
+use ats_core::country_packs::Purpose;
+use ats_core::db;
+use ats_core::ids::{AiAuditEntryId, BusinessUnitId, CandidateId, OrganizationId};
+use ats_core::privacy::ai_audit::{
+    self, AiAuditFilter, AppendError, ChainRow, InputComparison, NewAiAuditEntry,
+};
+use ats_core::privacy::ai_inputs;
+use ats_core::privacy::audit::{Actor, AuditAction, AuditFilter};
+use ats_core::privacy::consents::ConsentAction;
+use ats_core::privacy::guard::{ConsentError, require_active_consent};
+use ats_core::repo;
+use ats_core::testing::ai_feature::{
+    self, FEATURE, ScoreOutcome, ScoringFeature, append_consent, fake_gateway,
+    try_insert_ai_audit_row,
+};
+use ats_core::testing::{self, TestDatabase};
+use jiff::Timestamp;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio::sync::Notify;
+
+/// A bound on waits for work that normally finishes in milliseconds; never a delay.
+const BOUND: Duration = Duration::from_secs(60);
+
+fn start() -> Timestamp {
+    "2026-12-07T09:00:00Z".parse().unwrap()
+}
+
+struct World {
+    _db: TestDatabase,
+    pool: PgPool,
+    org: OrganizationId,
+    unit: BusinessUnitId,
+    candidate: CandidateId,
+    other: CandidateId,
+    clock: Arc<ManualClock>,
+    fake: Arc<FakeProvider>,
+    feature: ScoringFeature,
+}
+
+async fn migrated(test_db: &TestDatabase) -> PgPool {
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    let (superuser, bypass): (bool, bool) =
+        sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        !superuser && !bypass,
+        "run as a role that cannot bypass RLS"
+    );
+    pool
+}
+
+async fn organization(
+    pool: &PgPool,
+    slug: &str,
+) -> (OrganizationId, BusinessUnitId, CandidateId, CandidateId) {
+    let (org, unit) = testing::create_organization(pool, slug).await;
+    let user = testing::insert_user(
+        pool,
+        org,
+        &format!("owner@{slug}.test"),
+        OrgRole::Owner,
+        None,
+    )
+    .await;
+    let candidate = testing::insert_candidate(
+        pool,
+        org,
+        unit,
+        user,
+        "Ana Souza",
+        &format!("ana@{slug}.test"),
+        start(),
+    )
+    .await;
+    let other = testing::insert_candidate(
+        pool,
+        org,
+        unit,
+        user,
+        "Bo Lima",
+        &format!("bo@{slug}.test"),
+        start(),
+    )
+    .await;
+    (org, unit, candidate, other)
+}
+
+async fn world() -> World {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let (org, unit, candidate, other) = organization(&pool, "acme").await;
+    // The gateway's request timeout never fires: a call held on the fake's gate stays in flight.
+    let clock = Arc::new(
+        ManualClock::new(start()).holding(ats_core::ai::GatewaySettings::default().request_timeout),
+    );
+    let fake = Arc::new(FakeProvider::new());
+    fake.respond_for(
+        ai_feature::LLM_PURPOSE,
+        json!({ "score": 80, "citations": ["Name: Ana Souza"] }),
+    );
+    let feature = ScoringFeature::new(
+        pool.clone(),
+        fake_gateway(fake.clone(), clock.clone()),
+        clock.clone(),
+    );
+    World {
+        _db: test_db,
+        pool,
+        org,
+        unit,
+        candidate,
+        other,
+        clock,
+        fake,
+        feature,
+    }
+}
+
+impl World {
+    async fn consent(
+        &self,
+        candidate: CandidateId,
+        action: ConsentAction,
+    ) -> ats_core::privacy::consents::ConsentRecord {
+        append_consent(
+            &self.pool,
+            self.org,
+            self.unit,
+            candidate,
+            Purpose::AiScoring,
+            action,
+            1,
+            None,
+            self.clock.now(),
+        )
+        .await
+    }
+
+    async fn score(&self, candidate: CandidateId) -> ScoreOutcome {
+        self.feature
+            .score(self.org, self.unit, candidate, Actor::System)
+            .await
+            .expect("score")
+    }
+
+    async fn actions(&self, action: AuditAction) -> Vec<Value> {
+        let mut tx = testing::tenant_tx(&self.pool, self.org).await;
+        let rows = repo::audit_logs::list(
+            &mut tx,
+            &AuditFilter {
+                action: Some(action),
+                ..AuditFilter::default()
+            },
+            None,
+            100,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        rows.into_iter().map(|row| row.details).collect()
+    }
+
+    async fn entries(&self) -> Vec<ai_audit::AiAuditEntry> {
+        let mut tx = testing::tenant_tx(&self.pool, self.org).await;
+        let entries = ai_audit::list(&mut tx, AiAuditFilter::default(), None, 100)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        entries
+    }
+
+    async fn verify(&self, org: OrganizationId) -> ai_audit::ChainReport {
+        let mut tx = testing::tenant_tx(&self.pool, org).await;
+        let report = ai_audit::verify(&mut tx).await.unwrap();
+        tx.commit().await.unwrap();
+        report
+    }
+
+    /// How many requests reached the fake provider carrying `needle`.
+    fn requests_with(&self, needle: &str) -> usize {
+        self.fake
+            .requests()
+            .iter()
+            .filter(|r| r.content.contains(needle))
+            .count()
+    }
+}
+
+#[tokio::test]
+async fn scoring_runs_the_three_steps_and_stores_one_chained_entry() {
+    let w = world().await;
+    let grant = w.consent(w.candidate, ConsentAction::Granted).await;
+    let outcome = w.score(w.candidate).await;
+    let ScoreOutcome::Stored(id) = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(w.requests_with("Ana Souza"), 1);
+
+    let entries = w.entries().await;
+    assert_eq!(entries.len(), 1);
+    let entry = &entries[0];
+    assert_eq!(entry.id, id);
+    assert_eq!(entry.consent_id, grant.id);
+    assert_eq!(entry.candidate_id, w.candidate);
+    assert_eq!(entry.purpose, Some(Purpose::AiScoring));
+    assert_eq!(
+        (
+            entry.feature.as_str(),
+            entry.provider.as_str(),
+            entry.model.as_str()
+        ),
+        (FEATURE, "fake", "fake-model")
+    );
+    assert_eq!(entry.weights, ai_feature::weights());
+    assert_eq!((entry.chain_seq, entry.prev_hash), (1, [0; 32]));
+    assert!(entry.has_payload);
+    let payloads = testing::snapshot(&w.pool, "ai_audit_payloads").await;
+    assert_eq!(payloads.len(), 1);
+    assert!(
+        payloads[0].contains("Ana Souza"),
+        "the payload holds the evaluation"
+    );
+
+    let report = w.verify(w.org).await;
+    assert!(report.verified, "{report:?}");
+    assert_eq!(
+        (report.entries, report.head.chain_seq, report.head.row_hash),
+        (1, 1, entry.row_hash)
+    );
+
+    // A second scoring links to the first.
+    w.clock.advance(Duration::from_secs(60));
+    assert!(matches!(
+        w.score(w.candidate).await,
+        ScoreOutcome::Stored(_)
+    ));
+    let entries = w.entries().await;
+    assert_eq!(entries[0].chain_seq, 2);
+    assert_eq!(entries[0].prev_hash, entries[1].row_hash);
+    assert!(w.verify(w.org).await.verified);
+}
+
+#[tokio::test]
+async fn without_an_active_consent_nothing_is_sent_and_the_skip_is_recorded() {
+    let w = world().await;
+    // Never decided.
+    assert_eq!(w.score(w.candidate).await, ScoreOutcome::Skipped);
+    // Withdrawn.
+    w.consent(w.candidate, ConsentAction::Granted).await;
+    w.consent(w.candidate, ConsentAction::Withdrawn).await;
+    assert_eq!(w.score(w.candidate).await, ScoreOutcome::Skipped);
+    // Expired.
+    w.consent(w.candidate, ConsentAction::Granted).await;
+    w.consent(w.candidate, ConsentAction::Expired).await;
+    assert_eq!(w.score(w.candidate).await, ScoreOutcome::Skipped);
+    // A grant whose expiry passed on the clock.
+    append_consent(
+        &w.pool,
+        w.org,
+        w.unit,
+        w.candidate,
+        Purpose::AiScoring,
+        ConsentAction::Granted,
+        1,
+        Some(
+            start()
+                .checked_add(jiff::SignedDuration::from_secs(30))
+                .unwrap(),
+        ),
+        w.clock.now(),
+    )
+    .await;
+    w.clock.advance(Duration::from_secs(31));
+    assert_eq!(w.score(w.candidate).await, ScoreOutcome::Skipped);
+    // An anonymized candidate, whose grant is still the latest row.
+    w.consent(w.other, ConsentAction::Granted).await;
+    testing::anonymize_candidate(&w.pool, w.other, w.clock.now()).await;
+    assert_eq!(w.score(w.other).await, ScoreOutcome::Skipped);
+    // A grant for a notice older than the minimum.
+    w.consent(w.candidate, ConsentAction::Granted).await;
+    ai_feature::raise_min_notice_version(w.org, Purpose::AiScoring, 2);
+    assert_eq!(w.score(w.candidate).await, ScoreOutcome::Skipped);
+
+    assert!(
+        w.fake.requests().is_empty(),
+        "no gateway call without consent"
+    );
+    assert!(w.entries().await.is_empty());
+    let skips = w.actions(AuditAction::AiSkippedNoConsent).await;
+    assert_eq!(skips.len(), 6);
+    assert!(
+        skips
+            .iter()
+            .all(|d| *d == json!({ "purpose": "ai_scoring", "feature": FEATURE }))
+    );
+}
+
+#[tokio::test]
+async fn a_proof_is_refused_in_another_transaction() {
+    let w = world().await;
+    w.consent(w.candidate, ConsentAction::Granted).await;
+    let mut first = testing::tenant_tx(&w.pool, w.org).await;
+    let proof = require_active_consent(
+        &mut first,
+        w.unit,
+        w.candidate,
+        Purpose::AiScoring,
+        w.clock.now(),
+    )
+    .await
+    .unwrap();
+    let input = ai_inputs::profile(&mut first, &proof).await.unwrap();
+    let ticket = proof.ticket();
+
+    let mut second = testing::tenant_tx(&w.pool, w.org).await;
+    assert!(matches!(
+        ai_inputs::profile(&mut second, &proof).await,
+        Err(ConsentError::ProofFromAnotherTransaction)
+    ));
+
+    let ctx = AiCallContext {
+        organization_id: w.org.as_uuid(),
+        purpose: ai_feature::LLM_PURPOSE,
+        request_id: String::new(),
+    };
+    let completion = fake_gateway(w.fake.clone(), w.clock.clone())
+        .complete_for_candidate::<Value>(
+            &ctx,
+            &ticket,
+            CandidateRequest {
+                instructions: "Score.".to_owned(),
+                inputs: vec![input],
+                schema: ai_feature::schema(),
+                max_output_tokens: 100,
+            },
+        )
+        .await
+        .unwrap();
+    let weights = ai_feature::weights();
+    let entry = || NewAiAuditEntry {
+        completion: &completion,
+        feature: FEATURE,
+        prompt_version: ai_feature::PROMPT_VERSION,
+        weights: &weights,
+        outcome: &completion.value,
+    };
+    assert!(matches!(
+        ai_audit::append(&mut second, &proof, entry(), w.clock.now()).await,
+        Err(AppendError::ProofFromAnotherTransaction)
+    ));
+    second.commit().await.unwrap();
+
+    // In its own transaction, the same proof is accepted.
+    ai_audit::append(&mut first, &proof, entry(), w.clock.now())
+        .await
+        .unwrap();
+    first.commit().await.unwrap();
+    assert_eq!(w.entries().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_ticket_of_another_organization_or_candidate_is_refused_before_any_call() {
+    let w = world().await;
+    let (globex, _, _, _) = organization(&w.pool, "globex").await;
+    w.consent(w.candidate, ConsentAction::Granted).await;
+    w.consent(w.other, ConsentAction::Granted).await;
+    let mut tx = testing::tenant_tx(&w.pool, w.org).await;
+    let proof = require_active_consent(
+        &mut tx,
+        w.unit,
+        w.candidate,
+        Purpose::AiScoring,
+        w.clock.now(),
+    )
+    .await
+    .unwrap();
+    let own = ai_inputs::profile(&mut tx, &proof).await.unwrap();
+    let other_proof =
+        require_active_consent(&mut tx, w.unit, w.other, Purpose::AiScoring, w.clock.now())
+            .await
+            .unwrap();
+    let foreign = ai_inputs::profile(&mut tx, &other_proof).await.unwrap();
+    let ticket = proof.ticket();
+    tx.commit().await.unwrap();
+
+    let gateway = fake_gateway(w.fake.clone(), w.clock.clone());
+    let request = |inputs| CandidateRequest {
+        instructions: "Score.".to_owned(),
+        inputs,
+        schema: ai_feature::schema(),
+        max_output_tokens: 100,
+    };
+    let ctx = |org: OrganizationId| AiCallContext {
+        organization_id: org.as_uuid(),
+        purpose: ai_feature::LLM_PURPOSE,
+        request_id: String::new(),
+    };
+    // An input of another candidate under this candidate's ticket.
+    let refused = gateway
+        .complete_for_candidate::<Value>(&ctx(w.org), &ticket, request(vec![own.clone(), foreign]))
+        .await;
+    assert!(
+        matches!(refused, Err(CandidateCallError::TicketMismatch)),
+        "{refused:?}"
+    );
+    // The ticket in a call of another organization.
+    let refused = gateway
+        .complete_for_candidate::<Value>(&ctx(globex), &ticket, request(vec![own.clone()]))
+        .await;
+    assert!(
+        matches!(refused, Err(CandidateCallError::TicketMismatch)),
+        "{refused:?}"
+    );
+    assert!(w.fake.requests().is_empty(), "nothing was sent");
+
+    gateway
+        .complete_for_candidate::<Value>(&ctx(w.org), &ticket, request(vec![own]))
+        .await
+        .expect("its own call");
+    assert_eq!(w.fake.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn the_insert_trigger_refuses_a_consent_that_is_not_the_latest_grant() {
+    let w = world().await;
+    let first = w.consent(w.candidate, ConsentAction::Granted).await;
+    w.consent(w.candidate, ConsentAction::Withdrawn).await;
+    let withdrawn = try_insert_ai_audit_row(&w.pool, w.org, w.unit, w.candidate, first.id)
+        .await
+        .unwrap_err();
+    assert!(
+        withdrawn.starts_with("23514") && withdrawn.contains("latest granted"),
+        "{withdrawn}"
+    );
+
+    let second = w.consent(w.candidate, ConsentAction::Granted).await;
+    let superseded = try_insert_ai_audit_row(&w.pool, w.org, w.unit, w.candidate, first.id)
+        .await
+        .unwrap_err();
+    assert!(superseded.starts_with("23514"), "{superseded}");
+
+    // A grant of another candidate is refused too (by the trigger, before the foreign key).
+    let others = w.consent(w.other, ConsentAction::Granted).await;
+    let crossed = try_insert_ai_audit_row(&w.pool, w.org, w.unit, w.candidate, others.id)
+        .await
+        .unwrap_err();
+    assert!(
+        crossed.starts_with("23514") || crossed.starts_with("23503"),
+        "{crossed}"
+    );
+
+    // The latest grant passes the trigger.
+    try_insert_ai_audit_row(&w.pool, w.org, w.unit, w.candidate, second.id)
+        .await
+        .expect("the latest grant");
+}
+
+/// Runs a scoring whose call stops on the fake's gate, runs `during` while it is in flight,
+/// then releases the call. Returns the outcome and what `during` returned.
+async fn with_call_in_flight<T, F, Fut>(w: &World, during: F) -> (ScoreOutcome, T)
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = T>,
+{
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    w.fake.script(FakeStep::Gated {
+        output: json!({ "score": 70, "citations": ["Name: Ana Souza"] }).to_string(),
+        started: started.clone(),
+        release: release.clone(),
+    });
+    let feature = w.feature.clone();
+    let (org, unit, candidate) = (w.org, w.unit, w.candidate);
+    let task =
+        tokio::spawn(async move { feature.score(org, unit, candidate, Actor::System).await });
+    tokio::time::timeout(BOUND, started.notified())
+        .await
+        .expect("the call started");
+    let value = during().await;
+    release.notify_one();
+    let outcome = tokio::time::timeout(BOUND, task)
+        .await
+        .expect("the scoring ended")
+        .unwrap()
+        .expect("score");
+    (outcome, value)
+}
+
+#[tokio::test]
+async fn a_withdrawal_during_the_call_discards_the_result() {
+    let w = world().await;
+    let grant = w.consent(w.candidate, ConsentAction::Granted).await;
+    let (outcome, withdrawal) =
+        with_call_in_flight(&w, || w.consent(w.candidate, ConsentAction::Withdrawn)).await;
+    assert_eq!(outcome, ScoreOutcome::Discarded);
+    assert_eq!(
+        w.requests_with("Ana Souza"),
+        1,
+        "the call began under an active consent"
+    );
+    assert!(w.entries().await.is_empty());
+    assert!(
+        testing::snapshot(&w.pool, "ai_audit_payloads")
+            .await
+            .is_empty()
+    );
+    let discarded = w.actions(AuditAction::AiDiscardedConsentChanged).await;
+    assert_eq!(
+        discarded,
+        [json!({
+            "purpose": "ai_scoring",
+            "feature": FEATURE,
+            "consent_id": grant.id,
+            "latest_consent_id": withdrawal.id,
+        })]
+    );
+}
+
+#[tokio::test]
+async fn a_withdrawal_and_a_new_grant_during_the_call_discard_the_result() {
+    let w = world().await;
+    let grant = w.consent(w.candidate, ConsentAction::Granted).await;
+    let (outcome, regrant) = with_call_in_flight(&w, || async {
+        w.consent(w.candidate, ConsentAction::Withdrawn).await;
+        w.consent(w.candidate, ConsentAction::Granted).await
+    })
+    .await;
+    assert_eq!(outcome, ScoreOutcome::Discarded);
+    assert!(w.entries().await.is_empty());
+    let discarded = w.actions(AuditAction::AiDiscardedConsentChanged).await;
+    assert_eq!(discarded.len(), 1);
+    assert_eq!(discarded[0]["consent_id"], json!(grant.id));
+    assert_eq!(discarded[0]["latest_consent_id"], json!(regrant.id));
+
+    // The new grant covers the next scoring.
+    assert!(matches!(
+        w.score(w.candidate).await,
+        ScoreOutcome::Stored(_)
+    ));
+}
+
+#[tokio::test]
+async fn a_withdrawal_waits_for_a_commit_that_holds_the_candidate_lock() {
+    let w = world().await;
+    let grant = w.consent(w.candidate, ConsentAction::Granted).await;
+    // A commit transaction that holds its proof: the candidate row is locked FOR SHARE.
+    let mut commit = testing::tenant_tx(&w.pool, w.org).await;
+    let proof = require_active_consent(
+        &mut commit,
+        w.unit,
+        w.candidate,
+        Purpose::AiScoring,
+        w.clock.now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(proof.consent_id(), grant.id);
+    let pid = testing::backend_pid(&mut commit).await;
+    let (pool, org, unit, candidate, now) =
+        (w.pool.clone(), w.org, w.unit, w.candidate, w.clock.now());
+    let withdrawal = tokio::spawn(async move {
+        append_consent(
+            &pool,
+            org,
+            unit,
+            candidate,
+            Purpose::AiScoring,
+            ConsentAction::Withdrawn,
+            1,
+            None,
+            now,
+        )
+        .await
+    });
+    tokio::time::timeout(BOUND, testing::until_someone_waits_on(&w.pool, pid))
+        .await
+        .expect("the withdrawal waits");
+    // While the lock is held, the grant is still the latest row.
+    let mut probe = testing::tenant_tx(&w.pool, w.org).await;
+    let latest =
+        repo::privacy_consents::latest(&mut probe, w.unit, w.candidate, Purpose::AiScoring)
+            .await
+            .unwrap()
+            .unwrap();
+    probe.commit().await.unwrap();
+    assert_eq!(latest.id, grant.id);
+    commit.commit().await.unwrap();
+    let withdrawn = tokio::time::timeout(BOUND, withdrawal)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(withdrawn.action, ConsentAction::Withdrawn);
+}
+
+#[tokio::test]
+async fn concurrent_appends_keep_one_chain_and_organizations_do_not_wait_for_each_other() {
+    let w = world().await;
+    let (globex, globex_unit, globex_candidate, _) = organization(&w.pool, "globex").await;
+    w.consent(w.candidate, ConsentAction::Granted).await;
+    w.consent(w.other, ConsentAction::Granted).await;
+    append_consent(
+        &w.pool,
+        globex,
+        globex_unit,
+        globex_candidate,
+        Purpose::AiScoring,
+        ConsentAction::Granted,
+        1,
+        None,
+        w.clock.now(),
+    )
+    .await;
+
+    // Eight scorings of two candidates of one organization at once.
+    let mut tasks = Vec::new();
+    for n in 0..8 {
+        let feature = w.feature.clone();
+        let (org, unit) = (w.org, w.unit);
+        let candidate = if n % 2 == 0 { w.candidate } else { w.other };
+        tasks.push(tokio::spawn(async move {
+            feature.score(org, unit, candidate, Actor::System).await
+        }));
+    }
+    for task in tasks {
+        assert!(matches!(
+            task.await.unwrap().unwrap(),
+            ScoreOutcome::Stored(_)
+        ));
+    }
+    let report = w.verify(w.org).await;
+    assert!(report.verified, "{report:?}");
+    assert_eq!((report.entries, report.head.chain_seq), (8, 8));
+    let mut seqs: Vec<i64> = w.entries().await.iter().map(|e| e.chain_seq).collect();
+    seqs.sort_unstable();
+    assert_eq!(seqs, (1..=8).collect::<Vec<_>>());
+
+    // Hold acme's head locked, as an append in flight does.
+    let mut held = testing::tenant_tx(&w.pool, w.org).await;
+    repo::ai_audit::lock_head(&mut held).await.unwrap();
+    let pid = testing::backend_pid(&mut held).await;
+
+    // Globex appends while acme's head is held: it never waits for acme.
+    let globex_scoring = w
+        .feature
+        .score(globex, globex_unit, globex_candidate, Actor::System);
+    let outcome = tokio::time::timeout(BOUND, globex_scoring)
+        .await
+        .expect("globex does not wait")
+        .unwrap();
+    assert!(matches!(outcome, ScoreOutcome::Stored(_)));
+
+    // Another acme append waits for the held head, then links after it.
+    let feature = w.feature.clone();
+    let (org, unit, candidate) = (w.org, w.unit, w.candidate);
+    let queued =
+        tokio::spawn(async move { feature.score(org, unit, candidate, Actor::System).await });
+    tokio::time::timeout(BOUND, testing::until_someone_waits_on(&w.pool, pid))
+        .await
+        .expect("acme waits for its head");
+    held.commit().await.unwrap();
+    assert!(matches!(
+        tokio::time::timeout(BOUND, queued)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        ScoreOutcome::Stored(_)
+    ));
+    let report = w.verify(w.org).await;
+    assert!(report.verified && report.entries == 9, "{report:?}");
+    let report = w.verify(globex).await;
+    assert!(report.verified && report.entries == 1, "{report:?}");
+}
+
+#[test]
+fn the_encoding_of_a_fixed_row_matches_the_committed_vector() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/ai-audit-chain-v1.json"
+    ))
+    .unwrap();
+    let vector: Value = serde_json::from_str(&text).unwrap();
+    let r = &vector["row"];
+    let uuid = |key: &str| uuid::Uuid::parse_str(r[key].as_str().unwrap()).unwrap();
+    let text = |key: &str| r[key].as_str().unwrap().to_owned();
+    let bytes = |key: &str| -> [u8; 32] {
+        hex::decode(r[key].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap()
+    };
+    let occurred_at: Timestamp = text("occurred_at").parse().unwrap();
+    assert_eq!(
+        occurred_at.as_microsecond(),
+        r["occurred_at_micros"].as_i64().unwrap()
+    );
+    let row = ChainRow {
+        id: uuid("id"),
+        organization_id: uuid("organization_id"),
+        business_unit_id: uuid("business_unit_id"),
+        candidate_id: uuid("candidate_id"),
+        purpose: text("purpose"),
+        consent_id: uuid("consent_id"),
+        feature: text("feature"),
+        llm_purpose: text("llm_purpose"),
+        provider: text("provider"),
+        model: text("model"),
+        prompt_version: text("prompt_version"),
+        weights: text("weights"),
+        input_digest: bytes("input_digest_hex"),
+        payload_digest: bytes("payload_digest_hex"),
+        usage_record_id: uuid("usage_record_id"),
+        request_id: text("request_id"),
+        occurred_at_micros: occurred_at.as_microsecond(),
+        chain_version: i32::try_from(r["chain_version"].as_i64().unwrap()).unwrap(),
+        chain_seq: r["chain_seq"].as_i64().unwrap(),
+        prev_hash: bytes("prev_hash_hex"),
+        row_hash: [0; 32],
+    };
+    assert_eq!(
+        hex::encode(row.encode_v1()),
+        vector["encoding_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex::encode(row.compute_hash().unwrap()),
+        vector["row_hash_hex"].as_str().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn the_input_digest_compares_inputs_only_while_the_salt_exists() {
+    let w = world().await;
+    w.consent(w.candidate, ConsentAction::Granted).await;
+    let ScoreOutcome::Stored(id) = w.score(w.candidate).await else {
+        panic!("stored")
+    };
+    let original = "Name: Ana Souza\nCountry of residence: unknown";
+    let compare = |id: AiAuditEntryId, text: &'static str| {
+        let pool = w.pool.clone();
+        let org = w.org;
+        async move {
+            let mut tx = testing::tenant_tx(&pool, org).await;
+            let result = ai_audit::compare_inputs(&mut tx, id, &[("profile", text)])
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            result
+        }
+    };
+    assert_eq!(compare(id, original).await, Some(InputComparison::Matches));
+    assert_eq!(
+        compare(id, "Name: Ana Souza\nCountry of residence: BR").await,
+        Some(InputComparison::DoesNotMatch)
+    );
+    assert_eq!(compare(AiAuditEntryId::new(), original).await, None);
+    // Verification cannot tell which inputs were sent: it passes whatever is claimed.
+    assert!(w.verify(w.org).await.verified);
+
+    // Erasure: the payload goes with the anonymization; the row still verifies and counts as
+    // erased, and nothing can be compared any more.
+    testing::anonymize_candidate(&w.pool, w.candidate, w.clock.now()).await;
+    ai_feature::tamper_with_ai_audit_log(
+        &w.pool,
+        &format!("DELETE FROM ai_audit_payloads WHERE entry_id = '{id}'"),
+    )
+    .await;
+    assert_eq!(
+        compare(id, original).await,
+        Some(InputComparison::SaltErased)
+    );
+    let report = w.verify(w.org).await;
+    assert!(report.verified, "{report:?}");
+    assert_eq!(report.erased_entries, 1);
+}
+
+/// REL-01 through the repository API, with row-level security open: only the queries' own
+/// filters keep other organizations, units, and candidates out.
+#[tokio::test]
+async fn ai_audit_queries_filter_on_the_organization_the_unit_and_the_candidate() {
+    let w = world().await;
+    let (globex, globex_unit, globex_candidate, _) = organization(&w.pool, "globex").await;
+    let second_unit = testing::create_business_unit(&w.pool, w.org, "Acme Two").await;
+    w.consent(w.candidate, ConsentAction::Granted).await;
+    append_consent(
+        &w.pool,
+        globex,
+        globex_unit,
+        globex_candidate,
+        Purpose::AiScoring,
+        ConsentAction::Granted,
+        1,
+        None,
+        w.clock.now(),
+    )
+    .await;
+    let ScoreOutcome::Stored(own) = w.score(w.candidate).await else {
+        panic!()
+    };
+    let ScoreOutcome::Stored(foreign) = w
+        .feature
+        .score(globex, globex_unit, globex_candidate, Actor::System)
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+
+    let mut tx = testing::tenant_tx_without_row_level_security(&w.pool, w.org).await;
+    // The candidate lock sees only the unit's own candidate.
+    assert!(
+        repo::ai_audit::lock_candidate(&mut tx, w.unit, w.candidate)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        repo::ai_audit::lock_candidate(&mut tx, second_unit, w.candidate)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo::ai_audit::lock_candidate(&mut tx, globex_unit, globex_candidate)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // The head, the chain, the list, a candidate's entries, and the digest: acme's only.
+    let head = repo::ai_audit::head(&mut tx).await.unwrap().unwrap();
+    assert_eq!(head.chain_seq, 1);
+    assert_eq!(repo::ai_audit::lock_head(&mut tx).await.unwrap(), head);
+    let chain = repo::ai_audit::chain_batch(&mut tx, 0, 100).await.unwrap();
+    assert_eq!(
+        chain.iter().map(|(row, _)| row.id).collect::<Vec<_>>(),
+        [own.as_uuid()]
+    );
+    let listed = repo::ai_audit::list(&mut tx, None, None, None, 100)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        repo::ai_audit::list(
+            &mut tx,
+            Some(globex_unit),
+            Some(globex_candidate),
+            None,
+            100
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+        repo::ai_audit::for_candidate(&mut tx, globex_unit, globex_candidate)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        repo::ai_audit::for_candidate(&mut tx, second_unit, w.candidate)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        repo::ai_audit::for_candidate(&mut tx, w.unit, w.candidate)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        repo::ai_audit::digest_and_salt(&mut tx, foreign)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo::ai_audit::digest_and_salt(&mut tx, own)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    tx.commit().await.unwrap();
+
+    // Each organization's chain verifies on its own.
+    assert!(w.verify(w.org).await.verified);
+    assert!(w.verify(globex).await.verified);
+
+    let ran = testing::recorded_queries();
+    for query in repo::ai_audit::QUERIES {
+        assert!(ran.contains(query), "not exercised by this test:\n{query}");
+    }
+}
+
+/// Row-level security alone keeps another organization's rows out of the three tables.
+#[tokio::test]
+async fn row_level_security_hides_other_organizations_ai_audit_rows() {
+    let w = world().await;
+    w.consent(w.candidate, ConsentAction::Granted).await;
+    assert!(matches!(
+        w.score(w.candidate).await,
+        ScoreOutcome::Stored(_)
+    ));
+    let (globex, _, _, _) = organization(&w.pool, "globex").await;
+    let mut tx = testing::tenant_tx(&w.pool, globex).await;
+    for table in [
+        "ai_scoring_audit_logs",
+        "ai_audit_payloads",
+        "ai_audit_chain_heads",
+    ] {
+        assert_eq!(testing::count_rows(&mut tx, table).await, 0, "{table}");
+    }
+    tx.commit().await.unwrap();
+    let mut tx = testing::tenant_tx(&w.pool, w.org).await;
+    for table in [
+        "ai_scoring_audit_logs",
+        "ai_audit_payloads",
+        "ai_audit_chain_heads",
+    ] {
+        assert_eq!(testing::count_rows(&mut tx, table).await, 1, "{table}");
+    }
+    tx.commit().await.unwrap();
+}

@@ -275,9 +275,9 @@ impl ChainCheck {
     /// Ends the check against the stored head (`None`: the organization has none).
     pub fn finish(self, head: Option<ChainHead>) -> ChainReport {
         let head = head.unwrap_or(ChainHead::EMPTY);
-        let broken = self.broken.or_else(|| {
-            (self.previous != head).then_some((None, BrokenReason::HeadMismatch))
-        });
+        let broken = self
+            .broken
+            .or_else(|| (self.previous != head).then_some((None, BrokenReason::HeadMismatch)));
         ChainReport {
             verified: broken.is_none(),
             entries: self.entries,

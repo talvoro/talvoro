@@ -73,6 +73,9 @@ pub async fn profile(
         organization_id: proof.organization_id(),
         candidate_id: proof.candidate_id(),
         label: Label::new("profile").expect("a valid label"),
-        text: format!("Name: {}\nCountry of residence: {country}", fields.full_name),
+        text: format!(
+            "Name: {}\nCountry of residence: {country}",
+            fields.full_name
+        ),
     })
 }
