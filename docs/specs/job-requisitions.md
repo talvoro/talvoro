@@ -1,6 +1,6 @@
 # Job Requisitions, Headcount Approval Gates, and the AI Job Architect
 
-- **Status:** Draft (revision 1). Slices S1 and S5 are ready to file. S2, S3, S4, S6, and S7 wait for the architecture decisions A1 to A5 (§11.2), which the CTO answers in an ADR. The Board questions Q1 and Q2 (§11.1) have a recommended answer that this draft already follows; a different answer changes only the criteria named there.
+- **Status:** Draft (revision 2). Slices S1 and S5 are ready to file. S2, S3, S4, S6, and S7 build on the architecture decisions A1 to A5 (§11.2), answered in ADR 0005, and are filed once it is merged. The Board questions Q1 and Q2 (§11.1) have a recommended answer that this draft already follows; a different answer changes only the criteria named there.
 - **Edition:** Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`) for every requirement (§8). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
 - **Epic:** ATS-003. Depends on ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003), ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADR 0004), and ATS-000 (`docs/specs/shared-core-infrastructure.md`).
 
@@ -193,9 +193,9 @@ Changing `location_country_code` to a country whose pack lacks the job's `contra
 - **What is checked.** Every text the public or a candidate will see: the title, the description, each criterion's name and description, and each knockout question.
 - **Rule.** `{ id, severity: block | warn, category, legal_reference, phrases }`. `id` is stable (for example `us.age.preference`). `category` is one of `age`, `sex_or_gender`, `pregnancy_or_family`, `marital_status`, `race_or_color`, `national_origin_or_citizenship`, `religion`, `disability`, `sexual_orientation`, `appearance`, `pay`, `location`. `legal_reference` names the law (for example `ADEA, 29 U.S.C. § 623(e)` or `Lei 9.029/1995, art. 1`).
 - **Severity policy.** `block` only for an explicit preference for, or exclusion of, people by a protected characteristic (for example "men only", "under 35", "no pregnant women", or, in `pt-BR`, a demand for "good appearance" or for a single woman), for a demand for a pregnancy or sterility test (a crime under Lei 9.029/1995, art. 2), and for the pay and location rules of §6.2. Wording that may be lawful in context, or that only correlates with a protected group (for example "digital native", "recent graduate", "native English speaker", "must be a US citizen"), is `warn`. A false `block` is a pack defect fixed in a release; there is no per-job override (decision P3).
-- **Matching** is case-insensitive and whole-word, after Unicode NFC normalization, and for `pt-BR` also insensitive to diacritics, so a phrase written without its accents still matches. The exact matching engine and the rule file format are architecture decision A4.
+- **Matching** is case-insensitive, whole-word, and insensitive to diacritics in every language, so a phrase written without its accents still matches, and spaces, hyphens, and punctuation between words do not matter ("men-only" matches "men only"). A phrase may contain a number placeholder that matches any whole number, so one phrase covers every age. The rule file format and the matching engine are ADR 0005 §4.
 - **Report.** `ComplianceReport { rules_version, findings, blocking }`. Each finding is `{ rule_id, severity, category, code, legal_reference, pointer, start, end, excerpt }`: `pointer` is the JSON pointer of the field (for example `/requirements_json/criteria/2/name`), `start` and `end` are UTF-16 code unit offsets in that field for the editor to highlight (absent for pay and location findings), and `excerpt` is the matched text. `code` is `compliance.<rule_id>`. `blocking` is true when any finding is `block`.
-- **`rules_version`** identifies the rule set (packs and languages) of the running build. It changes whenever any rule or list changes, and it is recorded on each submission (§5.4).
+- **`rules_version`** identifies the rule set (packs and languages) of the running build: `jr1-` followed by 16 hexadecimal characters of a hash over the matcher's version and every pack's rule and phrase files (ADR 0005 §4). It changes whenever any rule, phrase, or matching rule changes, and not when only a test vector changes. It is recorded on each submission (§5.4).
 - **Test vectors.** Each pack has, per language, a committed file of texts that must produce a named rule's finding and texts that must produce none. At minimum:
   - `en-US` must flag: "men only", "female candidates preferred", "applicants under 35", "young and energetic team" (`warn`), "digital native" (`warn`), "no pregnant women", "Christians preferred", "must be a US citizen" (`warn`, `us` pack).
   - `en-US` must not flag: "must be at least 18 years old", "you will manage a young product line", "salesman of the year award" (no preference stated), "Christian Dior brand experience".
@@ -282,6 +282,7 @@ Every other operation on an opening, and every fill, cancel, or reopen from a st
 - Responses carry `Cache-Control: no-store`, so an unpublished or closed job disappears at once.
 - **Applications.** `ats_core::jobs::accepts_applications(&Job) -> bool` is true exactly when the job is `open`. Every later path that accepts an application (ATS-005) must call it. This epic adds no application path.
 - Both routes join the `AuthContext` allowlist (multi-tenant spec §7.1) and its route coverage test.
+- **How a public read runs** (ADR 0005 §2): each route calls one `ats-core` function (`jobs::public::list_open`, `jobs::public::get_open`). It resolves the slug to an organization ID through a named system-scope lookup that returns the ID only, then reads in a read-only transaction scoped to that organization, under row-level security, that only the public job functions accept. It is not a `TenantScope`, so a public route can reach no other tenant data and write nothing.
 
 ### 7.7 AI Job Architect (CE, S4)
 
@@ -340,7 +341,7 @@ Depends on: ATS-001 S3 (Country Pack engine), ATS-001 S4 (business units, the ro
 
 ### S2. Legal guardrail (backend; full gate)
 
-Depends on: S1. Waits for: ADR decision A4 (rule source and matching).
+Depends on: S1. Waits for: ADR 0005 to merge (A4: rule files and matching).
 
 1. `CountryPack::pay_transparency` per §6.2, with the committed list of US subdivisions with a pay transparency law and its source and date.
 2. Phrase rules per §6.3 for `en-US` and `pt-BR` in the `generic` baseline and the `us`, `eu`, and `br` packs, each rule with its ID, severity, category, and legal reference, inside the packs' directories (REL-06).
@@ -348,11 +349,11 @@ Depends on: S1. Waits for: ADR decision A4 (rule source and matching).
 4. Each pack's committed test vectors (§6.3) pass: every "must flag" text produces its rule's finding with the right pointer and offsets, and every "must not flag" text produces none. A test fails when a pack lacks vectors for a language it has rules for.
 5. **Proptest:** for arbitrary job texts, the guardrail never panics, offsets always fall on character boundaries of the named field, inserting a `block` phrase into any checked field yields a `block` finding at that field, and the report is the same on every run.
 6. Pay rules: a US job in `US-CO` without a range, a US remote job without a range, an EU job without a range, and a US onsite job without a subdivision each get their `block` finding; a BR job without a range gets only the `warn`; a generic-pack job gets none (test).
-7. `rules_version` changes when any rule changes (test with a modified rule set in the test support module).
+7. `rules_version` changes when any rule or phrase changes and stays the same when only a test vector changes (test with a modified rule set in the test support module); a phrase matches with and without its accents in every language (test).
 
 ### S3. Approval gate, openings state machine, and public job API (backend; full gate)
 
-Depends on: S2, ATS-002 S3 (`audit_logs`, merged), ATS-001 S8a (API keys, for criterion 3). Waits for: ADR decisions A1 (where the gate is enforced) and A2 (public reads without `AuthContext`), and Board Q1.
+Depends on: S2, ATS-002 S3 (`audit_logs`, merged), ATS-001 S8a (API keys, for criterion 3). Waits for: ADR 0005 to merge (A1: where the gate is enforced; A2: public reads without `AuthContext`), and Board Q1.
 
 1. Migration adds `job_approvals` (§5.4) under forced row-level security with its partial unique index; the operations of §7.4 and §7.5 with the readiness check, the races, and `audit_logs` rows of §7.4 and §7.5.
 2. `jobs.approve` joins the role matrix (§7.2) with the snapshot, `GET /v1/roles`, and the multi-tenant spec's §6.2 table updated.
@@ -368,7 +369,7 @@ Depends on: S2, ATS-002 S3 (`audit_logs`, merged), ATS-001 S8a (API keys, for cr
 
 ### S4. AI Job Architect API (backend; full gate)
 
-Depends on: S2, ATS-001 S9a (`DbCredentialResolver`, merged), ATS-002 S3 (`audit_logs`, merged). Waits for: ADR decisions A3 (the audit record) and A5 (the gateway in the API and the fake provider's answer in E2E).
+Depends on: S2, ATS-001 S9a (`DbCredentialResolver`, merged), ATS-002 S3 (`audit_logs`, merged). Waits for: ADR 0005 to merge (A3: the audit record; A5: the gateway in the API and the fake provider's answer in E2E).
 
 1. The operation of §7.7: the gateway call with purpose `job.architect`, the output schema, normalization, limits, and the guardrail report on the proposal. Nothing on the job changes (test: the job reads the same before and after).
 2. The fake provider's recorded request contains the brief and the job fields only inside untrusted delimiters, never in the instructions, and the instructions name the job's language (test for `en-US` and `pt-BR`).
@@ -409,7 +410,7 @@ Depends on: S4, S5, ATS-001 S9b (`/settings/ai`).
 
 ## 10. Verification gate
 
-Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its final commit, plus `cargo deny check licenses bans sources`. Any new dependency (for example for phrase matching, A4) goes to the CTO before it lands.
+Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its final commit, plus `cargo deny check licenses bans sources`. Phrase matching needs no new dependency (ADR 0005 §4); any new dependency goes to the CTO before it lands.
 
 Gate mode: every slice runs the full gate. A slice without pages still changes `frontend/` through the regenerated API types.
 
@@ -436,6 +437,8 @@ Gate mode: every slice runs the full gate. A slice without pages still changes `
 | Q2 | Which job languages does this epic support? | **A.** `en-US` and `pt-BR`, the two locales Talvoro ships, each with guardrail phrase rules and test vectors. **B.** Also `de-DE`, `fr-FR`, and `es-ES` for EU jobs, each with its own rules and vectors, reviewed by a native speaker. | **A**: the guardrail is only as good as its rules, and a language without rules would publish unchecked text. A later pack change adds languages. This draft follows A. | `jobs.language` values; S2 criteria 2 and 4 |
 
 ### 11.2 Architecture decisions for the CTO (ADR)
+
+ADR 0005 answers all five. A1, A3, and A5 confirm what this spec assumes. A2 uses a read-only public transaction type instead of a minted `TenantScope` (§7.6), with no change to the contract. A4 folds diacritics in every language, not only `pt-BR` (§6.3).
 
 | ID | Decision needed | What this spec assumes | Tickets it changes |
 | :--- | :--- | :--- | :--- |
