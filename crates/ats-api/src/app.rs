@@ -422,6 +422,27 @@ pub async fn check_database_role(pool: &PgPool, allow: bool) -> Result<(), Start
     check_rls_bypass(superuser, bypass_rls, allow)
 }
 
+/// Warns once, naming the tables, when the API's database role can still update, delete from,
+/// or truncate an append-only table (consent and privacy spec §4; ADR 0004 §3). Such a role
+/// (the owner, in a single-role install) is protected from changing their rows only by the
+/// triggers, which it can disable. It does not stop the API: a single-role install is supported
+/// for development and CI. Production runs the API as a role with only `SELECT` and `INSERT` on
+/// them (`docs/deployment/database.md`).
+pub async fn check_append_only_privileges(pool: &PgPool) -> Result<(), StartupError> {
+    let tables = ats_core::privacy::append_only::changeable_tables(pool, None).await?;
+    if !tables.is_empty() {
+        tracing::warn!(
+            tables = %tables.join(", "),
+            "the API's database role can update, delete from, or truncate the append-only \
+             tables {}; only their triggers protect them, and a table owner can disable \
+             triggers. Run the API as a role with only SELECT and INSERT on them \
+             (docs/deployment/database.md)",
+            tables.join(", ")
+        );
+    }
+    Ok(())
+}
+
 /// A connected, migrated API that has not bound its listener yet.
 #[derive(Debug)]
 pub struct PreparedApi {
@@ -461,6 +482,7 @@ impl PreparedApi {
             pool.close().await;
             return Err(err.into());
         }
+        check_append_only_privileges(&pool).await?;
         let mut state = AppState::new(pool).with_auth(config.auth.clone());
         state.storage = storage;
         state.email = email;

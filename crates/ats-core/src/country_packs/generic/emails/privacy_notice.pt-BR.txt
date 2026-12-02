@@ -1,0 +1,12 @@
+Como {organization_name} trata os seus dados pessoais
+---
+Olá,
+
+{organization_name} ({business_unit_name}) cadastrou você como candidato no Talvoro, o seu sistema de recrutamento. O aviso de privacidade abaixo explica o que é tratado, por quê, por quanto tempo e quais são os seus direitos.
+
+{notice}
+
+Você pode abrir o portal de privacidade, ver os seus dados e dar ou retirar consentimento aqui:
+{link}
+
+Este link funciona uma vez e expira em {expires} (UTC). Você pode pedir um novo link no portal a qualquer momento.

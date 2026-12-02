@@ -1,0 +1,102 @@
+# Database roles for a Talvoro deployment
+
+Talvoro runs on PostgreSQL 17. This page says which database roles a deployment needs and which
+privileges each one holds. It follows ADR 0003 (tenant isolation) and ADR 0004 §3 (append-only
+records), and decision B5 of the consent and privacy spec (`docs/specs/consent-privacy-and-ai-audit.md` §4).
+
+## The rules
+
+1. **The API never bypasses row-level security.** The role the API connects as is not a
+   superuser and does not have `BYPASSRLS` (ADR 0003). The API checks this at startup and refuses
+   to start otherwise, unless `DATABASE_ALLOW_RLS_BYPASS=true` is set, in which case it logs a
+   warning on every start. Production and staging leave that variable unset.
+2. **In production, the API does not own the tables.** A production deployment uses two roles:
+   - an **owner role** (below, `talvoro_owner`) that owns the schema and runs the migrations;
+   - an **API role** (below, `talvoro_api`) that the API and the job workers connect as. It
+     owns nothing and holds only `SELECT` and `INSERT` on the append-only tables.
+3. **The append-only tables accept `INSERT` and `SELECT` only.** They are:
+   - `privacy_consents`, the consent ledger;
+   - `audit_logs`, the compliance audit trail.
+
+   The AI audit log (`ai_scoring_audit_logs`) joins this list when it ships; its migration and
+   this page will say so.
+
+### What protects the append-only tables
+
+| Layer | What it does | Who it stops |
+| :--- | :--- | :--- |
+| Triggers | A row trigger refuses `UPDATE` and `DELETE`, and a statement trigger refuses `TRUNCATE`, with SQLSTATE `55000`. | Every role, until the table owner disables the triggers. |
+| Revoked privileges in the migration | The migration that creates each table revokes `UPDATE`, `DELETE`, and `TRUNCATE` from `PUBLIC` and from every role other than the owner that holds a grant on it, including grants from `ALTER DEFAULT PRIVILEGES`. | Every role except the owner. |
+| A separate API role | The API connects as a role that does not own the tables, so it cannot disable the triggers or grant itself the privileges back. | The API, and anyone who takes over the API's connection. |
+
+**Without a separate API role, the consent ledger and the compliance audit trail are protected by
+the triggers only.** A table owner can disable a trigger (`ALTER TABLE … DISABLE TRIGGER`), so an
+API that connects as the owner could still change or delete their rows. The API detects this: at
+startup, it logs one warning naming every append-only table its role can still update, delete
+from, or truncate. A single-role install (the API connects as the owner) stays supported for
+development and CI, with that warning.
+
+## Setting up the two roles
+
+Run these statements as a superuser (or a role with `CREATEROLE`), once per database. Replace the
+database name, the passwords, and the role names to suit your install.
+
+```sql
+-- The owner: owns the schema and runs the migrations. Not a superuser, no BYPASSRLS.
+CREATE ROLE talvoro_owner LOGIN PASSWORD 'change-me' NOSUPERUSER NOBYPASSRLS;
+-- The API and the workers. Not a superuser, no BYPASSRLS, owns nothing.
+CREATE ROLE talvoro_api LOGIN PASSWORD 'change-me-too' NOSUPERUSER NOBYPASSRLS;
+
+CREATE DATABASE talvoro OWNER talvoro_owner;
+```
+
+Then connect to the `talvoro` database as `talvoro_owner` and run:
+
+```sql
+GRANT USAGE ON SCHEMA public TO talvoro_api;
+
+-- Tables the migrations create from now on: read and write for the API. The migration that
+-- creates an append-only table revokes UPDATE, DELETE, and TRUNCATE from talvoro_api again.
+ALTER DEFAULT PRIVILEGES FOR ROLE talvoro_owner IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO talvoro_api;
+```
+
+Apply the migrations as the owner, with the API binary's `migrate` command:
+
+```sh
+DATABASE_URL=postgres://talvoro_owner:…@db.example.com/talvoro ats-api migrate
+```
+
+After the migrations, and again after any upgrade, run these statements as `talvoro_owner`. They
+are idempotent:
+
+```sql
+-- Every table: read and write for the API.
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO talvoro_api;
+
+-- The append-only tables: SELECT and INSERT only.
+REVOKE UPDATE, DELETE, TRUNCATE ON privacy_consents, audit_logs FROM talvoro_api;
+GRANT SELECT, INSERT ON privacy_consents, audit_logs TO talvoro_api;
+```
+
+Run the API and the workers as `talvoro_api`, and let only the owner migrate:
+
+```sh
+DATABASE_URL=postgres://talvoro_api:…@db.example.com/talvoro
+TALVORO_MIGRATE_ON_START=false
+```
+
+## Checking an install
+
+Connected as the API role, this query must return no rows:
+
+```sql
+SELECT table_name, privilege_type
+FROM information_schema.role_table_grants
+WHERE grantee = current_user
+  AND table_name IN ('privacy_consents', 'audit_logs')
+  AND privilege_type IN ('UPDATE', 'DELETE', 'TRUNCATE');
+```
+
+The API's startup log shows the same thing: with the roles above, it logs no warning about the
+append-only tables.

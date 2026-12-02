@@ -2,6 +2,7 @@
 //! IP, the `Origin` check, and the [`AuthContext`] extractor.
 
 pub mod csrf;
+pub mod portal;
 pub mod scope;
 
 pub use scope::BusinessUnitScope;

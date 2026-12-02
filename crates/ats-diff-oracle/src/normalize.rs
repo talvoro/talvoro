@@ -7,8 +7,8 @@
 //!   ID always gets the same number, so the transcript still shows which response refers to
 //!   which resource.
 //! - **Timestamps**: a JSON string that is an RFC 3339 timestamp becomes `<timestamp>`.
-//! - **Cookies**: the value of the session cookie in `Set-Cookie` becomes `<cookie>`; its
-//!   attributes stay.
+//! - **Cookies**: the value of the session cookie and of the portal session cookie in
+//!   `Set-Cookie` becomes `<cookie>`; its attributes stay.
 //! - **API keys**: a JSON string that is an API key (`tlv_…`) becomes `<api-key>`.
 //! - **The edition**: the `edition` field of a `Me` body becomes `<edition>`. The `edition` of
 //!   a role in `GET /v1/roles` is the same in both builds and stays.
@@ -19,6 +19,8 @@ use serde_json::Value;
 
 /// The name of the session cookie.
 const SESSION_COOKIE: &str = "__Host-talvoro_session";
+/// The name of the privacy portal's session cookie.
+const PORTAL_COOKIE: &str = "__Host-talvoro_portal";
 
 /// Replaces IDs, timestamps, cookies, API keys, and the `Me` edition. One normalizer is used
 /// for a whole transcript, so ID numbers are consistent across it.
@@ -89,9 +91,12 @@ impl Normalizer {
     /// A `Set-Cookie` value: the session cookie's value becomes `<cookie>`, unless it is empty
     /// (the cookie that clears the session).
     pub fn set_cookie(&mut self, header: &str) -> String {
-        let prefix = format!("{SESSION_COOKIE}=");
-        match header.strip_prefix(&prefix) {
-            Some(rest) => {
+        let cookie = [SESSION_COOKIE, PORTAL_COOKIE]
+            .into_iter()
+            .map(|name| format!("{name}="))
+            .find_map(|prefix| header.strip_prefix(&prefix).map(|rest| (prefix, rest)));
+        match cookie {
+            Some((prefix, rest)) => {
                 let end = rest.find(';').unwrap_or(rest.len());
                 if end == 0 {
                     header.to_owned()
@@ -195,6 +200,17 @@ mod tests {
             "__Host-talvoro_session=<cookie>; HttpOnly; Secure; SameSite=Lax; Path=/"
         );
         let cleared = "__Host-talvoro_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0";
+        assert_eq!(n.set_cookie(cleared), cleared);
+    }
+
+    #[test]
+    fn the_portal_cookie_value_is_replaced_too() {
+        let mut n = Normalizer::new();
+        assert_eq!(
+            n.set_cookie("__Host-talvoro_portal=XyZ-789; HttpOnly; Secure; SameSite=Lax; Path=/"),
+            "__Host-talvoro_portal=<cookie>; HttpOnly; Secure; SameSite=Lax; Path=/"
+        );
+        let cleared = "__Host-talvoro_portal=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0";
         assert_eq!(n.set_cookie(cleared), cleared);
     }
 
