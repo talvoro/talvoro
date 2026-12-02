@@ -88,6 +88,24 @@ export class OwnerApi {
     return unit?.id ?? "";
   }
 
+  /**
+   * Creates a candidate in a business unit, as a recruiter would, and returns its ID. The API then
+   * emails the candidate the privacy notice with a portal link (consent spec §7.3).
+   */
+  async createCandidate(
+    businessUnitId: string,
+    candidate: { fullName: string; email: string; locale: "en-US" | "pt-BR" },
+  ): Promise<string> {
+    const created = await ok<{ id: string }>(
+      await this.context.post(`/v1/business-units/${businessUnitId}/candidates`, {
+        data: { full_name: candidate.fullName, email: candidate.email, locale: candidate.locale },
+      }),
+      "create a candidate",
+      201,
+    );
+    return created.id;
+  }
+
   async invite(email: string, orgRole: OrgRole, memberships: Membership[] = []): Promise<string> {
     const invitation = await ok<{ id: string }>(
       await this.context.post("/v1/invitations", { data: { email, org_role: orgRole, memberships } }),

@@ -77,3 +77,8 @@ export type SignInValues = z.infer<typeof signInSchema>;
 export type ForgotPasswordValues = z.infer<typeof forgotPasswordSchema>;
 export type ResetPasswordValues = z.infer<typeof resetPasswordSchema>;
 export type AcceptInvitationValues = z.infer<typeof acceptInvitationSchema>;
+
+/** The privacy portal's magic link request: the email only; the organization is in the address (spec §7.3). */
+export const portalLinkSchema = z.object({ email });
+
+export type PortalLinkValues = z.infer<typeof portalLinkSchema>;
