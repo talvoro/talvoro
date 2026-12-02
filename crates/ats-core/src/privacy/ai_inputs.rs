@@ -1,0 +1,81 @@
+//! Reading candidate data for an AI feature (consent and privacy spec §7.2; ADR 0004 §2).
+//!
+//! Every function here takes a [`ConsentProof`] of the transaction it reads in and returns a
+//! [`CandidateAiInput`], whose text has no public accessor: the only way it reaches a provider is
+//! [`crate::ai::LlmGateway::complete_for_candidate`], with the ticket of the same candidate. The
+//! functions that read candidate data for a staff screen are separate ([`crate::repo::candidates`])
+//! and return ordinary types; their values never go to [`crate::ai::LlmGateway::complete`].
+
+use std::fmt;
+
+use crate::ai::Label;
+use crate::ids::{CandidateId, OrganizationId};
+use crate::privacy::guard::{ConsentError, ConsentProof};
+use crate::repo;
+use crate::tenancy::TenantTx;
+
+/// Candidate data read for one AI call. `Debug` shows the label and the length only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CandidateAiInput {
+    organization_id: OrganizationId,
+    candidate_id: CandidateId,
+    label: Label,
+    text: String,
+}
+
+impl fmt::Debug for CandidateAiInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CandidateAiInput")
+            .field("candidate_id", &self.candidate_id)
+            .field("label", &self.label.as_str())
+            .field("chars", &self.text.chars().count())
+            .finish()
+    }
+}
+
+impl CandidateAiInput {
+    pub fn organization_id(&self) -> OrganizationId {
+        self.organization_id
+    }
+
+    /// The candidate it was read for.
+    pub fn candidate_id(&self) -> CandidateId {
+        self.candidate_id
+    }
+
+    pub fn label(&self) -> Label {
+        self.label
+    }
+
+    /// The text, for the gateway and the input digest only.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// The candidate's profile from their record: name and country of residence, as the `profile`
+/// input. Later epics add the resume and the application answers, each through a function here.
+pub async fn profile(
+    tx: &mut TenantTx,
+    proof: &ConsentProof,
+) -> Result<CandidateAiInput, ConsentError> {
+    proof.check(tx)?;
+    let candidate = repo::candidates::get(tx, proof.business_unit_id(), proof.candidate_id())
+        .await?
+        .ok_or(ConsentError::NotFound)?;
+    let fields = candidate
+        .fields()
+        .ok_or(ConsentError::CandidateAnonymized)?;
+    let country = fields
+        .country
+        .map_or_else(|| "unknown".to_owned(), |c| c.as_str().to_owned());
+    Ok(CandidateAiInput {
+        organization_id: proof.organization_id(),
+        candidate_id: proof.candidate_id(),
+        label: Label::new("profile").expect("a valid label"),
+        text: format!(
+            "Name: {}\nCountry of residence: {country}",
+            fields.full_name
+        ),
+    })
+}

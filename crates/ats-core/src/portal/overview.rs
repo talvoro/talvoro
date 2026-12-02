@@ -12,6 +12,7 @@ use crate::country_packs::{
 };
 use crate::db::DbError;
 use crate::portal::{PortalPrincipal, portal_path};
+use crate::privacy::ai_audit::{self, AiEvaluationSummary};
 use crate::privacy::consents::ConsentState;
 use crate::repo;
 use crate::repo::business_units::BusinessUnit;
@@ -144,6 +145,8 @@ pub struct PortalOverview {
     pub profile: ProfileSummary,
     pub notices: BTreeMap<NoticeKind, RenderedNotice>,
     pub consents: BTreeMap<Purpose, ConsentState>,
+    /// The AI evaluations of the candidate's data, newest first (from the AI audit log).
+    pub ai_evaluations: Vec<AiEvaluationSummary>,
 }
 
 /// The overview of the principal's candidate at `now`, with links under `public_origin`.
@@ -192,6 +195,8 @@ pub async fn overview(
         );
         consents.insert(purpose, state);
     }
+    let ai_evaluations =
+        ai_audit::for_candidate(tx, principal.business_unit_id, principal.candidate_id).await?;
     let legal_hold_days = context.profile.legal_hold_days;
     Ok(Some(PortalOverview {
         candidate: PortalCandidate {
@@ -214,5 +219,6 @@ pub async fn overview(
         },
         notices,
         consents,
+        ai_evaluations,
     }))
 }
