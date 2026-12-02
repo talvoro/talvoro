@@ -167,6 +167,8 @@ impl UsageOutcome {
 /// candidate data: only IDs, names, counts, and the duration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageRecord {
+    /// The record's ID; an AI audit row names the record of its call.
+    pub id: Uuid,
     pub organization_id: Uuid,
     pub purpose: &'static str,
     pub operation: Operation,

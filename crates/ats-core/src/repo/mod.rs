@@ -11,6 +11,7 @@ use std::borrow::Cow;
 
 use jiff::Timestamp;
 
+pub mod ai_audit;
 pub mod audit_logs;
 pub mod business_units;
 pub mod candidates;

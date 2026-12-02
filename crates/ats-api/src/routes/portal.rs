@@ -249,7 +249,7 @@ pub struct PortalProfile {
     pub legal_hold_until: Option<String>,
 }
 
-/// An AI evaluation of the candidate's data (filled from ATS-002 S5).
+/// An AI evaluation of the candidate's data, from the AI audit log.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct PortalAiEvaluation {
     #[schema(value_type = String, format = "uuid")]
@@ -289,7 +289,7 @@ pub struct PortalMe {
     pub profile: PortalProfile,
     pub notices: PortalNotices,
     pub consents: PortalConsents,
-    /// Empty until the AI audit log arrives.
+    /// The AI evaluations of the candidate's data, newest first.
     pub ai_evaluations: Vec<PortalAiEvaluation>,
     /// Empty until privacy requests arrive.
     pub requests: Vec<PortalPrivacyRequest>,
@@ -346,7 +346,20 @@ fn portal_me(overview: PortalOverview) -> PortalMe {
             interview_recording: consent(Purpose::InterviewRecording),
             talent_pool: consent(Purpose::TalentPool),
         },
-        ai_evaluations: Vec::new(),
+        ai_evaluations: overview
+            .ai_evaluations
+            .iter()
+            .filter_map(|evaluation| {
+                Some(PortalAiEvaluation {
+                    id: evaluation.id.as_uuid(),
+                    occurred_at: evaluation.occurred_at.to_string(),
+                    purpose: evaluation.purpose?.into(),
+                    feature: evaluation.feature.clone(),
+                    provider: evaluation.provider.clone(),
+                    model: evaluation.model.clone(),
+                })
+            })
+            .collect(),
         requests: Vec::new(),
     }
 }

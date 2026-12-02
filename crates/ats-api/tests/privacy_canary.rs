@@ -1,11 +1,16 @@
-//! ATS-002 S3 AC 8 (decision B2): no personal data in the append-only tables.
+//! ATS-002 S3 AC 8 and S5 AC 12 (decision B2): no personal data in the append-only tables.
 //!
 //! The test runs portal sign-in, a consent grant and withdrawal, and candidate create and update
 //! with a unique canary in the candidate's name, email, and phone, in `User-Agent`, and as the
 //! client IP (`X-Forwarded-For` from a peer in `TRUSTED_PROXY_CIDRS`). It then reads every row of
 //! `privacy_consents` and `audit_logs` in system scope, every column as text, and finds neither
-//! canary, nor the client IP, nor the proxy's address. (The schema test that pins both tables'
-//! columns to the reviewed list of spec §5.3 and §5.5 is in `ats-core/tests/privacy_tables.rs`.)
+//! canary, nor the client IP, nor the proxy's address. (The schema test that pins the tables'
+//! columns to the reviewed list of spec §5.3, §5.4, and §5.5 is in
+//! `ats-core/tests/privacy_tables.rs`.)
+//!
+//! Since S5, while the consent is active the test AI feature scores the candidate through the fake
+//! provider, whose outcome quotes the canary: the canary reaches the provider (it is in the
+//! candidate's data) and is stored only in `ai_audit_payloads`, never in `ai_scoring_audit_logs`.
 
 mod common;
 
@@ -117,8 +122,40 @@ async fn no_canary_and_no_client_ip_reaches_the_ledger_or_the_trail() {
     let cookie = opened.portal_cookie();
     let notice: Value = opened.json()["notices"]["ai_scoring"].clone();
 
-    // A consent grant and withdrawal.
+    // A consent grant, a scoring under it, and a withdrawal.
+    let fake = Arc::new(ats_core::ai::FakeProvider::new());
+    fake.respond_for(
+        ats_core::testing::ai_feature::LLM_PURPOSE,
+        json!({ "score": 90, "citations": [format!("Ana {canary}")] }),
+    );
+    let scoring = ats_core::testing::ai_feature::ScoringFeature::new(
+        app.pool.clone(),
+        ats_core::testing::ai_feature::fake_gateway(fake.clone(), app.clock.clone()),
+        app.clock.clone(),
+    );
     for action in ["grant", "withdraw"] {
+        if action == "withdraw" {
+            let outcome = scoring
+                .score(
+                    acme.id,
+                    acme.unit,
+                    ats_core::ids::CandidateId::from_uuid(id.parse().unwrap()),
+                    ats_core::privacy::audit::Actor::System,
+                )
+                .await
+                .expect("score");
+            assert!(
+                matches!(
+                    outcome,
+                    ats_core::testing::ai_feature::ScoreOutcome::Stored(_)
+                ),
+                "{outcome:?}"
+            );
+            assert!(
+                fake.requests().iter().any(|r| r.content.contains(&canary)),
+                "the candidate's data reached the provider"
+            );
+        }
         let decided = through_proxy(
             &app,
             portal_request(
@@ -141,10 +178,12 @@ async fn no_canary_and_no_client_ip_reaches_the_ledger_or_the_trail() {
 
     let ledger = ats_core::testing::snapshot(&app.pool, "privacy_consents").await;
     let trail = ats_core::testing::snapshot(&app.pool, "audit_logs").await;
+    let ai_log = ats_core::testing::snapshot(&app.pool, "ai_scoring_audit_logs").await;
     assert_eq!(ledger.len(), 2, "{ledger:?}");
     // created, updated, two `portal.link_sent`, signed in, granted, withdrawn.
     assert_eq!(trail.len(), 7, "{trail:?}");
-    for row in ledger.iter().chain(&trail) {
+    assert_eq!(ai_log.len(), 1, "{ai_log:?}");
+    for row in ledger.iter().chain(&trail).chain(&ai_log) {
         for needle in [
             canary.as_str(),
             phone_digits.as_str(),
@@ -157,5 +196,37 @@ async fn no_canary_and_no_client_ip_reaches_the_ledger_or_the_trail() {
         }
     }
     // The rows name the candidate by ID, so the search above read the right rows.
-    assert!(ledger.iter().chain(&trail).all(|row| row.contains(&id)));
+    assert!(
+        ledger
+            .iter()
+            .chain(&trail)
+            .chain(&ai_log)
+            .all(|row| row.contains(&id))
+    );
+    // The evaluation, which quotes the candidate, is only in the erasable payload.
+    let payloads = ats_core::testing::snapshot(&app.pool, "ai_audit_payloads").await;
+    assert_eq!(payloads.len(), 1);
+    assert!(payloads[0].contains(&canary), "{payloads:?}");
+    let holding_canary: Vec<String> = ats_core::testing::tenant_tables(&app.pool)
+        .await
+        .into_iter()
+        .filter(|table| {
+            table != "candidates" && table != "portal_links" && table != "portal_sessions"
+        })
+        .collect();
+    let mut found = Vec::new();
+    for table in holding_canary {
+        if ats_core::testing::snapshot(&app.pool, &table)
+            .await
+            .iter()
+            .any(|row| row.contains(&canary))
+        {
+            found.push(table);
+        }
+    }
+    assert_eq!(
+        found,
+        ["ai_audit_payloads"],
+        "the canary outside the candidate record"
+    );
 }
