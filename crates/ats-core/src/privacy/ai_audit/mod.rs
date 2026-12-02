@@ -295,20 +295,53 @@ const VERIFY_BATCH: i64 = 500;
 /// Recomputes the transaction's organization's chain in `chain_seq` order, in batches, and
 /// checks its end against the head (spec §7.7; ADR 0004 §4, §5). Reads nothing else and writes
 /// nothing.
+///
+/// The head is read first, without a lock, and the chain is checked up to it, so appends never
+/// wait and an append that commits during the run is left to the next one. A committed row
+/// beyond that head is such an append only when the head has since moved past it (an append
+/// moves both in one transaction); otherwise the head was moved back or removed, and the chain
+/// is checked to its end against the head as it is now.
 pub async fn verify(tx: &mut TenantTx) -> Result<ChainReport, DbError> {
-    let mut check = chain::ChainCheck::default();
+    verify_pausing(tx, std::future::ready(())).await
+}
+
+/// [`verify`], awaiting `after_rows` once the rows up to the head were read, so a test can
+/// commit an append at exactly that point.
+async fn verify_pausing(
+    tx: &mut TenantTx,
+    after_rows: impl Future<Output = ()>,
+) -> Result<ChainReport, DbError> {
+    let head = repo::ai_audit::head(tx).await?;
+    let bound = head.unwrap_or(ChainHead::EMPTY).chain_seq;
+    let check = check_rows(tx, chain::ChainCheck::default(), bound).await?;
+    after_rows.await;
+    if let Some(beyond) = repo::ai_audit::first_seq_after(tx, bound).await? {
+        let current = repo::ai_audit::head(tx).await?;
+        if current.unwrap_or(ChainHead::EMPTY).chain_seq < beyond {
+            let check = check_rows(tx, check, i64::MAX).await?;
+            return Ok(check.finish(current));
+        }
+    }
+    Ok(check.finish(head))
+}
+
+/// Continues `check` through the rows after its last one, up to `up_to_seq`.
+async fn check_rows(
+    tx: &mut TenantTx,
+    mut check: chain::ChainCheck,
+    up_to_seq: i64,
+) -> Result<chain::ChainCheck, DbError> {
     loop {
-        let batch = repo::ai_audit::chain_batch(tx, check.last_seq(), VERIFY_BATCH).await?;
+        let batch =
+            repo::ai_audit::chain_batch(tx, check.last_seq(), up_to_seq, VERIFY_BATCH).await?;
         let done = (batch.len() as i64) < VERIFY_BATCH;
         for (row, payload) in &batch {
             check.push(row, payload);
         }
         if done {
-            break;
+            return Ok(check);
         }
     }
-    let head = repo::ai_audit::head(tx).await?;
-    Ok(check.finish(head))
 }
 
 /// [`verify`], then `ai_audit.chain_verified` with its outcome, by `actor`.
@@ -319,6 +352,33 @@ pub async fn verify_and_record(
     now: Timestamp,
 ) -> Result<ChainReport, DbError> {
     let report = verify(tx).await?;
+    record_verification(tx, &report, actor, trace_id, now).await?;
+    Ok(report)
+}
+
+/// [`verify_and_record`], awaiting `after_rows` once verification read the rows. Tests only.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub async fn verify_and_record_pausing(
+    tx: &mut TenantTx,
+    actor: Actor,
+    trace_id: Option<TraceId>,
+    now: Timestamp,
+    after_rows: impl Future<Output = ()>,
+) -> Result<ChainReport, DbError> {
+    let report = verify_pausing(tx, after_rows).await?;
+    record_verification(tx, &report, actor, trace_id, now).await?;
+    Ok(report)
+}
+
+/// Appends `ai_audit.chain_verified` with `report`'s outcome.
+async fn record_verification(
+    tx: &mut TenantTx,
+    report: &ChainReport,
+    actor: Actor,
+    trace_id: Option<TraceId>,
+    now: Timestamp,
+) -> Result<(), DbError> {
     let organization = tx.organization_id();
     repo::audit_logs::append(
         tx,
@@ -339,7 +399,7 @@ pub async fn verify_and_record(
         },
     )
     .await?;
-    Ok(report)
+    Ok(())
 }
 
 /// Verification runs per organization per window (decision B4).

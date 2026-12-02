@@ -11,7 +11,8 @@
 //! - AC 6 (core part): no active consent means no gateway call and `ai.skipped_no_consent`.
 //! - AC 7 (vector): the encoding of a fixed row matches the committed test vector.
 //! - AC 8: concurrent appends in one organization keep one valid chain; an append in another
-//!   organization does not wait for them.
+//!   organization does not wait for them. An append that commits while verification runs is not
+//!   a broken chain; a head moved back behind committed rows, or removed, is.
 //! - AC 11: the input digest matches the original inputs and not changed ones while the salt
 //!   exists; verification cannot tell; after erasure nothing can be compared.
 //! - AC 13 and REL-01: every query of `repo::ai_audit` filters on the organization (and the unit
@@ -35,6 +36,7 @@ use ats_core::privacy::audit::{Actor, AuditAction, AuditFilter};
 use ats_core::privacy::consents::ConsentAction;
 use ats_core::privacy::guard::{ConsentError, require_active_consent};
 use ats_core::repo;
+use ats_core::tenancy::TenantTx;
 use ats_core::testing::ai_feature::{
     self, FEATURE, ScoreOutcome, ScoringFeature, append_consent, fake_gateway,
     try_insert_ai_audit_row,
@@ -702,6 +704,153 @@ async fn concurrent_appends_keep_one_chain_and_organizations_do_not_wait_for_eac
     assert!(report.verified && report.entries == 1, "{report:?}");
 }
 
+/// An append of `candidate` that has inserted its row and moved the head, not yet committed.
+async fn append_in_flight(w: &World, candidate: CandidateId) -> TenantTx {
+    let mut tx = testing::tenant_tx(&w.pool, w.org).await;
+    let proof = require_active_consent(
+        &mut tx,
+        w.unit,
+        candidate,
+        Purpose::AiScoring,
+        w.clock.now(),
+    )
+    .await
+    .unwrap();
+    let input = ai_inputs::profile(&mut tx, &proof).await.unwrap();
+    let ctx = AiCallContext {
+        organization_id: w.org.as_uuid(),
+        purpose: ai_feature::LLM_PURPOSE,
+        request_id: String::new(),
+    };
+    let completion = fake_gateway(w.fake.clone(), w.clock.clone())
+        .complete_for_candidate::<Value>(
+            &ctx,
+            &proof.ticket(),
+            CandidateRequest {
+                instructions: "Score.".to_owned(),
+                inputs: vec![input],
+                schema: ai_feature::schema(),
+                max_output_tokens: 100,
+            },
+        )
+        .await
+        .unwrap();
+    let weights = ai_feature::weights();
+    let entry = NewAiAuditEntry {
+        completion: &completion,
+        feature: FEATURE,
+        prompt_version: ai_feature::PROMPT_VERSION,
+        weights: &weights,
+        outcome: &completion.value,
+    };
+    ai_audit::append(&mut tx, &proof, entry, w.clock.now())
+        .await
+        .unwrap();
+    tx
+}
+
+/// Verifies and records the outcome; the append in flight commits after verification read the
+/// rows and before it finishes.
+async fn verify_while_committing(w: &World, append: TenantTx) -> ai_audit::ChainReport {
+    let mut tx = testing::tenant_tx(&w.pool, w.org).await;
+    let report = ai_audit::verify_and_record_pausing(
+        &mut tx,
+        Actor::System,
+        None,
+        w.clock.now(),
+        async move { append.commit().await.unwrap() },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    report
+}
+
+#[tokio::test]
+async fn an_append_committed_during_verification_is_not_a_broken_chain() {
+    let w = world().await;
+    w.consent(w.candidate, ConsentAction::Granted).await;
+    assert!(matches!(
+        w.score(w.candidate).await,
+        ScoreOutcome::Stored(_)
+    ));
+    let append = append_in_flight(&w, w.candidate).await;
+
+    let report = verify_while_committing(&w, append).await;
+    assert!(report.verified, "{report:?}");
+    assert_eq!((report.entries, report.head.chain_seq), (1, 1));
+    let recorded = w.actions(AuditAction::AiAuditChainVerified).await;
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0]["verified"], json!(true), "{}", recorded[0]);
+    assert_eq!(recorded[0]["head_chain_seq"], json!(1), "{}", recorded[0]);
+
+    // The committed append is checked by the next run.
+    let report = w.verify(w.org).await;
+    assert!(report.verified && report.entries == 2, "{report:?}");
+}
+
+#[tokio::test]
+async fn the_first_append_committed_during_verification_is_not_a_broken_chain() {
+    let w = world().await;
+    w.consent(w.candidate, ConsentAction::Granted).await;
+    // The organization has no head yet: the append in flight creates it.
+    let append = append_in_flight(&w, w.candidate).await;
+
+    let report = verify_while_committing(&w, append).await;
+    assert!(report.verified, "{report:?}");
+    assert_eq!((report.entries, report.head.chain_seq), (0, 0));
+    let recorded = w.actions(AuditAction::AiAuditChainVerified).await;
+    assert_eq!(recorded[0]["verified"], json!(true), "{}", recorded[0]);
+
+    let report = w.verify(w.org).await;
+    assert!(report.verified && report.entries == 1, "{report:?}");
+}
+
+#[tokio::test]
+async fn a_head_moved_back_behind_committed_rows_is_a_broken_chain() {
+    let w = world().await;
+    w.consent(w.candidate, ConsentAction::Granted).await;
+    for _ in 0..2 {
+        assert!(matches!(
+            w.score(w.candidate).await,
+            ScoreOutcome::Stored(_)
+        ));
+    }
+    ai_feature::tamper_with_ai_audit_log(
+        &w.pool,
+        &format!(
+            "UPDATE ai_audit_chain_heads h SET chain_seq = 1, row_hash = l.row_hash \
+             FROM ai_scoring_audit_logs l \
+             WHERE h.organization_id = '{0}' AND l.organization_id = '{0}' AND l.chain_seq = 1",
+            w.org
+        ),
+    )
+    .await;
+    let report = w.verify(w.org).await;
+    assert!(!report.verified, "{report:?}");
+    assert_eq!(
+        report.broken_reason,
+        Some(ai_audit::BrokenReason::HeadMismatch)
+    );
+    assert_eq!(report.head.chain_seq, 1);
+
+    // The head removed while rows remain.
+    ai_feature::tamper_with_ai_audit_log(
+        &w.pool,
+        &format!(
+            "DELETE FROM ai_audit_chain_heads WHERE organization_id = '{}'",
+            w.org
+        ),
+    )
+    .await;
+    let report = w.verify(w.org).await;
+    assert!(!report.verified, "{report:?}");
+    assert_eq!(
+        report.broken_reason,
+        Some(ai_audit::BrokenReason::HeadMismatch)
+    );
+}
+
 #[test]
 fn the_encoding_of_a_fixed_row_matches_the_committed_vector() {
     let text = std::fs::read_to_string(concat!(
@@ -834,6 +983,14 @@ async fn ai_audit_queries_filter_on_the_organization_the_unit_and_the_candidate(
     else {
         panic!()
     };
+    // Globex's chain runs past acme's.
+    assert!(matches!(
+        w.feature
+            .score(globex, globex_unit, globex_candidate, Actor::System)
+            .await
+            .unwrap(),
+        ScoreOutcome::Stored(_)
+    ));
 
     let mut tx = testing::tenant_tx_without_row_level_security(&w.pool, w.org).await;
     // The candidate lock sees only the unit's own candidate.
@@ -859,10 +1016,21 @@ async fn ai_audit_queries_filter_on_the_organization_the_unit_and_the_candidate(
     let head = repo::ai_audit::head(&mut tx).await.unwrap().unwrap();
     assert_eq!(head.chain_seq, 1);
     assert_eq!(repo::ai_audit::lock_head(&mut tx).await.unwrap(), head);
-    let chain = repo::ai_audit::chain_batch(&mut tx, 0, 100).await.unwrap();
+    let chain = repo::ai_audit::chain_batch(&mut tx, 0, i64::MAX, 100)
+        .await
+        .unwrap();
     assert_eq!(
         chain.iter().map(|(row, _)| row.id).collect::<Vec<_>>(),
         [own.as_uuid()]
+    );
+    // Globex's second row is not acme's.
+    assert_eq!(
+        repo::ai_audit::first_seq_after(&mut tx, 0).await.unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        repo::ai_audit::first_seq_after(&mut tx, 1).await.unwrap(),
+        None
     );
     let listed = repo::ai_audit::list(&mut tx, None, None, None, 100)
         .await

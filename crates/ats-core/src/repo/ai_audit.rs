@@ -77,10 +77,14 @@ LEFT JOIN ai_audit_payloads p
 LEFT JOIN candidates c
        ON c.organization_id = l.organization_id AND c.business_unit_id = l.business_unit_id
       AND c.id = l.candidate_id
-WHERE /*tenant*/l.organization_id = $1 AND l.chain_seq > $2
+WHERE /*tenant*/l.organization_id = $1 AND l.chain_seq > $2 AND l.chain_seq <= $3
 ORDER BY l.chain_seq
-LIMIT $3"
+LIMIT $4"
 );
+
+const FIRST_SEQ_AFTER: &str = "\
+SELECT min(chain_seq) AS chain_seq FROM ai_scoring_audit_logs
+WHERE /*tenant*/organization_id = $1 AND chain_seq > $2";
 
 /// A page of the log, newest first, with whether each entry still has its payload.
 const LIST: &str = concat!(
@@ -118,7 +122,7 @@ WHERE /*tenant*/l.organization_id = $1 AND l.id = $2";
 /// The queries of this module. The REL-01 test runs each of them through this module's
 /// functions and proves they filter on the organization, and on the unit and the candidate
 /// where they address one.
-pub const QUERIES: [&str; 11] = [
+pub const QUERIES: [&str; 12] = [
     LOCK_CANDIDATE,
     ENSURE_HEAD,
     LOCK_HEAD,
@@ -127,6 +131,7 @@ pub const QUERIES: [&str; 11] = [
     INSERT_ROW,
     INSERT_PAYLOAD,
     CHAIN_BATCH,
+    FIRST_SEQ_AFTER,
     LIST,
     FOR_CANDIDATE,
     DIGEST_AND_SALT,
@@ -291,17 +296,19 @@ fn read_row(row: &PgRow) -> Result<ChainRow, DbError> {
     })
 }
 
-/// Up to `limit` rows of the organization's chain after `after_seq`, in order, each with its
-/// payload's state.
+/// Up to `limit` rows of the organization's chain after `after_seq` and up to `up_to_seq`, in
+/// order, each with its payload's state.
 pub async fn chain_batch(
     tx: &mut TenantTx,
     after_seq: i64,
+    up_to_seq: i64,
     limit: i64,
 ) -> Result<Vec<(ChainRow, PayloadState)>, DbError> {
     let organization_id = tx.organization_id();
     let rows = sqlx::query(&tenant_sql(CHAIN_BATCH))
         .bind(organization_id.as_uuid())
         .bind(after_seq)
+        .bind(up_to_seq)
         .bind(limit)
         .fetch_all(tx.conn())
         .await?;
@@ -318,6 +325,17 @@ pub async fn chain_batch(
             Ok((read_row(row)?, payload))
         })
         .collect()
+}
+
+/// The `chain_seq` of the organization's first row after `after_seq`, if there is one.
+pub async fn first_seq_after(tx: &mut TenantTx, after_seq: i64) -> Result<Option<i64>, DbError> {
+    let organization_id = tx.organization_id();
+    let row = sqlx::query(&tenant_sql(FIRST_SEQ_AFTER))
+        .bind(organization_id.as_uuid())
+        .bind(after_seq)
+        .fetch_one(tx.conn())
+        .await?;
+    Ok(row.try_get("chain_seq")?)
 }
 
 /// A row of the log as the read API lists it.
