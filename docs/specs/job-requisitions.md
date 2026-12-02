@@ -118,12 +118,17 @@ A job has 1 to 100 openings. Openings are added and removed only while the job i
 - A criterion is `{ id, name, description, weight, must_have }`: `id` a UUID the server assigns when it is missing, `name` 1 to 120 characters, `description` at most 500, `weight` an integer from 1 to 100, `must_have` a boolean.
 - A job has 0 to 20 criteria while in `draft`, and 1 to 20 to submit. When it has any, their weights must sum to exactly 100; otherwise a write fails with `422 validation-failed` (`/requirements_json/criteria`, `requirements.weights_sum`). The API never changes weights a person saved.
 - **Normalization** is one pure function in `ats-core`, `normalize_weights(&[u32]) -> Vec<u8>`, used by the AI Job Architect (§7.7) and mirrored by the editor's "Normalize to 100" action (S5):
-  - input: 1 to 20 non-negative integers;
-  - output: integers of at least 1 that sum to exactly 100, by the largest remainder method over the proportional shares, with every input of 0 treated as the smallest positive share;
-  - ties broken by position (earlier first), so the result is deterministic;
-  - order-preserving: if input `a ≥ b`, output `a ≥ b`;
-  - an input that already has every value ≥ 1 and sums to 100 is returned unchanged;
-  - an all-zero input gives an equal split whose values differ by at most 1.
+  - **Input:** 1 to 20 non-negative integers. An all-zero input is treated as all ones.
+  - **Small weights.** Let `S` be the inputs below a threshold `t`, for the smallest `t` (possibly 0, so `S` may be empty) such that every input `w` outside `S` has a share of at least 1, where the share is `(100 − |S|) · w / W` and `W` is the sum of the inputs outside `S`. Each input in `S` gets 1. Such a `t` always exists because there are at most 20 inputs. Equal inputs are therefore always on the same side.
+  - **Largest remainder.** Each input outside `S` gets the integer part of its share. The units still needed to reach 100 go one each to the inputs with the largest fractional parts, ties by position (earlier first).
+  - Exact integer arithmetic only: the fractional part is compared as `(100 − |S|) · w mod W`, never through floating point.
+  - Examples: `[50, 30, 30]` → `[46, 27, 27]`; `[1, 1, 1]` → `[34, 33, 33]`; `[1, 10000]` → `[1, 99]`; `[0, 0]` → `[50, 50]`; `[10, 90]` → `[10, 90]`.
+  - **Properties** (the S1 proptest):
+    - every output is at least 1 and the outputs sum to exactly 100;
+    - if input `a > b`, output `a ≥ b`;
+    - equal inputs give outputs that differ by at most 1;
+    - the result is deterministic;
+    - an input that already has every value ≥ 1 and sums to 100 is returned unchanged (`S` is empty and every share is the input itself).
 
 ### 5.4 `job_approvals` (CE, S3)
 
@@ -133,14 +138,14 @@ One row per submission, so the history of who asked and who decided survives lat
 | :--- | :--- | :--- |
 | `id` | uuid | Primary key. |
 | `organization_id`, `business_unit_id`, `job_id` | uuid | Foreign keys; row-level security. |
-| `submitted_by` | uuid | The submitting user or the API key's ID, with `submitted_by_kind` (`user` or `api_key`). |
+| `submitted_by` | jsonb | The submitting principal, `{ kind: "user" \| "api_key", id }`, the same shape as `jobs.created_by`. |
 | `submitted_at` | timestamptz | |
 | `headcount` | integer | Non-cancelled openings at submission. |
 | `salary_min_cents`, `salary_max_cents`, `currency`, `salary_period` | as in `jobs` | The pay that is being approved. |
 | `rules_version` | text | The guardrail rule set version at submission (§6.3). |
 | `warning_rule_ids` | text[] | The `warn` findings the approver saw. |
 | `decision` | text, nullable | `approved`, `rejected`, or `withdrawn`; null while pending. |
-| `decided_by` | uuid, nullable | The approving or rejecting user (never an API key), or the withdrawing principal. |
+| `decided_by` | jsonb, nullable | The deciding principal, `{ kind, id }` as in `submitted_by`. A `CHECK` constraint requires `kind = "user"` when the decision is `approved` or `rejected`; a `withdrawn` row may name an API key. Null exactly while `decision` is null. |
 | `decided_at` | timestamptz, nullable | |
 | `comment` | text, nullable | The approver's reason, 1 to 1,000 characters; required to reject. Staff free text (§4). |
 
@@ -328,7 +333,7 @@ Depends on: ATS-001 S3 (Country Pack engine), ATS-001 S4 (business units, the ro
 4. `CountryPack::contract_types` for `us`, `eu`, `br`, and `generic` per §6.1 inside each pack's directory (REL-06); `contract_type.not_in_pack` on a mismatch, including after a change of `location_country_code`.
 5. The committed ISO 4217 table with minor unit exponents and the ISO 3166-2 subdivisions (§5.5); unknown currencies, subdivisions of another country, a salary with only one bound, `min > max`, a negative or too large amount, and a salary without a period each get `422` with a distinct code. The job's currency defaults to the unit's.
 6. Criteria per §5.3: IDs assigned, 0 to 20 in a draft, weights 1 to 100 that sum to exactly 100 (`requirements.weights_sum` otherwise); knockout questions and the scorecard template per §5.1, including a `criterion_id` that must name one of the job's criteria; unknown JSON members rejected; `autopilot_mode` other than `off` gets `autopilot_mode.unavailable`.
-7. **Proptest, weight normalization:** for every list of 1 to 20 integers from 0 to 10,000, `normalize_weights` returns values of at least 1 that sum to exactly 100, preserves order, is deterministic, returns an already-normalized list unchanged, and splits an all-zero list into values that differ by at most 1.
+7. **Proptest, weight normalization:** for every list of 1 to 20 integers from 0 to 10,000, `normalize_weights` returns values of at least 1 that sum to exactly 100; if input `a > b`, output `a ≥ b`; equal inputs give outputs that differ by at most 1; the result is deterministic; an already-normalized list is returned unchanged; and the five examples of §5.3 hold.
 8. `GET /v1/countries/{country_code}/job-profile` per §7.1 (contract types and languages), in the allowlist and its coverage test.
 9. `audit_logs` gets `job.created` with the job ID only.
 10. **Proptest, zero cross-tenant access:** the harness covers `jobs`, `job_openings`, and every new operation, with foreign organization, business unit, job, and opening IDs in the path.
@@ -477,7 +482,7 @@ Added to `GLOSSARY.md` by this spec's pull request, in a new "Jobs and requisiti
 - **Minor units**: an amount in the smallest unit of its currency (cents, or whole yen), per the ISO 4217 exponent. Every salary is stored this way.
 - **Contract type**: a kind of engagement a Country Pack knows (for example `clt` in Brazil or `contractor` in the US).
 - **Criterion**: a weighted requirement of a job; the weights of a job's criteria sum to 100.
-- **Weight normalization**: turning any list of weights into integers of at least 1 that sum to exactly 100, keeping their order.
+- **Weight normalization**: turning any list of weights into integers of at least 1 that sum to exactly 100, never ranking a smaller weight above a larger one.
 - **Knockout question**: a yes-or-no question about a hard requirement, with the answer that does not meet it. What a failed answer does is decided with applications.
 - **Scorecard template**: the attributes interviewers rate for a job, each optionally linked to a criterion.
 - **Legal guardrail**: the deterministic check of a job against its Country Pack's phrase rules and pay transparency rule.

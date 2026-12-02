@@ -150,7 +150,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Minor units**: an amount in the smallest unit of its currency (cents, or whole yen), per the ISO 4217 exponent. Every salary is stored this way.
 - **Contract type**: a kind of engagement a Country Pack knows (for example `clt` in Brazil or `contractor` in the US).
 - **Criterion**: a weighted requirement of a job; the weights of a job's criteria sum to 100.
-- **Weight normalization**: turning any list of weights into integers of at least 1 that sum to exactly 100, keeping their order.
+- **Weight normalization**: turning any list of weights into integers of at least 1 that sum to exactly 100, never ranking a smaller weight above a larger one.
 - **Knockout question**: a yes-or-no question about a hard requirement, with the answer that does not meet it. What a failed answer does is decided with applications.
 - **Scorecard template**: the attributes interviewers rate for a job, each optionally linked to a criterion.
 - **Legal guardrail**: the deterministic check of a job against its Country Pack's phrase rules and pay transparency rule.
