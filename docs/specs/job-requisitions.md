@@ -1,6 +1,6 @@
 # Job Requisitions, Headcount Approval Gates, and the AI Job Architect
 
-- **Status:** Draft (revision 2). Slices S1 and S5 are ready to file. S2, S3, S4, S6, and S7 build on the architecture decisions A1 to A5 (§11.2), answered in ADR 0005, and are filed once it is merged. The Board questions Q1 and Q2 (§11.1) have a recommended answer that this draft already follows; a different answer changes only the criteria named there.
+- **Status:** Draft (revision 3). Slices S1 and S5 are ready to file. S2, S3, S4, S6, and S7 build on the architecture decisions A1 to A5 (§11.2), answered in ADR 0005, and are filed once it is merged. The Board answered Q1 and Q2 (§11.1) with option A, which this spec follows.
 - **Edition:** Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`) for every requirement (§8). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
 - **Epic:** ATS-003. Depends on ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003), ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADR 0004), and ATS-000 (`docs/specs/shared-core-infrastructure.md`).
 
@@ -250,7 +250,7 @@ S3 adds `jobs.approve` to the role matrix in `ats-core`, the multi-tenant spec's
 - **Ready to submit** means all of: a title, a non-empty description, a `contract_type` of the job's pack, at least one criterion with weights summing to 100, at least one `open` opening, a complete salary or none, and no `block` finding. `job-not-ready` lists every missing item at once, each with a pointer and a code (for example `/contract_type` `job.contract_type_required`, `/salary` `compliance.us.pay.range_required`).
 - **Submit** writes a `job_approvals` row with the headcount, the pay, `rules_version`, and the `warn` rule IDs.
 - **Approve** runs the readiness check again, then records the decision, sets `opened_at`, and opens the job. **Reject** needs a comment and returns the job to `draft` with the comment visible in the approvals list. **Withdraw** marks the row `withdrawn`.
-- **Separation of duties (Q1, recommended answer A).** The approver must be a different user from the one who submitted the pending approval; otherwise `403 self-approval-not-allowed`. An organization `owner` is the one exception: an owner may approve their own submission, and the decision is recorded with `self_approved: true` in the approvals list and in `audit_logs`, so a one-person organization is never stuck.
+- **Separation of duties (Q1, answer A).** The approver must be a different user from the one who submitted the pending approval; otherwise `403 self-approval-not-allowed`. An organization `owner` is the one exception: an owner may approve their own submission, and the decision is recorded with `self_approved: true` in the approvals list and in `audit_logs`, so a one-person organization is never stuck.
 - **Races.** Every transition is a conditional change of the current status, so of two concurrent approvals, or an approval racing a withdrawal, exactly one succeeds and the other gets `409 job-state-conflict` (test).
 - **Audit.** Each transition writes one `audit_logs` row (consent and privacy spec §5.5) with `subject: { kind: "job", id }`: `job.created`, `job.submitted`, `job.withdrawn`, `job.approved`, `job.rejected`, `job.unpublished`, `job.closed`. Details are IDs, statuses, the headcount, `rules_version`, rule IDs, and `self_approved`; never the comment or any job text.
 
@@ -318,7 +318,7 @@ Each slice is one ticket and one pull request. Order: **S1 → (S2, S5) → (S3,
 | :--- | :--- | :--- |
 | S1 Job drafts API, openings, contract types, weights | ATS-001 S3, ATS-001 S4, ATS-002 S3 (merged) | — |
 | S2 Legal guardrail | S1 | ADR: A4 |
-| S3 Approval gate, openings state machine, public job API | S2, ATS-002 S3 (merged), ATS-001 S8a | ADR: A1, A2; Board Q1 |
+| S3 Approval gate, openings state machine, public job API | S2, ATS-002 S3 (merged), ATS-001 S8a | ADR: A1, A2 |
 | S4 AI Job Architect API | S2, ATS-001 S9a (merged), ATS-002 S3 (merged) | ADR: A3, A5 |
 | S5 Jobs list and job editor pages | S1, ATS-001 S5 (merged) | — |
 | S6 Compliance panel, approval, openings, and public job pages | S3, S5 | its upstream tickets |
@@ -353,7 +353,7 @@ Depends on: S1. Waits for: ADR 0005 to merge (A4: rule files and matching).
 
 ### S3. Approval gate, openings state machine, and public job API (backend; full gate)
 
-Depends on: S2, ATS-002 S3 (`audit_logs`, merged), ATS-001 S8a (API keys, for criterion 3). Waits for: ADR 0005 to merge (A1: where the gate is enforced; A2: public reads without `AuthContext`), and Board Q1.
+Depends on: S2, ATS-002 S3 (`audit_logs`, merged), ATS-001 S8a (API keys, for criterion 3). Waits for: ADR 0005 to merge (A1: where the gate is enforced; A2: public reads without `AuthContext`).
 
 1. Migration adds `job_approvals` (§5.4) under forced row-level security with its partial unique index; the operations of §7.4 and §7.5 with the readiness check, the races, and `audit_logs` rows of §7.4 and §7.5.
 2. `jobs.approve` joins the role matrix (§7.2) with the snapshot, `GET /v1/roles`, and the multi-tenant spec's §6.2 table updated.
@@ -431,10 +431,10 @@ Gate mode: every slice runs the full gate. A slice without pages still changes `
 
 ### 11.1 Board questions
 
-| ID | Question | Options | Recommendation | Changes |
+| ID | Question | Options | Board answer | Criteria it sets |
 | :--- | :--- | :--- | :--- | :--- |
-| Q1 | May the person who submitted a job also approve it? | **A.** No, except an organization owner, whose self-approval is recorded as such. **B.** No, never (a one-person organization cannot open a job). **C.** Yes, for anyone with `jobs.approve`. | **A**: a real second pair of eyes wherever there are two people, without locking out a founder alone in the product. This draft follows A. | S3 criterion 4, S6 criterion 5 |
-| Q2 | Which job languages does this epic support? | **A.** `en-US` and `pt-BR`, the two locales Talvoro ships, each with guardrail phrase rules and test vectors. **B.** Also `de-DE`, `fr-FR`, and `es-ES` for EU jobs, each with its own rules and vectors, reviewed by a native speaker. | **A**: the guardrail is only as good as its rules, and a language without rules would publish unchecked text. A later pack change adds languages. This draft follows A. | `jobs.language` values; S2 criteria 2 and 4 |
+| Q1 | May the person who submitted a job also approve it? | **A.** No, except an organization owner, whose self-approval is recorded as such. **B.** No, never (a one-person organization cannot open a job). **C.** Yes, for anyone with `jobs.approve`. | **A** (answered): a real second pair of eyes wherever there are two people, without locking out a founder alone in the product. | S3 criterion 4, S6 criterion 5 |
+| Q2 | Which job languages does this epic support? | **A.** `en-US` and `pt-BR`, the two locales Talvoro ships, each with guardrail phrase rules and test vectors. **B.** Also `de-DE`, `fr-FR`, and `es-ES` for EU jobs, each with its own rules and vectors, reviewed by a native speaker. | **A** (answered): the guardrail is only as good as its rules, and a language without rules would publish unchecked text. A later Country Pack change adds a language once a native speaker has reviewed its rules. | `jobs.language` values; S2 criteria 2 and 4 |
 
 ### 11.2 Architecture decisions for the CTO (ADR)
 
