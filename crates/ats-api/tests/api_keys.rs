@@ -419,6 +419,62 @@ async fn an_admin_key_cannot_manage_keys_or_llm_credentials() {
     assert_eq!(unit.status, 201, "{}", unit.text);
 }
 
+/// ADR 0004: an API key never verifies the AI audit chain, whatever its grant, even one an owner
+/// created. A refused key does not use up the organization's five runs an hour either.
+#[tokio::test]
+async fn no_key_verifies_the_ai_audit_chain() {
+    let app = AuthApp::new().await;
+    let acme = org(&app, "acme-verify-key").await;
+    let (_, admin_key) = created(
+        &app,
+        &acme.owner_token,
+        json!({ "name": "Admin", "grant": { "role": "admin" } }),
+    )
+    .await;
+    let (_, unit_key) = created(
+        &app,
+        &acme.owner_token,
+        json!({
+            "name": "Unit",
+            "grant": { "role": "hiring_manager", "business_unit_id": acme.unit },
+        }),
+    )
+    .await;
+    for _ in 0..3 {
+        for key in [&admin_key, &unit_key] {
+            let refused = with_key(&app, "POST", "/v1/ai-audit-logs/verify", key, None).await;
+            assert_eq!(refused.status, 403, "{}", refused.text);
+            assert_eq!(refused.json()["type"], "urn:talvoro:problem:forbidden");
+        }
+    }
+    let verified = |rows: Vec<String>| {
+        rows.iter()
+            .filter(|row| row.contains("ai_audit.chain_verified"))
+            .count()
+    };
+    assert_eq!(
+        verified(testing::snapshot(&app.pool, "audit_logs").await),
+        0,
+        "a refused key records no run"
+    );
+    // The owner still has all five runs of the hour.
+    for _ in 0..5 {
+        let run = call(
+            &app.router,
+            "POST",
+            "/v1/ai-audit-logs/verify",
+            &acme.owner_token,
+            None,
+        )
+        .await;
+        assert_eq!(run.status, 200, "{}", run.text);
+    }
+    assert_eq!(
+        verified(testing::snapshot(&app.pool, "audit_logs").await),
+        5
+    );
+}
+
 #[tokio::test]
 async fn a_business_unit_key_sees_only_its_unit() {
     let app = AuthApp::new().await;
