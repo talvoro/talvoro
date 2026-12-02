@@ -121,7 +121,7 @@ struct Subject {
 impl Harness {
     async fn apply(&self, s: &Subject, model: &mut Model, change: Change) {
         let now = self.clock.now();
-        let mut append = |action, version, expires_at| {
+        let append = |action, version, expires_at| {
             append_consent(
                 &self.pool,
                 s.org,

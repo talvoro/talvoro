@@ -167,8 +167,8 @@ impl ScoringFeature {
             Err(other) => return Err(other.into()),
         };
         let input = ai_inputs::profile(&mut tx, &proof).await?;
+        // The proof ends with this transaction; only the ticket crosses to the call.
         let ticket = proof.ticket();
-        drop(proof);
         tx.commit().await?;
 
         // 2. The call, outside any transaction.
