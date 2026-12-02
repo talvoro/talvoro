@@ -16,6 +16,7 @@
 //!   one.
 
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use uuid::Uuid;
 
 use crate::db::DbError;
 use crate::ids::OrganizationId;
@@ -38,10 +39,14 @@ impl TenantScope {
 }
 
 /// A database transaction bound to one organization.
+///
+/// Each one gets a random identity when it begins, so a value bound to one transaction (a
+/// [`crate::privacy::guard::ConsentProof`]) is refused by every other (ADR 0004 §2).
 #[derive(Debug)]
 pub struct TenantTx {
     tx: Transaction<'static, Postgres>,
     organization_id: OrganizationId,
+    identity: Uuid,
 }
 
 impl TenantTx {
@@ -55,6 +60,7 @@ impl TenantTx {
         Ok(Self {
             tx,
             organization_id: scope.organization_id,
+            identity: Uuid::new_v4(),
         })
     }
 
@@ -69,6 +75,11 @@ impl TenantTx {
 
     pub(crate) fn conn(&mut self) -> &mut PgConnection {
         &mut self.tx
+    }
+
+    /// The random identity this transaction got when it began.
+    pub(crate) fn identity(&self) -> Uuid {
+        self.identity
     }
 }
 

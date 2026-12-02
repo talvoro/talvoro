@@ -1,0 +1,204 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link, useNavigate } from "@tanstack/react-router";
+
+import { FileText } from "lucide-react";
+import { useTranslation } from "react-i18next";
+
+import { AuthNotice } from "@/components/auth/auth-card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  type ConsentDecisionAction,
+  type ConsentPurpose,
+  type ConsentReceipt,
+  type ConsentStatus,
+  decideConsent,
+  endPortalSession,
+  isNoticeChanged,
+  isSignedOutOfPortal,
+  PORTAL_ME_QUERY_KEY,
+  type PortalConsentState,
+  type PortalMe,
+  type PortalNotice,
+  portalReceiptQueryKey,
+} from "@/lib/portal";
+
+import { NoticeText } from "./notice-text";
+import { MONO_CLASSES, USER_CONTENT, useFormatDate } from "./portal-format";
+
+const STATUS_CLASSES: Record<ConsentStatus, string> = {
+  active: "bg-signal-subtle text-signal-foreground border-transparent",
+  withdrawn: "border-border text-foreground",
+  expired: "border-border text-foreground",
+  none: "border-border text-muted-foreground",
+};
+
+/**
+ * One consent purpose in the portal (spec §7.4, §9 S4 AC 2): its notice, its status, and one
+ * action. Granting sends the version and hash of the notice shown here; withdrawing is one click
+ * too, with no reason asked. A notice that changed since the page loaded is reloaded, and the
+ * candidate grants again after reading it.
+ */
+export function ConsentCard({
+  organizationSlug,
+  purpose,
+  state,
+  notice,
+  noticeLocale,
+}: {
+  organizationSlug: string;
+  purpose: ConsentPurpose;
+  state: PortalConsentState;
+  notice: PortalNotice;
+  noticeLocale: string;
+}) {
+  const { t } = useTranslation();
+  const formatDate = useFormatDate();
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const mutation = useMutation({
+    mutationFn: (action: ConsentDecisionAction) => decideConsent(purpose, action, notice),
+    onSuccess: (result) => {
+      const receipt = result.receipt ?? null;
+      if (receipt) {
+        queryClient.setQueryData<ConsentReceipt>(portalReceiptQueryKey(receipt.consent_id), receipt);
+      }
+      queryClient.setQueryData<PortalMe>(PORTAL_ME_QUERY_KEY, (me) =>
+        me
+          ? {
+              ...me,
+              consents: {
+                ...me.consents,
+                [purpose]: {
+                  status: result.status,
+                  since: result.since ?? null,
+                  expires_at: result.expires_at ?? null,
+                  receipt_id: receipt?.consent_id ?? state.receipt_id ?? null,
+                },
+              },
+            }
+          : me,
+      );
+    },
+    onError: (error) => {
+      // An ended session: forget what the portal loaded and show the request form with the reason.
+      // Invalidating alone would keep the cached overview on screen and hide the failure.
+      if (isSignedOutOfPortal(error)) {
+        endPortalSession(queryClient);
+        void navigate({
+          to: "/privacy/$organizationSlug",
+          params: { organizationSlug },
+          search: { notice: "session-ended" },
+          replace: true,
+        });
+        return;
+      }
+      // A changed notice: the overview loads again, with the current notice.
+      if (isNoticeChanged(error)) {
+        void queryClient.invalidateQueries({ queryKey: PORTAL_ME_QUERY_KEY });
+      }
+    },
+  });
+
+  const active = state.status === "active";
+  const action: ConsentDecisionAction = active ? "withdraw" : "grant";
+  const title = t(`privacy.purposes.${purpose}.title`);
+  const failure = (() => {
+    if (!mutation.isError || isSignedOutOfPortal(mutation.error)) {
+      return null;
+    }
+    return isNoticeChanged(mutation.error)
+      ? { testId: `consent-notice-changed-${purpose}`, text: t("privacy.consents.noticeChanged") }
+      : { testId: `consent-error-${purpose}`, text: t("privacy.consents.failed") };
+  })();
+
+  return (
+    <article
+      data-testid={`consent-card-${purpose}`}
+      data-status={state.status}
+      aria-labelledby={`consent-${purpose}-title`}
+      className="bg-card text-card-foreground flex flex-col gap-4 rounded-md border p-5"
+    >
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h3 id={`consent-${purpose}-title`} className="font-display text-base font-semibold tracking-tight">
+            {title}
+          </h3>
+          <p className="text-muted-foreground text-sm">{t(`privacy.purposes.${purpose}.summary`)}</p>
+        </div>
+        <Badge
+          variant="outline"
+          className={STATUS_CLASSES[state.status]}
+          data-testid={`consent-status-${purpose}`}
+          data-status={state.status}
+        >
+          {t(`privacy.consents.status.${state.status}`)}
+        </Badge>
+      </header>
+      <NoticeText
+        text={notice.text}
+        lang={noticeLocale}
+        testId={`consent-notice-${purpose}`}
+        label={t("privacy.consents.noticeLabel", { purpose: title })}
+        headingOffset={3}
+      />
+      <dl className="text-muted-foreground flex flex-wrap gap-x-6 gap-y-1 text-xs">
+        <div className="flex items-baseline gap-1.5">
+          <dt>{t("privacy.consents.noticeVersion")}</dt>
+          <dd className={MONO_CLASSES} data-testid={`consent-notice-version-${purpose}`} {...USER_CONTENT}>
+            {notice.version}
+          </dd>
+        </div>
+        {state.since ? (
+          <div className="flex items-baseline gap-1.5">
+            <dt>{t("privacy.consents.since")}</dt>
+            <dd className={MONO_CLASSES} data-testid={`consent-since-${purpose}`} {...USER_CONTENT}>
+              {formatDate(state.since)}
+            </dd>
+          </div>
+        ) : null}
+        {active && state.expires_at ? (
+          <div className="flex items-baseline gap-1.5">
+            <dt>{t("privacy.consents.expires")}</dt>
+            <dd className={MONO_CLASSES} data-testid={`consent-expires-${purpose}`} {...USER_CONTENT}>
+              {formatDate(state.expires_at)}
+            </dd>
+          </div>
+        ) : null}
+      </dl>
+      <div role="alert" aria-live="assertive">
+        {failure ? (
+          <AuthNotice testId={failure.testId} tone="error">
+            <p>{failure.text}</p>
+          </AuthNotice>
+        ) : null}
+      </div>
+      <footer className="flex flex-wrap items-center justify-between gap-3">
+        {state.receipt_id ? (
+          <Link
+            to="/privacy/$organizationSlug/receipts/$consentId"
+            params={{ organizationSlug, consentId: state.receipt_id }}
+            data-testid={`consent-receipt-link-${purpose}`}
+            className="text-foreground focus-visible:ring-ring/50 inline-flex items-center gap-1.5 rounded-sm text-sm font-medium underline-offset-4 outline-hidden hover:underline focus-visible:ring-[3px]"
+          >
+            <FileText size={16} strokeWidth={1.75} aria-hidden="true" />
+            {t("privacy.consents.viewReceipt")}
+          </Link>
+        ) : (
+          <span />
+        )}
+        <Button
+          variant={active ? "outline" : "default"}
+          data-testid={`consent-${action}-${purpose}`}
+          disabled={mutation.isPending}
+          onClick={() => mutation.mutate(action)}
+          aria-describedby={`consent-${purpose}-title`}
+        >
+          {mutation.isPending
+            ? t(active ? "privacy.consents.withdrawing" : "privacy.consents.granting")
+            : t(active ? "privacy.consents.withdraw" : "privacy.consents.grant")}
+        </Button>
+      </footer>
+    </article>
+  );
+}

@@ -25,11 +25,15 @@ import { Route as AuthAcceptInvitationRouteImport } from './routes/auth/accept-i
 import { Route as AuthForgotPasswordRouteImport } from './routes/auth/forgot-password'
 import { Route as AuthResetPasswordRouteImport } from './routes/auth/reset-password'
 import { Route as AuthSignInRouteImport } from './routes/auth/sign-in'
+import { Route as PrivacyOrganizationSlugRouteImport } from './routes/privacy/$organizationSlug'
 import { Route as AppBusinessUnitsBusinessUnitIdRouteImport } from './routes/_app/business-units/$businessUnitId'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
 import { Route as AppSettingsBusinessUnitsRouteImport } from './routes/_app/settings/business-units'
 import { Route as AppSettingsRolesRouteImport } from './routes/_app/settings/roles'
 import { Route as AppSettingsTeamRouteImport } from './routes/_app/settings/team'
+import { Route as PrivacyOrganizationSlugIndexRouteImport } from './routes/privacy/$organizationSlug/index'
+import { Route as PrivacyOrganizationSlugOpenRouteImport } from './routes/privacy/$organizationSlug/open'
+import { Route as PrivacyOrganizationSlugReceiptsConsentIdRouteImport } from './routes/privacy/$organizationSlug/receipts/$consentId'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -110,6 +114,11 @@ const AuthSignInRoute = AuthSignInRouteImport.update({
   path: '/sign-in',
   getParentRoute: () => AuthRoute,
 } as any)
+const PrivacyOrganizationSlugRoute = PrivacyOrganizationSlugRouteImport.update({
+  id: '/privacy/$organizationSlug',
+  path: '/privacy/$organizationSlug',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AppBusinessUnitsBusinessUnitIdRoute =
   AppBusinessUnitsBusinessUnitIdRouteImport.update({
     id: '/business-units/$businessUnitId',
@@ -137,6 +146,24 @@ const AppSettingsTeamRoute = AppSettingsTeamRouteImport.update({
   path: '/team',
   getParentRoute: () => AppSettingsRouteRoute,
 } as any)
+const PrivacyOrganizationSlugIndexRoute =
+  PrivacyOrganizationSlugIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => PrivacyOrganizationSlugRoute,
+  } as any)
+const PrivacyOrganizationSlugOpenRoute =
+  PrivacyOrganizationSlugOpenRouteImport.update({
+    id: '/open',
+    path: '/open',
+    getParentRoute: () => PrivacyOrganizationSlugRoute,
+  } as any)
+const PrivacyOrganizationSlugReceiptsConsentIdRoute =
+  PrivacyOrganizationSlugReceiptsConsentIdRouteImport.update({
+    id: '/receipts/$consentId',
+    path: '/receipts/$consentId',
+    getParentRoute: () => PrivacyOrganizationSlugRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
@@ -153,12 +180,16 @@ export interface FileRoutesByFullPath {
   '/auth/forgot-password': typeof AuthForgotPasswordRoute
   '/auth/reset-password': typeof AuthResetPasswordRoute
   '/auth/sign-in': typeof AuthSignInRoute
+  '/privacy/$organizationSlug': typeof PrivacyOrganizationSlugRouteWithChildren
   '/auth/': typeof AuthIndexRoute
   '/business-units/$businessUnitId': typeof AppBusinessUnitsBusinessUnitIdRoute
   '/settings/business-units': typeof AppSettingsBusinessUnitsRoute
   '/settings/roles': typeof AppSettingsRolesRoute
   '/settings/team': typeof AppSettingsTeamRoute
+  '/privacy/$organizationSlug/open': typeof PrivacyOrganizationSlugOpenRoute
   '/settings/': typeof AppSettingsIndexRoute
+  '/privacy/$organizationSlug/': typeof PrivacyOrganizationSlugIndexRoute
+  '/privacy/$organizationSlug/receipts/$consentId': typeof PrivacyOrganizationSlugReceiptsConsentIdRoute
 }
 export interface FileRoutesByTo {
   '/$': typeof AppSplatRoute
@@ -178,7 +209,10 @@ export interface FileRoutesByTo {
   '/settings/business-units': typeof AppSettingsBusinessUnitsRoute
   '/settings/roles': typeof AppSettingsRolesRoute
   '/settings/team': typeof AppSettingsTeamRoute
+  '/privacy/$organizationSlug/open': typeof PrivacyOrganizationSlugOpenRoute
   '/settings': typeof AppSettingsIndexRoute
+  '/privacy/$organizationSlug': typeof PrivacyOrganizationSlugIndexRoute
+  '/privacy/$organizationSlug/receipts/$consentId': typeof PrivacyOrganizationSlugReceiptsConsentIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -196,13 +230,17 @@ export interface FileRoutesById {
   '/auth/forgot-password': typeof AuthForgotPasswordRoute
   '/auth/reset-password': typeof AuthResetPasswordRoute
   '/auth/sign-in': typeof AuthSignInRoute
+  '/privacy/$organizationSlug': typeof PrivacyOrganizationSlugRouteWithChildren
   '/_app/': typeof AppIndexRoute
   '/auth/': typeof AuthIndexRoute
   '/_app/business-units/$businessUnitId': typeof AppBusinessUnitsBusinessUnitIdRoute
   '/_app/settings/business-units': typeof AppSettingsBusinessUnitsRoute
   '/_app/settings/roles': typeof AppSettingsRolesRoute
   '/_app/settings/team': typeof AppSettingsTeamRoute
+  '/privacy/$organizationSlug/open': typeof PrivacyOrganizationSlugOpenRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
+  '/privacy/$organizationSlug/': typeof PrivacyOrganizationSlugIndexRoute
+  '/privacy/$organizationSlug/receipts/$consentId': typeof PrivacyOrganizationSlugReceiptsConsentIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -221,12 +259,16 @@ export interface FileRouteTypes {
     | '/auth/forgot-password'
     | '/auth/reset-password'
     | '/auth/sign-in'
+    | '/privacy/$organizationSlug'
     | '/auth/'
     | '/business-units/$businessUnitId'
     | '/settings/business-units'
     | '/settings/roles'
     | '/settings/team'
+    | '/privacy/$organizationSlug/open'
     | '/settings/'
+    | '/privacy/$organizationSlug/'
+    | '/privacy/$organizationSlug/receipts/$consentId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/$'
@@ -246,7 +288,10 @@ export interface FileRouteTypes {
     | '/settings/business-units'
     | '/settings/roles'
     | '/settings/team'
+    | '/privacy/$organizationSlug/open'
     | '/settings'
+    | '/privacy/$organizationSlug'
+    | '/privacy/$organizationSlug/receipts/$consentId'
   id:
     | '__root__'
     | '/_app'
@@ -263,18 +308,23 @@ export interface FileRouteTypes {
     | '/auth/forgot-password'
     | '/auth/reset-password'
     | '/auth/sign-in'
+    | '/privacy/$organizationSlug'
     | '/_app/'
     | '/auth/'
     | '/_app/business-units/$businessUnitId'
     | '/_app/settings/business-units'
     | '/_app/settings/roles'
     | '/_app/settings/team'
+    | '/privacy/$organizationSlug/open'
     | '/_app/settings/'
+    | '/privacy/$organizationSlug/'
+    | '/privacy/$organizationSlug/receipts/$consentId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   AuthRoute: typeof AuthRouteWithChildren
+  PrivacyOrganizationSlugRoute: typeof PrivacyOrganizationSlugRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
@@ -391,6 +441,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthSignInRouteImport
       parentRoute: typeof AuthRoute
     }
+    '/privacy/$organizationSlug': {
+      id: '/privacy/$organizationSlug'
+      path: '/privacy/$organizationSlug'
+      fullPath: '/privacy/$organizationSlug'
+      preLoaderRoute: typeof PrivacyOrganizationSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_app/business-units/$businessUnitId': {
       id: '/_app/business-units/$businessUnitId'
       path: '/business-units/$businessUnitId'
@@ -425,6 +482,27 @@ declare module '@tanstack/react-router' {
       fullPath: '/settings/team'
       preLoaderRoute: typeof AppSettingsTeamRouteImport
       parentRoute: typeof AppSettingsRouteRoute
+    }
+    '/privacy/$organizationSlug/': {
+      id: '/privacy/$organizationSlug/'
+      path: '/'
+      fullPath: '/privacy/$organizationSlug/'
+      preLoaderRoute: typeof PrivacyOrganizationSlugIndexRouteImport
+      parentRoute: typeof PrivacyOrganizationSlugRoute
+    }
+    '/privacy/$organizationSlug/open': {
+      id: '/privacy/$organizationSlug/open'
+      path: '/open'
+      fullPath: '/privacy/$organizationSlug/open'
+      preLoaderRoute: typeof PrivacyOrganizationSlugOpenRouteImport
+      parentRoute: typeof PrivacyOrganizationSlugRoute
+    }
+    '/privacy/$organizationSlug/receipts/$consentId': {
+      id: '/privacy/$organizationSlug/receipts/$consentId'
+      path: '/receipts/$consentId'
+      fullPath: '/privacy/$organizationSlug/receipts/$consentId'
+      preLoaderRoute: typeof PrivacyOrganizationSlugReceiptsConsentIdRouteImport
+      parentRoute: typeof PrivacyOrganizationSlugRoute
     }
   }
 }
@@ -492,9 +570,29 @@ const AuthRouteChildren: AuthRouteChildren = {
 
 const AuthRouteWithChildren = AuthRoute._addFileChildren(AuthRouteChildren)
 
+interface PrivacyOrganizationSlugRouteChildren {
+  PrivacyOrganizationSlugOpenRoute: typeof PrivacyOrganizationSlugOpenRoute
+  PrivacyOrganizationSlugIndexRoute: typeof PrivacyOrganizationSlugIndexRoute
+  PrivacyOrganizationSlugReceiptsConsentIdRoute: typeof PrivacyOrganizationSlugReceiptsConsentIdRoute
+}
+
+const PrivacyOrganizationSlugRouteChildren: PrivacyOrganizationSlugRouteChildren =
+  {
+    PrivacyOrganizationSlugOpenRoute: PrivacyOrganizationSlugOpenRoute,
+    PrivacyOrganizationSlugIndexRoute: PrivacyOrganizationSlugIndexRoute,
+    PrivacyOrganizationSlugReceiptsConsentIdRoute:
+      PrivacyOrganizationSlugReceiptsConsentIdRoute,
+  }
+
+const PrivacyOrganizationSlugRouteWithChildren =
+  PrivacyOrganizationSlugRoute._addFileChildren(
+    PrivacyOrganizationSlugRouteChildren,
+  )
+
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   AuthRoute: AuthRouteWithChildren,
+  PrivacyOrganizationSlugRoute: PrivacyOrganizationSlugRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

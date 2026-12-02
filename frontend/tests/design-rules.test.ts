@@ -52,6 +52,19 @@ function isAccentColorUtility(utility: string): boolean {
 /** Spec section 7 rule 7: Signal Teal only on the active nav indicator (focus rings use `--ring`). */
 const SIGNAL_ALLOWED_FILES = ["components/shell/app-sidebar.tsx"];
 
+/**
+ * Signal Teal utilities allowed in one file only, never a hover or focus state. An active consent
+ * is a high-signal state (`BRAND_GUIDELINES.md` §3: "verified consent"; `FRONTEND_GUIDELINES.md`
+ * §3.C): its status badge, and nothing else in that file.
+ */
+const SIGNAL_ALLOWED_UTILITIES: Record<string, readonly string[]> = {
+  "components/privacy/consent-card.tsx": ["bg-signal-subtle", "text-signal-foreground"],
+};
+
+function isSignalUtility(utility: string): boolean {
+  return /-signal(?:-|$|\/)/.test(utility);
+}
+
 function findUtilityViolations(name: string, test: (utility: string) => boolean, files = COMPONENT_FILES): string[] {
   return files.flatMap((path) =>
     readSource(path)
@@ -133,9 +146,21 @@ describe("design rules", () => {
     const signalFiles = COMPONENT_FILES.filter(
       (path) => !SIGNAL_ALLOWED_FILES.some((allowed) => path.endsWith(allowed)),
     );
-    expect(findUtilityViolations("signal color", (utility) => /-signal(?:-|$|\/)/.test(utility), signalFiles)).toEqual(
-      [],
+    const strictFiles = signalFiles.filter(
+      (path) => !Object.keys(SIGNAL_ALLOWED_UTILITIES).some((allowed) => path.endsWith(allowed)),
     );
+    expect(findUtilityViolations("signal color", isSignalUtility, strictFiles)).toEqual([]);
+    for (const [file, allowed] of Object.entries(SIGNAL_ALLOWED_UTILITIES)) {
+      const files = COMPONENT_FILES.filter((path) => path.endsWith(file));
+      expect(files).toHaveLength(1);
+      expect(
+        findUtilityViolations(
+          "signal color",
+          (utility) => isSignalUtility(utility) && !allowed.includes(utility),
+          files,
+        ),
+      ).toEqual([]);
+    }
   });
 
   it("detect shadow, accent, and icon violations", () => {
@@ -164,6 +189,8 @@ const USER_CONTENT_FILES = [
   "src/components/business-units/active-unit-card.tsx",
   "src/components/business-units/business-unit-page.tsx",
   "src/components/business-units/business-units-page.tsx",
+  "src/components/privacy/notice-text.tsx",
+  "src/components/privacy/portal-format.ts",
   "src/components/roles/roles-page.tsx",
   "src/components/shell/business-unit-switcher.tsx",
   "src/components/shell/user-menu.tsx",

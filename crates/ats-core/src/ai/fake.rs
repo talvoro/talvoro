@@ -2,7 +2,9 @@
 //! and no key.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::Notify;
 
 use serde_json::{Map, Value};
 
@@ -30,6 +32,25 @@ pub enum FakeStep {
     FailBilled(LlmError, TokenUsage),
     /// Never answer, so the gateway's request timeout fires.
     Hang,
+    /// Signal `started` when the request arrives, then answer with this raw output text once
+    /// the test signals `release`. A test changes state while the call is in flight on these
+    /// signals, never on a timer.
+    Gated {
+        output: String,
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    },
+}
+
+/// What the fake does with one request.
+enum Answer {
+    Ready(Result<(String, Option<TokenUsage>), ProviderError>),
+    Hang,
+    Gated {
+        output: String,
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    },
 }
 
 /// A deterministic provider.
@@ -113,19 +134,27 @@ impl FakeProvider {
         self.state.lock().expect("fake provider lock")
     }
 
-    /// The answer to `request` with its scripted usage, or `None` for a scripted hang.
-    fn answer(
-        &self,
-        request: &ProviderRequest,
-    ) -> Option<Result<(String, Option<TokenUsage>), ProviderError>> {
+    /// What to do with `request`: its answer with its scripted usage, a hang, or a gated answer.
+    fn answer(&self, request: &ProviderRequest) -> Answer {
         let mut state = self.lock();
         state.requests.push(request.clone());
-        Some(match state.completions.pop_front() {
+        Answer::Ready(match state.completions.pop_front() {
             Some(FakeStep::Respond(output)) => Ok((output, None)),
             Some(FakeStep::RespondBilled(output, usage)) => Ok((output, Some(usage))),
             Some(FakeStep::Fail(error)) => Err(error.into()),
             Some(FakeStep::FailBilled(error, billed)) => Err(ProviderError::billed(error, billed)),
-            Some(FakeStep::Hang) => return None,
+            Some(FakeStep::Hang) => return Answer::Hang,
+            Some(FakeStep::Gated {
+                output,
+                started,
+                release,
+            }) => {
+                return Answer::Gated {
+                    output,
+                    started,
+                    release,
+                };
+            }
             None => {
                 let value = state
                     .responses
@@ -149,10 +178,19 @@ impl LlmProvider for FakeProvider {
         request: &'a ProviderRequest,
     ) -> BoxFuture<'a, Result<ProviderResponse, ProviderError>> {
         Box::pin(async move {
-            let Some(answer) = self.answer(request) else {
-                return std::future::pending().await;
+            let (output, usage) = match self.answer(request) {
+                Answer::Ready(answer) => answer?,
+                Answer::Hang => return std::future::pending().await,
+                Answer::Gated {
+                    output,
+                    started,
+                    release,
+                } => {
+                    started.notify_one();
+                    release.notified().await;
+                    (output, None)
+                }
             };
-            let (output, usage) = answer?;
             let input_chars =
                 request.instructions.chars().count() + request.content.chars().count();
             Ok(ProviderResponse {

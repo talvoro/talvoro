@@ -1,12 +1,14 @@
 //! Test helpers: throwaway PostgreSQL databases, tenant fixtures, the Mailpit harness, and the S3
 //! test bucket. Enabled with the `test-support` feature.
 
+pub mod ai_feature;
 pub mod api_keys;
 pub mod mailpit;
 pub mod s3;
 pub mod spec_matrix;
 mod tenancy;
 
+pub(crate) use ai_feature::raised_min_notice_version;
 pub use tenancy::explicit_tenant_filter_removed;
 pub(crate) use tenancy::record_query;
 pub use tenancy::{

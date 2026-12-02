@@ -302,3 +302,36 @@ proptest! {
         }
     }
 }
+
+/// Decision B4 (consent and privacy spec §7.10): no API key role carries `privacy.manage`, in
+/// the role matrix itself (`GET /v1/roles` lists no key grant for it) and in what a key holds,
+/// so AI audit chain verification and erasure are never open to an API key.
+#[test]
+fn no_api_key_role_carries_privacy_manage() {
+    let manage = Permission::Organization(OrgPermission::PrivacyManage);
+    assert!(
+        api_key_grants(manage).is_empty(),
+        "{:?}",
+        api_key_grants(manage)
+    );
+    let row = MATRIX
+        .iter()
+        .find(|row| row.permission == manage)
+        .expect("privacy.manage is in the matrix");
+    assert!(api_key_grants(row.permission).is_empty());
+    assert!(
+        !Permissions::for_api_key(&ApiKeyGrant::OrganizationAdmin)
+            .has(OrgPermission::PrivacyManage)
+    );
+    // `privacy.read` is the one an admin key does carry: verification needs more than it.
+    assert!(
+        Permissions::for_api_key(&ApiKeyGrant::OrganizationAdmin).has(OrgPermission::PrivacyRead)
+    );
+    for role in BusinessUnitRole::ALL {
+        let key = Permissions::for_api_key(&ApiKeyGrant::BusinessUnit {
+            business_unit_id: BusinessUnitId::new(),
+            role,
+        });
+        assert!(!key.has(OrgPermission::PrivacyManage), "{role:?}");
+    }
+}

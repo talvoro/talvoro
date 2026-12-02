@@ -274,6 +274,19 @@ fn requirement(
             "/v1/audit-logs",
             None,
         ),
+        ("get", "/v1/ai-audit-logs") => (
+            Organization(OrgPermission::PrivacyRead),
+            "GET",
+            "/v1/ai-audit-logs",
+            None,
+        ),
+        // Decision B4: `privacy.manage`, never `privacy.read` alone.
+        ("post", "/v1/ai-audit-logs/verify") => (
+            Organization(OrgPermission::PrivacyManage),
+            "POST",
+            "/v1/ai-audit-logs/verify",
+            None,
+        ),
         ("get", "/v1/llm-credentials") => (
             Organization(OrgPermission::LlmCredentialsManage),
             "GET",

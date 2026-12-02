@@ -1,0 +1,28 @@
+{
+  "description": "Chain version 1 (talvoro.ai-audit.v1) test vector: a fixed ai_scoring_audit_logs row, its canonical encoding, and its row_hash = SHA-256(prev_hash || encoding). Computed independently of the Rust implementation. See crates/ats-core/src/privacy/ai_audit/chain.rs.",
+  "row": {
+    "id": "0b7d1c2e-3f40-4a51-8b62-7c83d94ea5f6",
+    "organization_id": "11111111-2222-4333-8444-555555555555",
+    "business_unit_id": "66666666-7777-4888-9999-aaaaaaaaaaaa",
+    "candidate_id": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+    "purpose": "ai_scoring",
+    "consent_id": "01234567-89ab-4cde-8f01-23456789abcd",
+    "feature": "resume.score",
+    "llm_purpose": "resume.score",
+    "provider": "anthropic",
+    "model": "model-2026-11",
+    "prompt_version": "3",
+    "weights": "{\"criteria\":[{\"name\":\"rust\",\"weight\":3},{\"name\":\"postgres\",\"weight\":2}]}",
+    "input_digest_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "payload_digest_hex": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0",
+    "usage_record_id": "fedcba98-7654-4321-8fed-cba987654321",
+    "request_id": "9f8e7d6c-5b4a-4398-8786-756463524130",
+    "occurred_at": "2026-12-07T10:15:30.123456Z",
+    "occurred_at_micros": 1796638530123456,
+    "chain_version": 1,
+    "chain_seq": 42,
+    "prev_hash_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+  },
+  "encoding_hex": "74616c766f726f2e61692d61756469742e7631000000100b7d1c2e3f404a518b627c83d94ea5f600000010111111112222433384445555555555550000001066666666777748889999aaaaaaaaaaaa00000010bbbbbbbbcccc4ddd8eeeffffffffffff0000000a61695f73636f72696e67000000100123456789ab4cde8f0123456789abcd0000000c726573756d652e73636f72650000000c726573756d652e73636f726500000009616e7468726f7069630000000d6d6f64656c2d323032362d31310000000133000000487b226372697465726961223a5b7b226e616d65223a2272757374222c22776569676874223a337d2c7b226e616d65223a22706f737467726573222c22776569676874223a327d5d7d00000020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f00000020fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e000000010fedcba98765443218fedcba9876543210000002439663865376436632d356234612d343339382d383738362d37353634363335323431333000000008000662088160b6c000000008000000000000000100000008000000000000002a",
+  "row_hash_hex": "7e4d46c4c64d3e9080f0929a58d7e0bb6f1aab408b7536ba1425cb9bc6ce6bb6"
+}

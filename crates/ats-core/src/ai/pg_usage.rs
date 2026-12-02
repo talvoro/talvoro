@@ -206,7 +206,7 @@ impl UsageStore for PgUsageStore {
         Box::pin(async move {
             let occurred_micros = record.occurred_at.as_microsecond();
             sqlx::query(INSERT_RECORD)
-                .bind(Uuid::new_v4())
+                .bind(record.id)
                 .bind(record.organization_id)
                 .bind(record.purpose)
                 .bind(record.operation.as_str())
