@@ -36,8 +36,9 @@ enum Requirement {
 
 /// The permission each documented operation checks, as spec §7.3 to §7.8 (and consent and
 /// privacy spec §7.1) list them, and the request to make: on the caller's unit `{u}`, a candidate
-/// `{c}` of that unit, a member user `{target}`, and pending member invitations `{inv}` (resent)
-/// and `{revoked}` of the caller's organization; `{k}` is unique per request.
+/// `{c}` of that unit, a member user `{target}`, pending member invitations `{inv}` (resent)
+/// and `{revoked}`, and an API key `{key}` of the caller's organization; `{k}` is unique per
+/// request.
 fn requirement(
     method: &str,
     path: &str,
@@ -291,6 +292,24 @@ fn requirement(
             "/v1/llm-credentials",
             None,
         ),
+        ("get", "/v1/api-keys") => (
+            Organization(OrgPermission::ApiKeysManage),
+            "GET",
+            "/v1/api-keys",
+            None,
+        ),
+        ("post", "/v1/api-keys") => (
+            Organization(OrgPermission::ApiKeysManage),
+            "POST",
+            "/v1/api-keys",
+            Some(json!({ "name": "{k}", "grant": { "role": "admin" } })),
+        ),
+        ("delete", "/v1/api-keys/{api_key_id}") => (
+            Organization(OrgPermission::ApiKeysManage),
+            "DELETE",
+            "/v1/api-keys/{key}",
+            None,
+        ),
         _ => return None,
     })
 }
@@ -394,6 +413,17 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
     .await
     .expect("store LLM credentials");
     tx.commit().await.expect("commit");
+    // An API key the revocation acts on (ATS-001 S8a).
+    let key = ats_core::testing::api_keys::insert_api_key(
+        &app.pool,
+        tenant.id,
+        tenant.users[0].id,
+        &format!("matrix-{n}"),
+        ats_core::auth::permissions::ApiKeyGrant::OrganizationAdmin,
+        common::start_time(),
+        None,
+    )
+    .await;
 
     for (i, (method, path)) in documented_operations().into_iter().enumerate() {
         let (needs, verb, uri, body) = requirement(method, &path).expect("a requirement");
@@ -402,7 +432,8 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
             .replace("{c}", &candidate.to_string())
             .replace("{target}", &target.to_string())
             .replace("{inv}", &invitations[0])
-            .replace("{revoked}", &invitations[1]);
+            .replace("{revoked}", &invitations[1])
+            .replace("{key}", &key.id.to_string());
         let body = body.map(|body| {
             let text = body
                 .to_string()

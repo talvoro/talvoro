@@ -31,7 +31,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::app::AppState;
-use crate::auth::{AuthContext, Principal, session_cookie};
+use crate::auth::{AuthContext, NoBearer, session_cookie};
 use crate::emails;
 use crate::error::{ApiError, ApiJson, FieldError, ProblemDetails};
 use crate::request_id::RequestId;
@@ -164,10 +164,10 @@ fn body(invitation: Invitation, now: Timestamp) -> InvitationBody {
     }
 }
 
+/// The inviter: the signed-in user, or for an organization-wide API key the user who created it
+/// (an invitation names a user who sent it).
 fn caller_id(ctx: &AuthContext) -> ats_core::ids::UserId {
-    match ctx.principal {
-        Principal::User { user_id, .. } => user_id,
-    }
+    ctx.responsible_user()
 }
 
 /// The sender and the public origin an invitation email needs. Without either, nothing can be
@@ -516,6 +516,7 @@ pub async fn look_up_invitation(
             headers(("Set-Cookie" = String, description = "The `__Host-talvoro_session` cookie.")),
         ),
         (status = 400, description = "Invalid Token: the link is unknown, expired, accepted, revoked, or replaced by a newer one.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Unauthenticated: the request carries an `Authorization` header, so it signs nothing in. Nothing changes and the invitation still works.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin. Nothing changes and the invitation still works.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Conflict: a user of this organization has had this email address since the invitation was sent.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation Failed. Codes: `display_name.invalid_length`, `display_name.control_characters`, `password.too_short`, `password.too_long`, `password.equals_email`; or a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
@@ -524,6 +525,7 @@ pub async fn look_up_invitation(
 pub async fn accept_invitation(
     State(state): State<AppState>,
     request_id: Option<Extension<RequestId>>,
+    _: NoBearer,
     ApiJson(request): ApiJson<AcceptInvitation>,
 ) -> Result<Response, ApiError> {
     let trace_id = trace_id(&request_id);

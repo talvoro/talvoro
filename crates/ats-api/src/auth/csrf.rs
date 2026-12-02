@@ -3,9 +3,13 @@
 //! Every `POST`, `PUT`, `PATCH`, and `DELETE` that does not carry a Bearer key, signed in or not,
 //! must carry exactly one `Origin` header equal to `PUBLIC_ORIGIN`; otherwise it gets
 //! `403 csrf-rejected` before its handler runs. This covers the public sign-in route, so login
-//! CSRF is blocked too. Bearer requests carry no ambient credential and skip the check. The
-//! layer wraps matched routes only and checks only methods a route serves (every route is in
-//! the OpenAPI document), so an unknown route is still `404` and a wrong method `405`.
+//! CSRF is blocked too. A request that a Bearer API key **actually authenticates**, and that
+//! carries no Talvoro cookie, holds no ambient credential and skips the check (ADR 0003 §3): a
+//! mere `Authorization: Bearer …` header, a key that does not authenticate, or a key sent with a
+//! session or portal cookie still needs the `Origin`. The key's principal is kept in the
+//! request's extensions, so the handler's `AuthContext` does not look it up again. The layer
+//! wraps matched routes only and checks only methods a route serves (every route is in the
+//! OpenAPI document), so an unknown route is still `404` and a wrong method `405`.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -16,27 +20,57 @@ use axum::http::{HeaderMap, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use ats_core::auth::api_keys::ApiKeyPrincipal;
+
 use crate::app::AppState;
+use crate::auth::portal::PORTAL_COOKIE;
+use crate::auth::{AuthenticatedKey, authenticate_bearer, cookie_named, has_session_cookie};
 use crate::error::ApiError;
 
-/// Rejects an unsafe request without a Bearer key whose `Origin` is not `PUBLIC_ORIGIN`.
+/// Rejects an unsafe request that no Bearer key authenticates and whose `Origin` is not
+/// `PUBLIC_ORIGIN`.
 pub async fn require_origin(
     State(state): State<AppState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     let unsafe_method = matches!(
         *request.method(),
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     );
-    if unsafe_method
-        && serves(&request)
-        && !has_bearer(request.headers())
-        && !origin_matches(request.headers(), state.auth.public_origin.as_deref())
-    {
-        return ApiError::CsrfRejected.into_response();
+    if unsafe_method && serves(&request) {
+        let key = match authenticated_key(request.headers(), &state).await {
+            Ok(key) => key,
+            Err(err) => return err.into_response(),
+        };
+        match key {
+            Some(key) => {
+                request.extensions_mut().insert(AuthenticatedKey(key));
+            }
+            None if !origin_matches(request.headers(), state.auth.public_origin.as_deref()) => {
+                return ApiError::CsrfRejected.into_response();
+            }
+            None => {}
+        }
     }
     next.run(request).await
+}
+
+/// The API key that authenticates a request carrying no Talvoro cookie; `None` for every other
+/// request, including one whose Bearer key does not authenticate. Only a database failure is an
+/// error.
+async fn authenticated_key(
+    headers: &HeaderMap,
+    state: &AppState,
+) -> Result<Option<ApiKeyPrincipal>, ApiError> {
+    if !has_bearer(headers) || has_session_cookie(headers) || cookie_named(headers, PORTAL_COOKIE) {
+        return Ok(None);
+    }
+    match authenticate_bearer(headers, state).await {
+        Ok(key) => Ok(key),
+        Err(ApiError::Unauthenticated) => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 /// Whether the matched route serves the request's method, according to the OpenAPI document.

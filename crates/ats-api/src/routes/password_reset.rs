@@ -287,7 +287,8 @@ pub async fn change_password(
     ApiJson(request): ApiJson<PasswordChange>,
 ) -> Result<StatusCode, ApiError> {
     let trace_id = trace_id(&request_id);
-    let session = *ctx.session();
+    // An API key has no password.
+    let session = *ctx.session().ok_or(ApiError::Forbidden)?;
     let mut tx = ctx.tenant_tx().await?;
     let organization = repo::organizations::current(&mut tx)
         .await?

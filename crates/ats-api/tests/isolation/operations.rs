@@ -38,6 +38,14 @@
 //! portal session: with the other organization's IDs (a candidate's ledger row among them) where
 //! an operation takes one, `404` and no row changes; otherwise no row of another organization
 //! changes, and no response names another organization's ID.
+//!
+//! Since ATS-001 S8a (AC 5) the digest compares rows of `api_keys` too, every key operation is
+//! called with the other organization's IDs (as the key to revoke, and as the unit of a key's
+//! grant), and each case repeats every operation as **API key principals** of the caller's
+//! organization, an organization-wide `admin` key or a business unit key, sent as
+//! `Authorization: Bearer` without an `Origin`: with the same foreign IDs, one of the other
+//! organization's keys among them, the same rules hold. Key cases run on every fourth generated
+//! case, alternating the two kinds of key, to keep the property's time bounded.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -459,6 +467,31 @@ fn plans(
         ("delete", "/v1/llm-credentials") => {
             vec![Plan::own("DELETE", "/v1/llm-credentials", None)]
         }
+        ("get", "/v1/api-keys") => vec![Plan::own("GET", "/v1/api-keys", None)],
+        // Every foreign ID as the unit of a key's grant: `404`; an admin key of the caller's own
+        // organization: only it changes.
+        ("post", "/v1/api-keys") => {
+            let mut plans: Vec<Plan> = foreign_ids(target)
+                .into_iter()
+                .map(|unit| {
+                    Plan::foreign(
+                        "POST",
+                        "/v1/api-keys",
+                        Some(json!({
+                            "name": format!("Foreign {n}"),
+                            "grant": { "role": "recruiter", "business_unit_id": unit },
+                        })),
+                    )
+                })
+                .collect();
+            plans.push(Plan::own(
+                "POST",
+                "/v1/api-keys",
+                Some(json!({ "name": format!("Own {n} {email}"), "grant": { "role": "admin" } })),
+            ));
+            plans
+        }
+        ("delete", "/v1/api-keys/{api_key_id}") => under("/v1/api-keys", "DELETE", "", None),
         _ => return None,
     };
     Some(plans)
@@ -643,6 +676,176 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
     run_portal_case(app, own, target, others, n).await;
 }
 
+/// One generated case in this many also runs [`run_key_case`], alternately with an admin key
+/// and a business unit key: each key case creates its own organizations and repeats every
+/// operation, so running it on every case would more than double the property's time while the
+/// database grows.
+const KEY_CASE_EVERY: u32 = 4;
+
+/// Calls every operation as API key principals of one organization of `case` (ATS-001 S8a
+/// AC 5), on organizations generated as [`run_case`] generates them: an organization-wide
+/// `admin` key, or a key with a business unit role in one of its units. Each request carries
+/// `Authorization: Bearer` and no `Origin`. The other organization holds a key too, whose ID is
+/// among the foreign IDs.
+async fn run_key_case(app: &AuthApp, case: &Case, n: u32) {
+    use ats_core::auth::permissions::{ApiKeyGrant, BusinessUnitRole};
+    use ats_core::testing::api_keys::insert_api_key;
+
+    let mut tenants = Vec::new();
+    for spec in &case.tenants {
+        tenants.push(world::create(&app.pool, spec).await);
+    }
+    for tenant in &tenants {
+        store_llm_credentials(&app.pool, tenant).await;
+    }
+    let own_index = case.caller.0 % tenants.len();
+    let target_index = (own_index + 1 + case.target % (tenants.len() - 1)) % tenants.len();
+    let own = &tenants[own_index];
+    let target = &tenants[target_index];
+    let mut others: BTreeSet<String> = tenants
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != own_index)
+        .flat_map(|(_, tenant)| tenant.ids())
+        .collect();
+
+    let now = common::start_time();
+    let foreign_key = insert_api_key(
+        &app.pool,
+        target.id,
+        target.users[0].id,
+        &format!("foreign-{n}"),
+        ApiKeyGrant::OrganizationAdmin,
+        now,
+        None,
+    )
+    .await;
+    others.insert(foreign_key.id.to_string());
+    others.insert(foreign_key.token.display_prefix());
+
+    let unit = &own.units[n as usize % own.units.len()];
+    let role = BusinessUnitRole::ALL[n as usize % BusinessUnitRole::ALL.len()];
+    let grants = [
+        (
+            ApiKeyGrant::OrganizationAdmin,
+            ats_core::auth::OrgRole::Admin,
+        ),
+        (
+            ApiKeyGrant::BusinessUnit {
+                business_unit_id: unit.id,
+                role,
+            },
+            ats_core::auth::OrgRole::Member,
+        ),
+    ];
+    // One principal per key case, alternating, so the key cases cover both kinds equally.
+    let pick = (n / KEY_CASE_EVERY) as usize % grants.len();
+    let mut checked = 0;
+    for (i, (grant, acts_as)) in grants.into_iter().enumerate().skip(pick).take(1) {
+        let key = insert_api_key(
+            &app.pool,
+            own.id,
+            own.users[0].id,
+            &format!("caller-{n}-{i}"),
+            grant,
+            now,
+            None,
+        )
+        .await;
+        let bearer = key.token.expose();
+        // The first use records `last_used_at`; with the clock still, later uses write nothing,
+        // so a `404` changes no row at all.
+        let me = common::send(
+            &app.router,
+            common::keys::key_request("GET", "/v1/me", bearer, None, false),
+        )
+        .await;
+        assert_eq!(me.status, 200, "{}", me.text);
+        // The key as `plans` sees a caller: an admin, or a member with the key's one role.
+        let caller = User {
+            id: own.users[0].id,
+            email: own.users[0].email.clone(),
+            role: acts_as,
+            memberships: match grant {
+                ApiKeyGrant::OrganizationAdmin => Default::default(),
+                ApiKeyGrant::BusinessUnit {
+                    business_unit_id,
+                    role,
+                } => [(business_unit_id, role)].into_iter().collect(),
+            },
+        };
+        for (method, path) in documented_operations() {
+            let mut plans = plans(method, &path, own, &caller, target, n)
+                .unwrap_or_else(|| panic!("no request builder for {method} {path}"));
+            if (method, path.as_str()) == ("delete", "/v1/api-keys/{api_key_id}") {
+                plans.push(Plan::foreign(
+                    "DELETE",
+                    format!("/v1/api-keys/{}", foreign_key.id),
+                    None,
+                ));
+            }
+            for plan in plans {
+                let before = ats_core::testing::tenant_digest(&app.pool).await;
+                let request = common::from_peer(
+                    common::keys::key_request(
+                        plan.method,
+                        &plan.uri,
+                        bearer,
+                        plan.body.as_ref(),
+                        false,
+                    ),
+                    &next_peer(),
+                );
+                let response = common::send(&app.router, request).await;
+                app.background.idle().await;
+                let after = ats_core::testing::tenant_digest(&app.pool).await;
+                let what = format!(
+                    "key {:?}: {} {}: {} {}",
+                    grant, plan.method, plan.uri, response.status, response.text
+                );
+                let unavailable_storage = path == "/v1/files/{token}" && response.status == 503;
+                assert!(
+                    response.status.as_u16() < 500 || unavailable_storage,
+                    "{what}"
+                );
+                if plan.foreign {
+                    assert_eq!(response.status, 404, "{what}");
+                    assert_eq!(
+                        response.json()["type"],
+                        "urn:talvoro:problem:not-found",
+                        "{what}"
+                    );
+                    assert_eq!(after, before, "a row changed: {what}");
+                } else {
+                    for (key, digest) in &before {
+                        if key.1 != own.id.as_uuid() {
+                            assert_eq!(after.get(key), Some(digest), "{key:?} changed: {what}");
+                        }
+                    }
+                    for key in after.keys() {
+                        if key.1 != own.id.as_uuid() {
+                            assert!(before.contains_key(key), "{key:?} gained rows: {what}");
+                        }
+                    }
+                }
+                // A key never signs in, and never manages keys.
+                if plan.uri == "/v1/auth/sessions" || plan.uri == "/v1/api-keys" && !plan.foreign {
+                    assert!(matches!(response.status.as_u16(), 401 | 403), "{what}");
+                }
+                let text = without_instance(&response.text);
+                for id in &others {
+                    assert!(
+                        !text.contains(id.as_str()),
+                        "another organization's ID {id}: {what}"
+                    );
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0);
+}
+
 /// Signs a candidate of `own` in to the privacy portal and calls every portal operation with the
 /// IDs of `target` (ATS-002 S3 AC 10). `others` holds every ID of the other organizations.
 async fn run_portal_case(
@@ -824,6 +1027,7 @@ pub fn check(cases: u32) {
         "privacy_consents",
         "sessions",
         "llm_credentials",
+        "api_keys",
     ] {
         assert!(tables.contains(&table.to_owned()), "{table} in {tables:?}");
     }
@@ -835,7 +1039,10 @@ pub fn check(cases: u32) {
     let counter = AtomicU32::new(0);
     let result = runner.run(&case(), |case| {
         let n = counter.fetch_add(1, Ordering::SeqCst);
-        runtime.block_on(run_case(&app, case, n));
+        runtime.block_on(run_case(&app, case.clone(), n));
+        if n % KEY_CASE_EVERY == 0 {
+            runtime.block_on(run_key_case(&app, &case, n));
+        }
         Ok(())
     });
     if let Err(err) = result {

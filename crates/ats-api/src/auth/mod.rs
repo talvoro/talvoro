@@ -12,14 +12,18 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::collections::BTreeMap;
 
 use ats_core::auth::OrgRole;
+use ats_core::auth::api_keys::{self, ApiKeyPrincipal};
 use ats_core::auth::permissions::{
-    AuthError, BusinessUnitFilter, BusinessUnitRole, OrgPermission, Permissions, UnitPermission,
+    ApiKeyGrant, AuthError, BusinessUnitFilter, BusinessUnitRole, OrgPermission, Permissions,
+    UnitPermission,
 };
 use ats_core::auth::sessions::{self, SessionPrincipal, SessionToken};
 use ats_core::extensions::pii::Viewer;
-use ats_core::ids::{BusinessUnitId, OrganizationId, SessionId, UserId};
+use ats_core::ids::{ApiKeyId, BusinessUnitId, OrganizationId, SessionId, UserId};
+use ats_core::privacy::audit::Actor;
 use ats_core::repo;
-use ats_core::tenancy::TenantTx;
+use ats_core::repo::candidates::CreatedBy;
+use ats_core::tenancy::{TenantScope, TenantTx};
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::header::{AUTHORIZATION, COOKIE};
 use axum::http::request::Parts;
@@ -49,6 +53,84 @@ pub fn cleared_session_cookie() -> HeaderValue {
     HeaderValue::from_static(
         "__Host-talvoro_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0",
     )
+}
+
+/// Whether the request carries a `__Host-talvoro_session` cookie, well-formed or not.
+pub fn has_session_cookie(headers: &HeaderMap) -> bool {
+    cookie_named(headers, SESSION_COOKIE)
+}
+
+/// Whether the request carries a cookie called `name`.
+pub(crate) fn cookie_named(headers: &HeaderMap, name: &str) -> bool {
+    headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .any(|(cookie, _)| cookie == name)
+}
+
+/// The key of an `Authorization: Bearer <key>` header: `Ok(None)` without an `Authorization`
+/// header, the presented key for exactly one Bearer header, and `Err` for anything else (another
+/// scheme, several headers, a value that is not text), which authenticates nothing.
+pub fn bearer_key(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return if headers.contains_key(AUTHORIZATION) {
+            Err(ApiError::Unauthenticated)
+        } else {
+            Ok(None)
+        };
+    };
+    let value = value.to_str().map_err(|_| ApiError::Unauthenticated)?;
+    match value.split_once(' ') {
+        Some((scheme, key)) if scheme.eq_ignore_ascii_case("bearer") && !key.is_empty() => {
+            Ok(Some(key))
+        }
+        _ => Err(ApiError::Unauthenticated),
+    }
+}
+
+/// An API key that authenticated this request, found by the `Origin` check (spec §7.1), which
+/// exempts only such a request. [`AuthContext`] uses it instead of looking the key up again.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AuthenticatedKey(pub ApiKeyPrincipal);
+
+/// The principal of the request's Bearer key, if it carries exactly one valid key and no
+/// session cookie: `Ok(None)` for a request without any `Authorization` header; `Err(401)` for
+/// a key that is malformed, unknown, revoked, expired, or mismatched, or sent with a session
+/// cookie (ADR 0003 §1, §4).
+pub(crate) async fn authenticate_bearer(
+    headers: &HeaderMap,
+    state: &AppState,
+) -> Result<Option<ApiKeyPrincipal>, ApiError> {
+    let Some(key) = bearer_key(headers)? else {
+        return Ok(None);
+    };
+    if has_session_cookie(headers) {
+        return Err(ApiError::Unauthenticated);
+    }
+    let principal = api_keys::authenticate(&state.pool, key, state.clock.now())
+        .await?
+        .ok_or(ApiError::Unauthenticated)?;
+    Ok(Some(principal))
+}
+
+/// Refuses a request with an `Authorization` header: `401 unauthenticated` before the body is
+/// read. On every route that sets or clears the session cookie (sign-in, sign-out, accepting an
+/// invitation), so a request that carries a Bearer key never touches a browser session.
+pub struct NoBearer;
+
+impl<S: Send + Sync> FromRequestParts<S> for NoBearer {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        if parts.headers.contains_key(AUTHORIZATION) {
+            return Err(ApiError::Unauthenticated);
+        }
+        Ok(Self)
+    }
 }
 
 /// The session token in the request's cookies, if one is present and well-formed.
@@ -128,36 +210,104 @@ pub fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[IpNet]) -> IpAddr
 pub enum Principal {
     /// A signed-in user (cookie session).
     User { user_id: UserId, org_role: OrgRole },
+    /// An API key (`Authorization: Bearer`).
+    ApiKey {
+        api_key_id: ApiKeyId,
+        grant: ApiKeyGrant,
+    },
+}
+
+/// The credential a request authenticated with.
+#[derive(Debug, Clone, Copy)]
+enum Credential {
+    Session(SessionPrincipal),
+    ApiKey(ApiKeyPrincipal),
+}
+
+impl Credential {
+    fn scope(&self) -> &TenantScope {
+        match self {
+            Self::Session(session) => &session.scope,
+            Self::ApiKey(key) => &key.scope,
+        }
+    }
 }
 
 /// The authenticated caller of one request, loaded on every request with no cache (ADR 0003
-/// §1): who it is, its business unit memberships, and the permissions the role matrix gives them
+/// §1): who it is, its business unit roles, and the permissions the role matrix gives them
 /// (spec §6). The only public way to open a [`TenantTx`].
 ///
-/// Exactly one credential is accepted. API keys arrive in a later slice; until then a request
-/// with an `Authorization` header is `401 unauthenticated`, as is one with both a header and a
-/// cookie.
+/// Exactly one credential is accepted: the session cookie, or an API key in
+/// `Authorization: Bearer`. A request with both, a key that does not authenticate, or an
+/// `Authorization` header of another scheme is `401 unauthenticated`.
 #[derive(Debug, Clone)]
 pub struct AuthContext {
     pub organization_id: OrganizationId,
     pub principal: Principal,
-    /// The member's role per unit. Empty for owners and admins, who act in every unit.
+    /// The business unit role per unit: a member's memberships, or a business unit key's one
+    /// unit. Empty for owners, admins, and organization-wide keys, who act in every unit.
     pub memberships: BTreeMap<BusinessUnitId, BusinessUnitRole>,
     /// Set for cookie sessions.
     pub session_id: Option<SessionId>,
     permissions: Permissions,
-    session: SessionPrincipal,
+    credential: Credential,
     pool: PgPool,
 }
 
 impl AuthContext {
     /// A transaction bound to the caller's organization.
     pub async fn tenant_tx(&self) -> Result<TenantTx, ApiError> {
-        Ok(TenantTx::begin(&self.pool, &self.session.scope).await?)
+        Ok(TenantTx::begin(&self.pool, self.credential.scope()).await?)
     }
 
-    pub fn session(&self) -> &SessionPrincipal {
-        &self.session
+    /// The cookie session, or `None` for an API key.
+    pub fn session(&self) -> Option<&SessionPrincipal> {
+        match &self.credential {
+            Credential::Session(session) => Some(session),
+            Credential::ApiKey(_) => None,
+        }
+    }
+
+    /// The signed-in user, or `None` for an API key.
+    pub fn user_id(&self) -> Option<UserId> {
+        match self.principal {
+            Principal::User { user_id, .. } => Some(user_id),
+            Principal::ApiKey { .. } => None,
+        }
+    }
+
+    /// The API key, or `None` for a signed-in user.
+    pub fn api_key_id(&self) -> Option<ApiKeyId> {
+        match self.principal {
+            Principal::ApiKey { api_key_id, .. } => Some(api_key_id),
+            Principal::User { .. } => None,
+        }
+    }
+
+    /// The user a change is attributed to where a user is required (an invitation's inviter):
+    /// the signed-in user, or the user who created the API key (ADR 0003 §4 keeps `created_by`
+    /// for audit).
+    pub fn responsible_user(&self) -> UserId {
+        match &self.credential {
+            Credential::Session(session) => session.user_id,
+            Credential::ApiKey(key) => key.created_by,
+        }
+    }
+
+    /// The caller as the compliance audit trail records it.
+    pub fn actor(&self) -> Actor {
+        match self.principal {
+            Principal::User { user_id, .. } => Actor::User(user_id),
+            Principal::ApiKey { api_key_id, .. } => Actor::ApiKey(api_key_id),
+        }
+    }
+
+    /// The caller as a created record names it.
+    pub fn created_by(&self) -> CreatedBy {
+        match self.principal {
+            Principal::User { user_id, .. } => CreatedBy::User(user_id),
+            Principal::ApiKey { api_key_id, .. } => CreatedBy::ApiKey(api_key_id),
+        }
     }
 
     /// The caller's permissions.
@@ -173,7 +323,8 @@ impl AuthContext {
     /// `Ok` when the caller holds the permission in `business_unit`, else `403 forbidden`. The
     /// unit must already be known to belong to the caller's organization: a unit of another
     /// organization is `404 not-found`, which [`BusinessUnitScope`] (or the handler's own
-    /// lookup) decides first.
+    /// lookup) decides first. A business unit key sees no other unit of its organization: there
+    /// it is `404 not-found` too.
     pub fn require_in(
         &self,
         business_unit: BusinessUnitId,
@@ -182,7 +333,9 @@ impl AuthContext {
         self.permissions.require_in(business_unit, permission)
     }
 
-    /// The caller as the PII masker sees it (spec §9.1): its business unit role per unit.
+    /// The caller as the PII masker sees it (spec §9.1): its business unit role per unit, a
+    /// business unit key's role in its unit included, so the Enterprise masker masks a
+    /// `client_reviewer` key as it masks a `client_reviewer` member.
     pub fn viewer(&self) -> Viewer<'_> {
         Viewer::new(&self.memberships)
     }
@@ -208,15 +361,7 @@ impl AuthContext {
                 memberships
             }
         };
-        Ok(Self::from_parts(session, memberships, pool))
-    }
-
-    fn from_parts(
-        session: SessionPrincipal,
-        memberships: BTreeMap<BusinessUnitId, BusinessUnitRole>,
-        pool: PgPool,
-    ) -> Self {
-        Self {
+        Ok(Self {
             organization_id: session.organization_id(),
             principal: Principal::User {
                 user_id: session.user_id,
@@ -225,7 +370,30 @@ impl AuthContext {
             permissions: Permissions::for_user(session.org_role, &memberships),
             memberships,
             session_id: Some(session.session_id),
-            session,
+            credential: Credential::Session(session),
+            pool,
+        })
+    }
+
+    /// The context of an authenticated API key: its grant, through the role matrix (spec §6.2).
+    pub(crate) fn for_api_key(key: ApiKeyPrincipal, pool: PgPool) -> Self {
+        let memberships = match key.grant {
+            ApiKeyGrant::OrganizationAdmin => BTreeMap::new(),
+            ApiKeyGrant::BusinessUnit {
+                business_unit_id,
+                role,
+            } => BTreeMap::from([(business_unit_id, role)]),
+        };
+        Self {
+            organization_id: key.organization_id(),
+            principal: Principal::ApiKey {
+                api_key_id: key.api_key_id,
+                grant: key.grant,
+            },
+            permissions: Permissions::for_api_key(&key.grant),
+            memberships,
+            session_id: None,
+            credential: Credential::ApiKey(key),
             pool,
         }
     }
@@ -239,7 +407,17 @@ impl FromRequestParts<AppState> for AuthContext {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         if parts.headers.contains_key(AUTHORIZATION) {
-            return Err(ApiError::Unauthenticated);
+            // Exactly one credential: a key sent with a session cookie is `401`.
+            if has_session_cookie(&parts.headers) {
+                return Err(ApiError::Unauthenticated);
+            }
+            let key = match parts.extensions.get::<AuthenticatedKey>() {
+                Some(AuthenticatedKey(key)) => *key,
+                None => authenticate_bearer(&parts.headers, state)
+                    .await?
+                    .ok_or(ApiError::Unauthenticated)?,
+            };
+            return Ok(Self::for_api_key(key, state.pool.clone()));
         }
         let Some(token) = session_token(&parts.headers) else {
             return Err(ApiError::Unauthenticated);

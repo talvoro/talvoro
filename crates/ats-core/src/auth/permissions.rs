@@ -359,6 +359,9 @@ pub enum AuthError {
 pub struct Permissions {
     organization: BTreeSet<OrgPermission>,
     units: UnitGrants,
+    /// A business unit key's unit: every other unit of the organization is hidden from it, so a
+    /// check there is `404 not-found`, as for another organization (spec §11 S8a).
+    confined_to: Option<BusinessUnitId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -406,6 +409,7 @@ impl Permissions {
                 units: UnitGrants::Everywhere(unit_permissions_where(|row| {
                     row.organization_roles.contains(&org_role)
                 })),
+                confined_to: None,
             },
             Member => {
                 let roles: BTreeSet<BusinessUnitRole> = memberships.values().copied().collect();
@@ -430,6 +434,7 @@ impl Permissions {
                 Self {
                     organization,
                     units: UnitGrants::PerUnit(units),
+                    confined_to: None,
                 }
             }
         }
@@ -447,6 +452,7 @@ impl Permissions {
                         .filter(|p| p.available_to_api_keys())
                         .collect(),
                     units: admin.units,
+                    confined_to: None,
                 }
             }
             ApiKeyGrant::BusinessUnit {
@@ -458,6 +464,7 @@ impl Permissions {
                     business_unit_id,
                     unit_permissions_where(|row| row.business_unit_roles.contains(&role)),
                 )])),
+                confined_to: Some(business_unit_id),
             },
         }
     }
@@ -484,11 +491,15 @@ impl Permissions {
 
     /// `Ok`, or [`AuthError::Forbidden`]. The unit must already be known to belong to the
     /// principal's organization (a unit of another organization is `404`, decided before this).
+    /// A business unit key sees no unit but its own: any other is [`AuthError::NotFound`].
     pub fn require_in(
         &self,
         business_unit: BusinessUnitId,
         permission: UnitPermission,
     ) -> Result<(), AuthError> {
+        if self.confined_to.is_some_and(|own| own != business_unit) {
+            return Err(AuthError::NotFound);
+        }
         if self.has_in(business_unit, permission) {
             Ok(())
         } else {

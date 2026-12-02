@@ -2,6 +2,7 @@
 //!
 //! - [`sign_in`]: organization slug, email, and password sign-in with login throttling.
 //! - [`sessions`]: server-side sessions; looking one up by its cookie token.
+//! - [`api_keys`]: API keys; looking one up by its key ID and checking its secret.
 //! - [`bootstrap`]: the operator command that creates an organization and its owner.
 //! - [`invitations`]: looking up and accepting an invitation by its token.
 //! - [`password_reset`]: requesting and confirming a password reset by email.
@@ -10,6 +11,7 @@
 //! The functions that run before the tenant is known are the system-scope functions of
 //! ADR 0003 §1; everything after runs in a [`crate::tenancy::TenantTx`].
 
+pub mod api_keys;
 pub mod bootstrap;
 pub mod cleanup;
 pub mod invitations;

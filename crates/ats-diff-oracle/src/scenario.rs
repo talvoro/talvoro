@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 
 use reqwest::Method;
-use reqwest::header::{CONTENT_TYPE, COOKIE, ORIGIN, SET_COOKIE};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, ORIGIN, SET_COOKIE};
 use serde_json::{Value, json};
 
 use crate::normalize::Normalizer;
@@ -32,6 +32,8 @@ enum As<'a> {
     User(&'a str),
     /// The portal session cookie of a signed-in candidate.
     Portal(&'a str),
+    /// An API key in `Authorization: Bearer`.
+    Key(&'a str),
 }
 
 /// What a request carries besides its method and path.
@@ -104,6 +106,9 @@ impl Run {
             As::Portal(_) => {
                 let _ = writeln!(self.out, "> cookie: portal");
             }
+            As::Key(_) => {
+                let _ = writeln!(self.out, "> authorization: Bearer <api-key>");
+            }
             As::Anonymous => {}
         }
         if request.without_origin {
@@ -126,6 +131,9 @@ impl Run {
             }
             As::Portal(cookie) => {
                 builder = builder.header(COOKIE, format!("__Host-talvoro_portal={cookie}"));
+            }
+            As::Key(key) => {
+                builder = builder.header(AUTHORIZATION, format!("Bearer {key}"));
             }
             As::Anonymous => {}
         }
@@ -738,6 +746,126 @@ pub async fn run(binary: &Binary) -> String {
         Method::PATCH,
         &format!("/v1/users/{recruiter_id}"),
         Request::json(json!({ "display_name": "Renamed" })),
+    )
+    .await;
+
+    // API keys (ATS-001 S8a): creation, use with and without `Origin`, the grant's limits, and
+    // revocation.
+    let admin_key = run
+        .call(
+            "create an organization-wide API key",
+            owner,
+            Method::POST,
+            "/v1/api-keys",
+            Request::json(json!({ "name": "Parity admin key", "grant": { "role": "admin" } })),
+        )
+        .await;
+    assert_eq!(admin_key.status, 201, "{}", admin_key.body);
+    let admin_key_id = id(&admin_key.body["api_key"]["id"]);
+    let admin_key = admin_key.body["key"]
+        .as_str()
+        .expect("the full key")
+        .to_owned();
+    let admin = As::Key(&admin_key);
+    let unit_key = run
+        .call(
+            "create a business unit API key",
+            owner,
+            Method::POST,
+            "/v1/api-keys",
+            Request::json(json!({
+                "name": "Parity recruiter key",
+                "grant": { "role": "recruiter", "business_unit_id": engineering },
+            })),
+        )
+        .await;
+    assert_eq!(unit_key.status, 201, "{}", unit_key.body);
+    let unit_key = unit_key.body["key"]
+        .as_str()
+        .expect("the full key")
+        .to_owned();
+    let unit_key = As::Key(&unit_key);
+    run.call(
+        "GET /v1/me with the organization-wide key",
+        admin,
+        Method::GET,
+        "/v1/me",
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "the organization-wide key creates a business unit without Origin",
+        admin,
+        Method::POST,
+        "/v1/business-units",
+        Request {
+            without_origin: true,
+            ..Request::json(json!({ "name": "Acme Integrations", "country_code": "DE" }))
+        },
+    )
+    .await;
+    run.call(
+        "403: the organization-wide key creates an API key",
+        admin,
+        Method::POST,
+        "/v1/api-keys",
+        Request::json(json!({ "name": "Child key", "grant": { "role": "admin" } })),
+    )
+    .await;
+    run.call(
+        "403: the organization-wide key reads the LLM credentials",
+        admin,
+        Method::GET,
+        "/v1/llm-credentials",
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "the business unit key's business units",
+        unit_key,
+        Method::GET,
+        "/v1/business-units",
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "404: the business unit key reads another unit of its organization",
+        unit_key,
+        Method::GET,
+        &format!("/v1/business-units/{agency}"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "404: the business unit key reads another organization's unit",
+        unit_key,
+        Method::GET,
+        &format!("/v1/business-units/{other_unit}"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "the owner lists the API keys",
+        owner,
+        Method::GET,
+        "/v1/api-keys",
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "revoke the organization-wide key",
+        owner,
+        Method::DELETE,
+        &format!("/v1/api-keys/{admin_key_id}"),
+        Request::default(),
+    )
+    .await;
+    run.call(
+        "401: the revoked key",
+        admin,
+        Method::GET,
+        "/v1/me",
+        Request::default(),
     )
     .await;
 

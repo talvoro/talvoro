@@ -1,6 +1,7 @@
 //! Test helpers: throwaway PostgreSQL databases, tenant fixtures, the Mailpit harness, and the S3
 //! test bucket. Enabled with the `test-support` feature.
 
+pub mod api_keys;
 pub mod mailpit;
 pub mod s3;
 pub mod spec_matrix;

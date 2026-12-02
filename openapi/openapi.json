@@ -25,6 +25,115 @@
         ],
         "type": "object"
       },
+      "ApiKeyBody": {
+        "description": "An API key, without the key itself.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "description": "The user who created the key. The key keeps working when that user is deactivated.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "display_prefix": {
+            "description": "`tlv_<key_id>`: identifies the key and cannot authenticate.",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "`null` for a key that does not expire.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grant": {
+            "$ref": "#/components/schemas/ApiKeyGrantBody"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "last_used_at": {
+            "description": "Recorded at most once per minute; `null` until the key is first used.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "description": "`null` until the key is revoked.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "display_prefix",
+          "grant",
+          "created_by",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ApiKeyGrantBody": {
+        "additionalProperties": false,
+        "description": "What an API key may do: organization-wide `admin` (no `business_unit_id`), or one business\nunit role in one unit.",
+        "properties": {
+          "business_unit_id": {
+            "description": "The unit of a business unit role; absent or `null` for `admin`.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/ApiKeyRoleName"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
+      "ApiKeyList": {
+        "description": "The organization's API keys.",
+        "properties": {
+          "api_keys": {
+            "description": "Newest first, revoked and expired keys included.",
+            "items": {
+              "$ref": "#/components/schemas/ApiKeyBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "api_keys"
+        ],
+        "type": "object"
+      },
+      "ApiKeyRoleName": {
+        "description": "The role an API key acts with.",
+        "enum": [
+          "admin",
+          "recruiter",
+          "hiring_manager",
+          "interviewer",
+          "client_reviewer"
+        ],
+        "type": "string"
+      },
       "AuditActor": {
         "description": "Who acted.",
         "properties": {
@@ -699,6 +808,32 @@
         ],
         "type": "object"
       },
+      "CreateApiKey": {
+        "additionalProperties": false,
+        "description": "A new API key.",
+        "properties": {
+          "expires_at": {
+            "description": "An RFC 3339 timestamp in the future; absent or `null` for a key that does not expire.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grant": {
+            "$ref": "#/components/schemas/ApiKeyGrantBody"
+          },
+          "name": {
+            "description": "1 to 80 characters after trimming, unique among the organization's keys that are not\nrevoked.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "grant"
+        ],
+        "type": "object"
+      },
       "CreateBusinessUnit": {
         "additionalProperties": false,
         "description": "A new business unit.",
@@ -828,6 +963,23 @@
         "required": [
           "email",
           "org_role"
+        ],
+        "type": "object"
+      },
+      "CreatedApiKey": {
+        "description": "A created API key and the full key, shown this once.",
+        "properties": {
+          "api_key": {
+            "$ref": "#/components/schemas/ApiKeyBody"
+          },
+          "key": {
+            "description": "`tlv_<key_id>_<secret>`, for `Authorization: Bearer`. Returned only in this response:\nit is never stored or shown again.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "api_key",
+          "key"
         ],
         "type": "object"
       },
@@ -1054,8 +1206,12 @@
         "type": "string"
       },
       "Me": {
-        "description": "The signed-in user, their organization, the business units they can read, and their\npermissions.",
+        "description": "The caller (the signed-in user, or the API key), their organization, the business units they\ncan read, and their permissions.",
         "properties": {
+          "api_key": {
+            "$ref": "#/components/schemas/MeApiKey",
+            "description": "The API key of a request authenticated with one; absent for a signed-in user."
+          },
           "business_units": {
             "items": {
               "$ref": "#/components/schemas/MeBusinessUnit"
@@ -1072,15 +1228,48 @@
             "$ref": "#/components/schemas/MePermissions"
           },
           "user": {
-            "$ref": "#/components/schemas/MeUser"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MeUser",
+                "description": "The signed-in user; `null` for a request with an API key."
+              }
+            ]
           }
         },
         "required": [
           "edition",
-          "user",
           "organization",
           "business_units",
           "permissions"
+        ],
+        "type": "object"
+      },
+      "MeApiKey": {
+        "description": "The API key a request authenticated with.",
+        "properties": {
+          "display_prefix": {
+            "description": "`tlv_<key_id>`: identifies the key and cannot authenticate.",
+            "type": "string"
+          },
+          "grant": {
+            "$ref": "#/components/schemas/ApiKeyGrantBody"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "display_prefix",
+          "grant"
         ],
         "type": "object"
       },
@@ -2458,6 +2647,215 @@
         ]
       }
     },
+    "/v1/api-keys": {
+      "get": {
+        "description": "Every key of the organization, newest first, revoked and expired ones included. Never the key\nitself: the display prefix `tlv_<key_id>` identifies it. Needs `api_keys.manage`.",
+        "operationId": "listApiKeys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyList"
+                }
+              }
+            },
+            "description": "The organization's keys, without their secrets."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session or API key, or it expired, ended, or was revoked."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller lacks `api_keys.manage`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "List API keys.",
+        "tags": [
+          "api-keys"
+        ]
+      },
+      "post": {
+        "description": "Returns the full key `tlv_<key_id>_<secret>` in this response only. Its grant is\norganization-wide `admin`, or one business unit role in one unit; `client_reviewer` only in\nthe Enterprise build and in an external-client unit. Needs `api_keys.manage`, which keys never\nhold.",
+        "operationId": "createApiKey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateApiKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedApiKey"
+                }
+              }
+            },
+            "description": "Created. The only response that carries the full key."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session or API key, or it expired, ended, or was revoked."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller lacks `api_keys.manage`; or Enterprise Feature: a `client_reviewer` grant in the Community build; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: the grant's business unit is not in the caller's organization."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Conflict: a key that is not revoked already has this name."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Codes: `name.invalid_length`, `name.control_characters`, `grant.business_unit_id.not_allowed`, `grant.business_unit_id.required`, `grant.business_unit_id.archived`, `grant.role.client_reviewer_not_external`, `expires_at.invalid`, `expires_at.in_past`; or a field is missing, unknown, or of the wrong type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Create an API key.",
+        "tags": [
+          "api-keys"
+        ]
+      }
+    },
+    "/v1/api-keys/{api_key_id}": {
+      "delete": {
+        "description": "Takes effect at once: the next request with the key gets `401`. Idempotent: revoking a\nrevoked key changes nothing and still answers `204`. Needs `api_keys.manage`.",
+        "operationId": "revokeApiKey",
+        "parameters": [
+          {
+            "description": "The key's ID (not its key ID).",
+            "in": "path",
+            "name": "api_key_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked, now or before."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session or API key, or it expired, ended, or was revoked."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller lacks `api_keys.manage`; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no key with this ID in the caller's organization."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Revoke an API key.",
+        "tags": [
+          "api-keys"
+        ]
+      }
+    },
     "/v1/audit-logs": {
       "get": {
         "description": "Needs `privacy.read`. Newest first, `limit` per page (default 50, at most 100); pass\n`next_cursor` back as `cursor` for the next page.",
@@ -2752,7 +3150,7 @@
                 }
               }
             },
-            "description": "Invalid Credentials: the organization, email, or password is incorrect, or the user is deactivated. One body for every cause."
+            "description": "Invalid Credentials: the organization, email, or password is incorrect, or the user is deactivated. One body for every cause. Or Unauthenticated: the request carries an `Authorization` header, so it sets no session."
           },
           "403": {
             "content": {
@@ -2826,6 +3224,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: the request carries an `Authorization` header. A request with an API key never ends or clears a session."
           },
           "403": {
             "content": {
@@ -4228,6 +4636,16 @@
             },
             "description": "Invalid Token: the link is unknown, expired, accepted, revoked, or replaced by a newer one."
           },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: the request carries an `Authorization` header, so it signs nothing in. Nothing changes and the invitation still works."
+          },
           "403": {
             "content": {
               "application/problem+json": {
@@ -4695,7 +5113,7 @@
     },
     "/v1/me": {
       "get": {
-        "description": "The user, their organization, the business units they can read, their permissions, and the\nbuild's edition.",
+        "description": "The user (or, with an API key, the key), their organization, the business units they can\nread, their permissions, and the build's edition.",
         "operationId": "getMe",
         "responses": {
           "200": {
@@ -4706,7 +5124,7 @@
                 }
               }
             },
-            "description": "The signed-in user."
+            "description": "The signed-in user, or the API key."
           },
           "401": {
             "content": {
@@ -4716,7 +5134,7 @@
                 }
               }
             },
-            "description": "Unauthenticated: no session, or it expired or ended."
+            "description": "Unauthenticated: no session or API key, or it expired, ended, or was revoked."
           },
           "500": {
             "content": {
@@ -4729,7 +5147,7 @@
             "description": "Internal Error: the server could not complete the request."
           }
         },
-        "summary": "The signed-in user.",
+        "summary": "The signed-in user or API key.",
         "tags": [
           "auth"
         ]
@@ -5926,6 +6344,10 @@
     {
       "description": "The organization's own LLM provider configuration and key (bring your own key).",
       "name": "llm-credentials"
+    },
+    {
+      "description": "API keys: organization credentials with one grant, sent as `Authorization: Bearer`.",
+      "name": "api-keys"
     }
   ]
 }

@@ -1469,14 +1469,338 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   "type": "urn:talvoro:problem:not-found"
 < }
 
-## 45. sign out
+## 45. create an organization-wide API key
+
+> POST /v1/api-keys
+> cookie: session
+> {
+>   "grant": {
+>     "role": "admin"
+>   },
+>   "name": "Parity admin key"
+> }
+< 201 application/json
+< {
+<   "api_key": {
+<     "created_at": "<timestamp>",
+<     "created_by": "<id-7>",
+<     "display_prefix": "<api-key>",
+<     "expires_at": null,
+<     "grant": {
+<       "business_unit_id": null,
+<       "role": "admin"
+<     },
+<     "id": "<id-30>",
+<     "last_used_at": null,
+<     "name": "Parity admin key",
+<     "revoked_at": null
+<   },
+<   "key": "<api-key>"
+< }
+
+## 46. create a business unit API key
+
+> POST /v1/api-keys
+> cookie: session
+> {
+>   "grant": {
+>     "business_unit_id": "<id-9>",
+>     "role": "recruiter"
+>   },
+>   "name": "Parity recruiter key"
+> }
+< 201 application/json
+< {
+<   "api_key": {
+<     "created_at": "<timestamp>",
+<     "created_by": "<id-7>",
+<     "display_prefix": "<api-key>",
+<     "expires_at": null,
+<     "grant": {
+<       "business_unit_id": "<id-9>",
+<       "role": "recruiter"
+<     },
+<     "id": "<id-31>",
+<     "last_used_at": null,
+<     "name": "Parity recruiter key",
+<     "revoked_at": null
+<   },
+<   "key": "<api-key>"
+< }
+
+## 47. GET /v1/me with the organization-wide key
+
+> GET /v1/me
+> authorization: Bearer <api-key>
+< 200 application/json
+< {
+<   "api_key": {
+<     "display_prefix": "<api-key>",
+<     "grant": {
+<       "business_unit_id": null,
+<       "role": "admin"
+<     },
+<     "id": "<id-30>",
+<     "name": "Parity admin key"
+<   },
+<   "business_units": [
+<     {
+<       "archived": false,
+<       "country_code": "BR",
+<       "currency_code": "BRL",
+<       "distance_unit": "km",
+<       "id": "<id-8>",
+<       "is_external_client": true,
+<       "name": "Acme Client Agency Brazil",
+<       "role": null
+<     },
+<     {
+<       "archived": false,
+<       "country_code": "US",
+<       "currency_code": "USD",
+<       "distance_unit": "mi",
+<       "id": "<id-9>",
+<       "is_external_client": false,
+<       "name": "Acme Engineering",
+<       "role": null
+<     },
+<     {
+<       "archived": false,
+<       "country_code": "DE",
+<       "currency_code": "EUR",
+<       "distance_unit": "km",
+<       "id": "<id-6>",
+<       "is_external_client": false,
+<       "name": "Acme Recruiting",
+<       "role": null
+<     }
+<   ],
+<   "edition": "<edition>",
+<   "organization": {
+<     "id": "<id-1>",
+<     "name": "Acme Recruiting",
+<     "slug": "acme"
+<   },
+<   "permissions": {
+<     "business_units": {
+<       "<id-6>": [
+<         "business_unit.read",
+<         "jobs.read",
+<         "jobs.manage",
+<         "candidates.read",
+<         "candidates.manage",
+<         "candidates.pii.read",
+<         "interviews.feedback.write"
+<       ],
+<       "<id-8>": [
+<         "business_unit.read",
+<         "jobs.read",
+<         "jobs.manage",
+<         "candidates.read",
+<         "candidates.manage",
+<         "candidates.pii.read",
+<         "interviews.feedback.write"
+<       ],
+<       "<id-9>": [
+<         "business_unit.read",
+<         "jobs.read",
+<         "jobs.manage",
+<         "candidates.read",
+<         "candidates.manage",
+<         "candidates.pii.read",
+<         "interviews.feedback.write"
+<       ]
+<     },
+<     "organization": [
+<       "organization.read",
+<       "organization.manage",
+<       "users.read",
+<       "users.manage",
+<       "business_units.manage",
+<       "roles.read",
+<       "privacy.read"
+<     ]
+<   },
+<   "user": null
+< }
+
+## 48. the organization-wide key creates a business unit without Origin
+
+> POST /v1/business-units
+> authorization: Bearer <api-key>
+> (no Origin)
+> {
+>   "country_code": "DE",
+>   "name": "Acme Integrations"
+> }
+< 201 application/json
+< {
+<   "archived": false,
+<   "archived_at": null,
+<   "branding_config": {},
+<   "country_code": "DE",
+<   "created_at": "<timestamp>",
+<   "currency_code": "EUR",
+<   "distance_unit": "km",
+<   "id": "<id-32>",
+<   "is_external_client": false,
+<   "name": "Acme Integrations",
+<   "privacy_contact_email": null,
+<   "tax_id": null
+< }
+
+## 49. 403: the organization-wide key creates an API key
+
+> POST /v1/api-keys
+> authorization: Bearer <api-key>
+> {
+>   "grant": {
+>     "role": "admin"
+>   },
+>   "name": "Child key"
+> }
+< 403 application/problem+json
+< {
+<   "detail": "Your role does not allow this in this organization or business unit.",
+<   "instance": "/v1/api-keys",
+<   "status": 403,
+<   "title": "Forbidden",
+<   "trace_id": "<id-33>",
+<   "type": "urn:talvoro:problem:forbidden"
+< }
+
+## 50. 403: the organization-wide key reads the LLM credentials
+
+> GET /v1/llm-credentials
+> authorization: Bearer <api-key>
+< 403 application/problem+json
+< {
+<   "detail": "Your role does not allow this in this organization or business unit.",
+<   "instance": "/v1/llm-credentials",
+<   "status": 403,
+<   "title": "Forbidden",
+<   "trace_id": "<id-34>",
+<   "type": "urn:talvoro:problem:forbidden"
+< }
+
+## 51. the business unit key's business units
+
+> GET /v1/business-units
+> authorization: Bearer <api-key>
+< 200 application/json
+< {
+<   "business_units": [
+<     {
+<       "archived": false,
+<       "archived_at": null,
+<       "branding_config": {},
+<       "country_code": "US",
+<       "created_at": "<timestamp>",
+<       "currency_code": "USD",
+<       "distance_unit": "mi",
+<       "id": "<id-9>",
+<       "is_external_client": false,
+<       "name": "Acme Engineering",
+<       "privacy_contact_email": null,
+<       "tax_id": null
+<     }
+<   ]
+< }
+
+## 52. 404: the business unit key reads another unit of its organization
+
+> GET /v1/business-units/<id-8>
+> authorization: Bearer <api-key>
+< 404 application/problem+json
+< {
+<   "detail": "The requested resource does not exist.",
+<   "instance": "/v1/business-units/<id-8>",
+<   "status": 404,
+<   "title": "Not Found",
+<   "trace_id": "<id-35>",
+<   "type": "urn:talvoro:problem:not-found"
+< }
+
+## 53. 404: the business unit key reads another organization's unit
+
+> GET /v1/business-units/<id-23>
+> authorization: Bearer <api-key>
+< 404 application/problem+json
+< {
+<   "detail": "The requested resource does not exist.",
+<   "instance": "/v1/business-units/<id-23>",
+<   "status": 404,
+<   "title": "Not Found",
+<   "trace_id": "<id-36>",
+<   "type": "urn:talvoro:problem:not-found"
+< }
+
+## 54. the owner lists the API keys
+
+> GET /v1/api-keys
+> cookie: session
+< 200 application/json
+< {
+<   "api_keys": [
+<     {
+<       "created_at": "<timestamp>",
+<       "created_by": "<id-7>",
+<       "display_prefix": "<api-key>",
+<       "expires_at": null,
+<       "grant": {
+<         "business_unit_id": "<id-9>",
+<         "role": "recruiter"
+<       },
+<       "id": "<id-31>",
+<       "last_used_at": "<timestamp>",
+<       "name": "Parity recruiter key",
+<       "revoked_at": null
+<     },
+<     {
+<       "created_at": "<timestamp>",
+<       "created_by": "<id-7>",
+<       "display_prefix": "<api-key>",
+<       "expires_at": null,
+<       "grant": {
+<         "business_unit_id": null,
+<         "role": "admin"
+<       },
+<       "id": "<id-30>",
+<       "last_used_at": "<timestamp>",
+<       "name": "Parity admin key",
+<       "revoked_at": null
+<     }
+<   ]
+< }
+
+## 55. revoke the organization-wide key
+
+> DELETE /v1/api-keys/<id-30>
+> cookie: session
+< 204 -
+
+## 56. 401: the revoked key
+
+> GET /v1/me
+> authorization: Bearer <api-key>
+< 401 application/problem+json
+< {
+<   "detail": "Sign in to continue. The session is missing, expired, or no longer valid.",
+<   "instance": "/v1/me",
+<   "status": 401,
+<   "title": "Unauthenticated",
+<   "trace_id": "<id-37>",
+<   "type": "urn:talvoro:problem:unauthenticated"
+< }
+
+## 57. sign out
 
 > DELETE /v1/auth/sessions/current
 > cookie: session
 < 204 -
 < set-cookie: __Host-talvoro_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0
 
-## 46. the ended session is refused
+## 58. the ended session is refused
 
 > GET /v1/me
 > cookie: session
@@ -1486,11 +1810,11 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   "instance": "/v1/me",
 <   "status": 401,
 <   "title": "Unauthenticated",
-<   "trace_id": "<id-30>",
+<   "trace_id": "<id-38>",
 <   "type": "urn:talvoro:problem:unauthenticated"
 < }
 
-## 47. the owner creates a candidate for the privacy portal
+## 59. the owner creates a candidate for the privacy portal
 
 > POST /v1/business-units/<id-9>/candidates
 > cookie: session
@@ -1524,7 +1848,7 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   "created_at": "<timestamp>",
 <   "email": "paula@candidates.example",
 <   "full_name": "Paula Portal",
-<   "id": "<id-31>",
+<   "id": "<id-39>",
 <   "last_activity_at": "<timestamp>",
 <   "locale": "en-US",
 <   "masked_fields": [],
@@ -1532,7 +1856,7 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 <   "retention_until": "<timestamp>"
 < }
 
-## 48. the candidate asks for a privacy portal link
+## 60. the candidate asks for a privacy portal link
 
 > POST /v1/portal/links
 > {
@@ -1542,7 +1866,7 @@ email to ["rita@acme.example"]: "Join Acme Recruiting on Talvoro"
 < 202 -
 email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recruiting"
 
-## 49. the candidate signs in to the privacy portal
+## 61. the candidate signs in to the privacy portal
 
 > POST /v1/portal/sessions
 > {
@@ -1617,7 +1941,7 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   "requests": []
 < }
 
-## 50. the candidate reads the privacy portal
+## 62. the candidate reads the privacy portal
 
 > GET /v1/portal/me
 > cookie: portal
@@ -1689,7 +2013,7 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   "requests": []
 < }
 
-## 51. the candidate grants consent to AI scoring
+## 63. the candidate grants consent to AI scoring
 
 > PUT /v1/portal/consents/ai_scoring
 > cookie: portal
@@ -1705,7 +2029,7 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   "receipt": {
 <     "action": "granted",
 <     "business_unit_name": "Acme Engineering",
-<     "consent_id": "<id-32>",
+<     "consent_id": "<id-40>",
 <     "expires_at": null,
 <     "notice": {
 <       "locale": "en-US",
@@ -1722,7 +2046,7 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   "status": "active"
 < }
 
-## 52. the candidate withdraws consent to AI scoring
+## 64. the candidate withdraws consent to AI scoring
 
 > PUT /v1/portal/consents/ai_scoring
 > cookie: portal
@@ -1738,7 +2062,7 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   "receipt": {
 <     "action": "withdrawn",
 <     "business_unit_name": "Acme Engineering",
-<     "consent_id": "<id-33>",
+<     "consent_id": "<id-41>",
 <     "expires_at": null,
 <     "notice": {
 <       "locale": "en-US",
@@ -1755,7 +2079,7 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   "status": "withdrawn"
 < }
 
-## 53. the candidate signs out of the privacy portal
+## 65. the candidate signs out of the privacy portal
 
 > DELETE /v1/portal/sessions/current
 > cookie: portal

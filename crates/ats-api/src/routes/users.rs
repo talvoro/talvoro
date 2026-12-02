@@ -23,7 +23,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::app::AppState;
-use crate::auth::{AuthContext, Principal};
+use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiJson, ProblemDetails};
 use crate::request_id::RequestId;
 use crate::routes::auth::{OrgRoleName, trace_id};
@@ -154,10 +154,10 @@ async fn user_body(ctx: &AuthContext, tx: &mut TenantTx, id: UserId) -> Result<U
     Ok(body(user, &memberships, &ctx.visible_business_units()))
 }
 
+/// The user a change is attributed to: the signed-in user, or for an API key the user who
+/// created it.
 fn caller_id(ctx: &AuthContext) -> UserId {
-    match ctx.principal {
-        Principal::User { user_id, .. } => user_id,
-    }
+    ctx.responsible_user()
 }
 
 /// Loads a user of the caller's organization (`404` otherwise), then checks `users.manage`, and
@@ -389,7 +389,7 @@ pub async fn deactivate_user(
 ) -> Result<Json<UserBody>, ApiError> {
     let mut tx = ctx.tenant_tx().await?;
     let user = managed_user(&ctx, &mut tx, &raw_id).await?;
-    if user.id == caller_id(&ctx) {
+    if ctx.user_id() == Some(user.id) {
         return Err(ApiError::Conflict {
             detail: SELF_DEACTIVATION,
         });
