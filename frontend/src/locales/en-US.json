@@ -790,5 +790,109 @@
       "organizationAccess": "Whole organization",
       "masked": "Hidden"
     }
+  },
+  "privacy": {
+    "request": {
+      "title": "Your privacy",
+      "description": "Enter the email you applied with. We will email you a link to see your privacy notice and manage your consents.",
+      "emailHint": "The link works once, for 24 hours.",
+      "submit": "Email me a link",
+      "submitting": "Sending…",
+      "sentTitle": "Check your email",
+      "sentDescription": "If this organization holds an application with that email, we sent it a link to its privacy portal. The link works once, for 24 hours.",
+      "invalidLinkTitle": "This link does not work",
+      "invalidLinkDescription": "The link is incomplete, has expired, or was already used. Ask for a new one below.",
+      "signedOut": "You signed out of the privacy portal.",
+      "sessionEnded": "Your privacy portal session ended. Ask for a new link to continue. Nothing was changed."
+    },
+    "open": {
+      "title": "Opening your privacy portal",
+      "checking": "Checking your link…",
+      "failed": "We could not check your link. Check your connection and try again.",
+      "failedDescription": "Your link was not used, so you can try again.",
+      "retry": "Try again"
+    },
+    "home": {
+      "title": "Your privacy",
+      "description": "See who holds your data, read the privacy notice, and decide which optional uses of your data you allow.",
+      "wordmark": "Talvoro privacy portal",
+      "loading": "Loading your privacy overview…",
+      "loadFailed": "We could not load your privacy overview.",
+      "retry": "Try again",
+      "signOut": "Sign out",
+      "signingOut": "Signing out…",
+      "signOutFailed": "We could not sign you out. Try again.",
+      "youTitle": "Your record",
+      "name": "Name",
+      "retentionUntil": "Kept until",
+      "controllerTitle": "Who holds your data",
+      "organization": "Organization",
+      "businessUnit": "Business unit",
+      "country": "Country",
+      "privacyContact": "Privacy contact",
+      "noPrivacyContact": "Use this portal to reach the organization.",
+      "noticeTitle": "Privacy notice",
+      "noticeDescription": "How your application data is used, for how long, and your rights."
+    },
+    "consents": {
+      "title": "Your consents",
+      "description": "Each use below is optional and off until you grant it. You can withdraw a consent at any time with one click; no reason is asked, and your application is not affected.",
+      "noticeLabel": "Notice: {{purpose}}",
+      "noticeVersion": "Notice version",
+      "since": "Since",
+      "expires": "Expires",
+      "viewReceipt": "View receipt",
+      "grant": "Grant consent",
+      "granting": "Granting…",
+      "withdraw": "Withdraw consent",
+      "withdrawing": "Withdrawing…",
+      "noticeChanged": "This notice changed since you opened the page. We loaded the current version: read it, then grant your consent again.",
+      "failed": "We could not save your decision. Try again.",
+      "status": {
+        "active": "Granted",
+        "withdrawn": "Withdrawn",
+        "expired": "Expired",
+        "none": "Not granted"
+      }
+    },
+    "purposes": {
+      "ai_scoring": {
+        "title": "AI evaluation",
+        "summary": "Lets AI evaluate, rank, match, or summarize your application data."
+      },
+      "interview_recording": {
+        "title": "Interview recording",
+        "summary": "Lets interviews be recorded, transcribed, or analyzed with AI."
+      },
+      "talent_pool": {
+        "title": "Talent pool",
+        "summary": "Lets the organization keep your data after this hiring process, for future roles."
+      }
+    },
+    "receipt": {
+      "title": "Consent receipt",
+      "description": "A record of your decision and the exact notice you saw. Keep it as proof of what you agreed to.",
+      "loading": "Loading the receipt…",
+      "loadFailed": "We could not load this receipt.",
+      "back": "Back to your privacy portal",
+      "notFoundTitle": "Receipt not found",
+      "notFoundDescription": "This receipt does not exist or belongs to someone else.",
+      "notFound": "Open your receipts from your privacy portal.",
+      "purpose": "Purpose",
+      "action": "Decision",
+      "actions": {
+        "granted": "Granted",
+        "withdrawn": "Withdrawn",
+        "expired": "Expired"
+      },
+      "occurredAt": "Recorded at",
+      "expiresAt": "Valid until",
+      "noticeVersion": "Notice (pack, version, language)",
+      "noticeVersionValue": "{{pack}} · v{{version}} · {{locale}}",
+      "noticeHash": "Notice SHA-256",
+      "receiptId": "Receipt ID",
+      "noticeTitle": "The notice you saw",
+      "noticeMissing": "This version of the notice is no longer available in this release. Its hash above still identifies it."
+    }
   }
 }

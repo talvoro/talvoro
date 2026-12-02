@@ -1,0 +1,210 @@
+import type { ReactNode } from "react";
+
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+
+import { LogOut } from "lucide-react";
+import { useTranslation } from "react-i18next";
+
+import { AuthNotice } from "@/components/auth/auth-card";
+import { useCountryName } from "@/components/business-units/use-country-name";
+import { Button } from "@/components/ui/button";
+import { CONSENT_PURPOSES, type PortalMe, signOutOfPortal } from "@/lib/portal";
+
+import { ConsentCard } from "./consent-card";
+import { NoticeText } from "./notice-text";
+import { MONO_CLASSES, USER_CONTENT, useFormatDate } from "./portal-format";
+
+function Detail({ label, testId, children }: { label: string; testId: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <dt className="text-muted-foreground text-xs">{label}</dt>
+      <dd className="text-sm break-words" data-testid={testId}>
+        {children}
+      </dd>
+    </div>
+  );
+}
+
+function Section({
+  id,
+  title,
+  description,
+  children,
+}: {
+  id: string;
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section aria-labelledby={`${id}-title`} data-testid={id} className="flex flex-col gap-3">
+      <header className="flex flex-col gap-1">
+        <h2 id={`${id}-title`} className="font-display text-lg font-semibold tracking-tight">
+          {title}
+        </h2>
+        {description ? <p className="text-muted-foreground text-sm">{description}</p> : null}
+      </header>
+      {children}
+    </section>
+  );
+}
+
+/**
+ * The portal home (`data-testid="privacy-portal"`, spec §7.3, §9 S4 AC 2): who the candidate is,
+ * the controller, the privacy notice, and one card per consent purpose. Signing out ends the
+ * portal session and shows the request form again.
+ */
+export function PortalHome({ organizationSlug, me }: { organizationSlug: string; me: PortalMe }) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const countryName = useCountryName();
+  const formatDate = useFormatDate();
+  const { candidate, controller, notices, consents, profile } = me;
+  const signOut = useMutation({
+    mutationFn: () => signOutOfPortal(queryClient),
+    onSuccess: () => {
+      void navigate({
+        to: "/privacy/$organizationSlug",
+        params: { organizationSlug },
+        search: { notice: "signed-out" },
+        replace: true,
+      });
+    },
+  });
+
+  return (
+    <section
+      data-testid="privacy-portal"
+      aria-labelledby="privacy-portal-title"
+      className="flex w-full max-w-3xl flex-col gap-8"
+    >
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <h1 id="privacy-portal-title" className="font-display text-2xl font-semibold tracking-tight">
+            {t("privacy.home.title")}
+          </h1>
+          <p className="text-muted-foreground text-sm">{t("privacy.home.description")}</p>
+        </div>
+        <Button
+          variant="outline"
+          data-testid="privacy-sign-out"
+          disabled={signOut.isPending}
+          onClick={() => signOut.mutate()}
+        >
+          <LogOut size={16} strokeWidth={1.75} aria-hidden="true" />
+          {signOut.isPending ? t("privacy.home.signingOut") : t("privacy.home.signOut")}
+        </Button>
+      </header>
+
+      <div role="alert" aria-live="assertive">
+        {signOut.isError ? (
+          <AuthNotice testId="privacy-sign-out-error" tone="error">
+            <p>{t("privacy.home.signOutFailed")}</p>
+          </AuthNotice>
+        ) : null}
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <section
+          aria-labelledby="privacy-candidate-title"
+          data-testid="privacy-candidate"
+          className="bg-card text-card-foreground flex flex-col gap-3 rounded-md border p-5"
+        >
+          <h2 id="privacy-candidate-title" className="font-display text-base font-semibold tracking-tight">
+            {t("privacy.home.youTitle")}
+          </h2>
+          <dl className="grid gap-3">
+            <Detail label={t("privacy.home.name")} testId="privacy-candidate-name">
+              <span className="font-medium" {...USER_CONTENT}>
+                {candidate.full_name}
+              </span>
+            </Detail>
+            <Detail label={t("auth.fields.email")} testId="privacy-candidate-email">
+              <span className="break-all" {...USER_CONTENT}>
+                {candidate.email}
+              </span>
+            </Detail>
+            <Detail label={t("privacy.home.retentionUntil")} testId="privacy-retention-until">
+              <span className={MONO_CLASSES} {...USER_CONTENT}>
+                {formatDate(profile.retention_until)}
+              </span>
+            </Detail>
+          </dl>
+        </section>
+        <section
+          aria-labelledby="privacy-controller-title"
+          data-testid="privacy-controller"
+          className="bg-card text-card-foreground flex flex-col gap-3 rounded-md border p-5"
+        >
+          <h2 id="privacy-controller-title" className="font-display text-base font-semibold tracking-tight">
+            {t("privacy.home.controllerTitle")}
+          </h2>
+          <dl className="grid gap-3">
+            <Detail label={t("privacy.home.organization")} testId="privacy-controller-organization">
+              <span className="font-medium" {...USER_CONTENT}>
+                {controller.organization_name}
+              </span>
+            </Detail>
+            <Detail label={t("privacy.home.businessUnit")} testId="privacy-controller-business-unit">
+              <span {...USER_CONTENT}>{controller.business_unit_name}</span>
+            </Detail>
+            <Detail label={t("privacy.home.country")} testId="privacy-controller-country">
+              {countryName(controller.country_code) ?? (
+                <span className={MONO_CLASSES} {...USER_CONTENT}>
+                  {controller.country_code}
+                </span>
+              )}
+            </Detail>
+            <Detail label={t("privacy.home.privacyContact")} testId="privacy-controller-contact">
+              {controller.privacy_contact_email ? (
+                <a
+                  href={`mailto:${controller.privacy_contact_email}`}
+                  className="text-foreground focus-visible:ring-ring/50 rounded-sm break-all underline underline-offset-4 outline-hidden focus-visible:ring-[3px]"
+                  {...USER_CONTENT}
+                >
+                  {controller.privacy_contact_email}
+                </a>
+              ) : (
+                <span className="text-muted-foreground">{t("privacy.home.noPrivacyContact")}</span>
+              )}
+            </Detail>
+          </dl>
+        </section>
+      </div>
+
+      <Section
+        id="privacy-notice"
+        title={t("privacy.home.noticeTitle")}
+        description={t("privacy.home.noticeDescription")}
+      >
+        <NoticeText
+          text={notices.privacy.text}
+          lang={candidate.locale}
+          testId="privacy-notice-text"
+          label={t("privacy.home.noticeTitle")}
+        />
+      </Section>
+
+      <Section
+        id="privacy-consents"
+        title={t("privacy.consents.title")}
+        description={t("privacy.consents.description")}
+      >
+        <div className="flex flex-col gap-4">
+          {CONSENT_PURPOSES.map((purpose) => (
+            <ConsentCard
+              key={purpose}
+              organizationSlug={organizationSlug}
+              purpose={purpose}
+              state={consents[purpose]}
+              notice={notices[purpose]}
+              noticeLocale={candidate.locale}
+            />
+          ))}
+        </div>
+      </Section>
+    </section>
+  );
+}
