@@ -71,11 +71,10 @@ pub struct AiAuditLogEntry {
     /// The version of the trusted instructions.
     pub prompt_version: String,
     pub weights: WeightsBody,
-    /// Input digest (comparison only): HMAC-SHA-256 of the canonical inputs under the entry's
-    /// salt, 64 lowercase hex digits. It is not proof of what was sent and chain verification
-    /// never checks it; comparison only: the inputs are not stored, so this cannot be recomputed
-    /// from Talvoro's data. While the salt exists, a copy of the claimed inputs can be compared
-    /// with it; after erasure, nothing can.
+    /// Input digest (comparison only): HMAC-SHA-256 of the canonical inputs under the entry's salt, 64 lowercase hex digits.
+    /// It is not proof of what was sent, and chain verification never checks it.
+    /// comparison only: the inputs are not stored, so this cannot be recomputed from Talvoro's data.
+    /// While the salt exists, a copy of the claimed inputs can be compared with it; after erasure, nothing can.
     pub input_digest: String,
     /// HMAC-SHA-256 of the evaluation under the entry's salt, 64 lowercase hex digits.
     pub payload_digest: String,
@@ -302,8 +301,8 @@ impl From<ChainReport> for AiAuditChainVerification {
 /// Recomputes the organization's hash chain in `chain_seq` order and checks its end against the
 /// chain head, then records `ai_audit.chain_verified`. Needs `privacy.manage` (owner and admin
 /// users; never an API key). At most 5 runs per organization per hour: the next run answers
-/// `429` with `Retry-After` until the hour ends, and records nothing. It never checks
-/// `input_digest` against anything: the inputs are not stored.
+/// `429` with `Retry-After` until the hour ends, and records nothing.
+/// It never checks `input_digest` against anything: the inputs are not stored.
 #[utoipa::path(
     post,
     path = "/v1/ai-audit-logs/verify",
