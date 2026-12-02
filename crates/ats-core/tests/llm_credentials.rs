@@ -8,6 +8,10 @@
 //! - AC 4: a ciphertext copied to another organization's row fails to decrypt, and that
 //!   organization's gateway call fails `NotConfigured`; the log names the organization, never
 //!   the key.
+//! - S9c: a save that changes `provider` or `base_url` without a key needs one again for a
+//!   provider that needs a key (the stored row unchanged), removes the stored key for `ollama`
+//!   (the next gateway call receives an empty key), and stores a submitted key; a save that
+//!   changes neither keeps the stored key.
 //! - REL-01: every query of `repo::llm_credentials` filters on the transaction's organization,
 //!   proven through the repository API with row-level security opened.
 
@@ -598,4 +602,266 @@ async fn every_credentials_query_filters_on_the_organization() {
     for query in repo::llm_credentials::QUERIES {
         assert!(ran.contains(query), "not exercised by this test:\n{query}");
     }
+}
+
+/// ATS-001 S9c: the stored key of a configuration with `KEY_A`, as the resolver hands it out.
+async fn resolved(pool: &PgPool, keys: &Arc<SecretKeys>, org: &Org) -> ProviderConfig {
+    DbCredentialResolver::new(pool.clone(), Some(keys.clone()))
+        .resolve(org.id.as_uuid())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn endpoint(provider: &str, base_url: Option<&str>, key: Option<&str>) -> CredentialsInput {
+    CredentialsInput {
+        provider: provider.to_owned(),
+        base_url: base_url.map(str::to_owned),
+        model: "model-a".to_owned(),
+        embedding_model: Some("model-a-embed".to_owned()),
+        api_key: key.map(|key| Secret::new(key.to_owned())),
+    }
+}
+
+/// S9c AC 1: a `provider` or `base_url` change (added, removed, or changed) without a key
+/// fails `api_key.required` for a provider that needs one, and the stored row is unchanged.
+#[tokio::test]
+async fn changing_the_endpoint_without_a_key_requires_one() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let keys = keys(&[(1, 7)]);
+    let with_url = org(&pool, "endpoint-with-url").await;
+    let without_url = org(&pool, "endpoint-without-url").await;
+    let stored_url = Some("https://a.example.com/v1");
+    save(
+        &pool,
+        Some(&keys),
+        &with_url,
+        endpoint("openai-compatible", stored_url, Some(KEY_A)),
+    )
+    .await
+    .unwrap();
+    save(
+        &pool,
+        Some(&keys),
+        &without_url,
+        endpoint("anthropic", None, Some(KEY_B)),
+    )
+    .await
+    .unwrap();
+    let before = raw_rows(&pool).await;
+
+    let cases = [
+        // `base_url` changed to a host the caller controls.
+        (
+            &with_url,
+            endpoint(
+                "openai-compatible",
+                Some("https://attacker.example.net/v1"),
+                None,
+            ),
+        ),
+        // `base_url` removed: the provider's default endpoint.
+        (&with_url, endpoint("openai-compatible", None, None)),
+        // Another provider, same `base_url`.
+        (&with_url, endpoint("anthropic", stored_url, None)),
+        (&with_url, endpoint("gemini", stored_url, None)),
+        // `base_url` added where none was stored.
+        (
+            &without_url,
+            endpoint("anthropic", Some("https://attacker.example.net"), None),
+        ),
+        // Another provider at its default endpoint.
+        (&without_url, endpoint("openai-compatible", None, None)),
+    ];
+    for (org, input) in cases {
+        let described = format!("{input:?}");
+        match save(&pool, Some(&keys), org, input).await {
+            Err(SaveError::Invalid(issues)) => {
+                assert_eq!(
+                    issues,
+                    [llm_credentials::key_required_issue()],
+                    "{described}"
+                );
+            }
+            other => panic!("{described}: {other:?}"),
+        }
+        assert_eq!(raw_rows(&pool).await, before, "{described}");
+    }
+    // Without encryption keys the answer is the same: nothing is encrypted.
+    let unkeyed = save(
+        &pool,
+        None,
+        &with_url,
+        endpoint("openai-compatible", Some("https://other.example.com"), None),
+    )
+    .await;
+    assert!(matches!(unkeyed, Err(SaveError::Invalid(_))), "{unkeyed:?}");
+    assert_eq!(raw_rows(&pool).await, before);
+    assert_eq!(
+        resolved(&pool, &keys, &with_url).await.api_key.expose(),
+        KEY_A
+    );
+    assert_eq!(
+        resolved(&pool, &keys, &without_url).await.api_key.expose(),
+        KEY_B
+    );
+}
+
+/// S9c AC 2: the same change to `ollama` without a key succeeds and removes the stored key; the
+/// next gateway call receives an empty key.
+#[tokio::test]
+async fn changing_the_endpoint_to_a_keyless_provider_removes_the_key() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let keys = keys(&[(1, 7)]);
+    let a = org(&pool, "endpoint-ollama").await;
+    let b = org(&pool, "endpoint-ollama-url").await;
+    for (org, provider) in [(&a, "openai-compatible"), (&b, "ollama")] {
+        save(
+            &pool,
+            Some(&keys),
+            org,
+            endpoint(provider, Some("https://a.example.com/v1"), Some(KEY_A)),
+        )
+        .await
+        .unwrap();
+    }
+
+    // `a` changes provider; `b` stays on `ollama` and changes `base_url`.
+    let new_url = "http://ollama.internal:11434";
+    for (org, provider) in [(&a, "ollama"), (&b, "ollama")] {
+        let saved = save(
+            &pool,
+            Some(&keys),
+            org,
+            endpoint(provider, Some(new_url), None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.provider, ProviderKind::Ollama);
+        assert_eq!(saved.base_url.as_deref(), Some(new_url));
+        assert_eq!(saved.api_key_ciphertext, None);
+        let mut tx = testing::tenant_tx(&pool, org.id).await;
+        let stored = repo::llm_credentials::get(&mut tx).await.unwrap().unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(stored.api_key_ciphertext, None);
+    }
+
+    let ollama = RecordingProvider::new(ProviderKind::Ollama);
+    let gateway = gateway(
+        DbCredentialResolver::new(pool.clone(), Some(keys.clone())),
+        std::slice::from_ref(&ollama),
+    );
+    call(&gateway, a.id).await.unwrap();
+    call(&gateway, b.id).await.unwrap();
+    let seen = ollama.seen();
+    assert_eq!(seen.len(), 2);
+    for config in &seen {
+        assert_eq!(config.provider, ProviderKind::Ollama);
+        assert_eq!(config.base_url.as_deref(), Some(new_url));
+        assert_eq!(config.api_key.expose(), "");
+    }
+    let rows = raw_rows(&pool).await.join("\n");
+    assert!(!rows.contains(&hex::encode(KEY_A)), "{rows}");
+}
+
+/// S9c AC 3: the same change with a new key stores the new key.
+#[tokio::test]
+async fn changing_the_endpoint_with_a_key_stores_the_new_key() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let keys = keys(&[(1, 7)]);
+    let a = org(&pool, "endpoint-new-key").await;
+    save(
+        &pool,
+        Some(&keys),
+        &a,
+        endpoint(
+            "openai-compatible",
+            Some("https://a.example.com/v1"),
+            Some(KEY_A),
+        ),
+    )
+    .await
+    .unwrap();
+    for (provider, base_url, key) in [
+        ("openai-compatible", Some("https://b.example.com/v1"), KEY_B),
+        ("anthropic", None, KEY_A),
+        ("gemini", Some("https://g.example.com"), KEY_B),
+    ] {
+        save(
+            &pool,
+            Some(&keys),
+            &a,
+            endpoint(provider, base_url, Some(key)),
+        )
+        .await
+        .unwrap();
+        let config = resolved(&pool, &keys, &a).await;
+        assert_eq!(config.provider.as_str(), provider);
+        assert_eq!(config.base_url.as_deref(), base_url);
+        assert_eq!(config.api_key.expose(), key);
+    }
+}
+
+/// S9c AC 4: a save that changes neither `provider` nor `base_url` (after normalization) keeps
+/// the stored key when none is submitted.
+#[tokio::test]
+async fn keeping_the_endpoint_keeps_the_key() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let keys = keys(&[(1, 7)]);
+    let a = org(&pool, "endpoint-same").await;
+    let b = org(&pool, "endpoint-same-default").await;
+    save(
+        &pool,
+        Some(&keys),
+        &a,
+        endpoint("anthropic", Some("https://a.example.com/v1"), Some(KEY_A)),
+    )
+    .await
+    .unwrap();
+    save(
+        &pool,
+        Some(&keys),
+        &b,
+        endpoint("gemini", None, Some(KEY_B)),
+    )
+    .await
+    .unwrap();
+    let stored_key = |rows: Vec<String>| -> Vec<serde_json::Value> {
+        rows.iter()
+            .map(|row| {
+                serde_json::from_str::<serde_json::Value>(row).unwrap()["api_key_ciphertext"]
+                    .clone()
+            })
+            .collect()
+    };
+    let before = stored_key(raw_rows(&pool).await);
+
+    let same_a = [
+        Some(" https://a.example.com/v1 "),
+        Some("https://a.example.com/v1/"),
+        Some("  https://a.example.com/v1/  "),
+        Some("https://a.example.com/v1"),
+    ];
+    for (i, base_url) in same_a.into_iter().enumerate() {
+        let mut input = endpoint("anthropic", base_url, None);
+        input.model = format!("model-{i}");
+        input.embedding_model = (i % 2 == 0).then(|| format!("embed-{i}"));
+        let saved = save(&pool, Some(&keys), &a, input).await.unwrap();
+        assert_eq!(saved.base_url.as_deref(), Some("https://a.example.com/v1"));
+        assert_eq!(saved.model, format!("model-{i}"));
+        let config = resolved(&pool, &keys, &a).await;
+        assert_eq!(config.api_key.expose(), KEY_A, "{base_url:?}");
+    }
+    // No `base_url` before and none now, given as absent or blank.
+    for base_url in [None, Some("   "), Some("")] {
+        let mut input = endpoint("gemini", base_url, None);
+        input.model = "model-b2".to_owned();
+        save(&pool, Some(&keys), &b, input).await.unwrap();
+        assert_eq!(resolved(&pool, &keys, &b).await.api_key.expose(), KEY_B);
+    }
+    assert_eq!(stored_key(raw_rows(&pool).await), before);
 }

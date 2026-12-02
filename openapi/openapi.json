@@ -1917,7 +1917,7 @@
         "description": "A complete LLM provider configuration.",
         "properties": {
           "api_key": {
-            "description": "The provider key, 1 to 4096 characters. Write-only: omit it (or send `null`) to keep the\nstored key. Storing one needs `SECRETS_ENCRYPTION_KEYS` on the server.",
+            "description": "The provider key, 1 to 4096 characters. Write-only: omit it (or send `null`) to keep the\nstored key while `provider` and `base_url` stay the same. When either changes, a provider\nthat needs a key needs it again, and for `ollama` the stored key is removed. Storing one\nneeds `SECRETS_ENCRYPTION_KEYS` on the server.",
             "type": [
               "string",
               "null"
@@ -4613,7 +4613,7 @@
         ]
       },
       "put": {
-        "description": "Replaces the whole configuration. `api_key` is encrypted for this organization before it is\nstored; omit it to keep the stored key. Without `SECRETS_ENCRYPTION_KEYS` on the server, a\nrequest with a key fails with `503 encryption-not-configured` and stores nothing. Needs\n`llm_credentials.manage`.",
+        "description": "Replaces the whole configuration. `api_key` is encrypted for this organization before it is\nstored. A stored key is only ever sent to the endpoint it was saved for: omit `api_key` to\nkeep the stored key only when `provider` and `base_url` both stay the same (`base_url` is\ncompared after trimming spaces and a trailing slash; adding, removing, or changing it counts as\na change). When either changes and `api_key` is omitted, a provider that needs a key fails with\n`422 validation-failed` (pointer `/api_key`, code `api_key.required`) and nothing is stored,\nand `ollama`, which needs no key, is saved with the stored key removed. Without\n`SECRETS_ENCRYPTION_KEYS` on the server, a request with a key fails with\n`503 encryption-not-configured` and stores nothing. Needs `llm_credentials.manage`.",
         "operationId": "putLlmCredentials",
         "requestBody": {
           "content": {
@@ -4664,7 +4664,7 @@
                 }
               }
             },
-            "description": "Validation Failed. Codes: `base_url.invalid`, `model.invalid_length`, `api_key.invalid_length`, `api_key.required` (the provider needs a key and none is submitted or stored); or a field is missing, unknown, or of the wrong type."
+            "description": "Validation Failed. Codes: `base_url.invalid`, `model.invalid_length`, `api_key.invalid_length`, `api_key.required` (the provider needs a key and none is submitted, and none is stored for the same `provider` and `base_url`); or a field is missing, unknown, or of the wrong type."
           },
           "500": {
             "content": {
