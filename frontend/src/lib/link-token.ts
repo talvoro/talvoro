@@ -7,7 +7,8 @@
  * - removes the fragment from the address bar and from the current history entry at once, so the
  *   token is not left in history, in the router's location, or in a `redirect` built from it;
  * - sends it to the API only in a request body (`POST /v1/invitations/lookup`, `/accept`,
- *   `/auth/password-reset/confirm`), never in a query string, a header, or a log line.
+ *   `/auth/password-reset/confirm`, `/v1/portal/sessions`), never in a query string, a header, or a
+ *   log line.
  */
 import { useEffect, useState } from "react";
 
@@ -20,7 +21,7 @@ export function readLinkToken(hash: string): string | null {
 }
 
 /** The paths of the pages that open emailed links. */
-export type LinkTokenPath = "/auth/accept-invitation" | "/auth/reset-password";
+export type LinkTokenPath = "/auth/accept-invitation" | "/auth/reset-password" | "/privacy/$organizationSlug/open";
 
 /**
  * The token of the link that opened `path`. The fragment is read on the first render and removed
@@ -35,7 +36,8 @@ export function useLinkToken(path: LinkTokenPath): string | null {
   useEffect(() => {
     if (window.location.hash !== "") {
       // Replaces the current history entry: the URL with the token is not kept anywhere.
-      void navigate({ to: path, replace: true, resetScroll: false });
+      // `params: true` keeps the path's parameters, such as the portal's organization slug.
+      void navigate({ to: path, params: true, replace: true, resetScroll: false });
     }
   }, [navigate, path]);
 

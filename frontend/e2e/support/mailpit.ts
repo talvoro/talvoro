@@ -59,14 +59,27 @@ export async function messageCount(recipient: string): Promise<number> {
  * whose fragment carries the token.
  */
 export async function emailedLink(recipient: string, kind: EmailedLinkKind, count = 1): Promise<URL> {
+  return emailedLinkTo(recipient, `/auth/${kind}`, kind, count);
+}
+
+/**
+ * The privacy portal link (`/privacy/{organization_slug}/open#token=…`, consent spec §7.3) of the
+ * `count`-th email to `recipient`. Creating a candidate sends the first one, with the privacy notice.
+ */
+export async function emailedPortalLink(recipient: string, organizationSlug: string, count = 1): Promise<URL> {
+  return emailedLinkTo(recipient, `/privacy/${organizationSlug}/open`, "privacy portal", count);
+}
+
+async function emailedLinkTo(recipient: string, path: string, name: string, count: number): Promise<URL> {
   const [newest] = await waitForMessages(recipient, count);
   if (!newest) {
     throw new Error("No email to the test recipient");
   }
   const message = await getJson<MailpitMessage>(`message/${newest.ID}`);
-  const match = new RegExp(`https?://[^\\s"<>]+/auth/${kind}#token=[A-Za-z0-9_-]+`).exec(message.Text);
+  const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`https?://[^\\s"<>]+${escaped}#token=[A-Za-z0-9_-]+`).exec(message.Text);
   if (!match) {
-    throw new Error(`The email has no ${kind} link`);
+    throw new Error(`The email has no ${name} link`);
   }
   const link = new URL(match[0]);
   // The token travels only in the fragment, never in the path or the query string (spec §4).

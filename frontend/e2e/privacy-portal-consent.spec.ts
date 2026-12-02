@@ -1,0 +1,300 @@
+/**
+ * The candidate privacy portal: sign-in by magic link and consent (consent, privacy, and AI audit
+ * spec §7.3, §7.4, §9 S4), against the real API through the one-origin static server, with the
+ * emailed links read from the local Mailpit (`support/mailpit.ts`). Each scenario creates its own
+ * candidate through the staff API, never the database, and sends its link requests from a client
+ * address of its own, so the link limits never cross scenarios or projects. Runs in every project:
+ * `en-US` and `pt-BR`, Light and Dark.
+ *
+ * The magic link's token travels only in the URL fragment and in a request body (spec §4): the
+ * scenario checks that it leaves the address bar and the history entry at once, and never reaches
+ * a request URL or the console.
+ */
+import type { Page, Request } from "@playwright/test";
+
+import { type AppDriver, expect, test } from "./support/app-test";
+import { useOwnClientAddress } from "./support/client-address";
+import { emailedPortalLink, linkToken } from "./support/mailpit";
+import { OwnerApi, uniqueEmail } from "./support/team-api";
+import { randomUUID } from "node:crypto";
+
+type Notice = { version: number; sha256: string; text: string };
+type PortalMe = {
+  candidate: { full_name: string; email: string; locale: string };
+  controller: { organization_name: string; business_unit_name: string };
+  notices: { privacy: Notice; ai_scoring: Notice; interview_recording: Notice; talent_pool: Notice };
+};
+
+const PURPOSES = ["ai_scoring", "interview_recording", "talent_pool"] as const;
+
+function apiUrl(app: AppDriver, path: string): string {
+  return new URL(path, app.monitor.apiBase).toString();
+}
+
+async function screenshot(page: Page, name: string, outputPath: (name: string) => string): Promise<void> {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.screenshot({ path: outputPath(name), fullPage: true });
+}
+
+/** Clicks `target` and waits for the API's answer to `method url`. */
+async function answerTo(page: Page, method: string, url: string, action: () => Promise<void>): Promise<number> {
+  const answer = page.waitForResponse((response) => response.url() === url && response.request().method() === method);
+  await action();
+  return (await answer).status();
+}
+
+/** Collects every console line of the page, to prove a token never reaches one. */
+function consoleLines(page: Page): string[] {
+  const lines: string[] = [];
+  page.on("console", (message) => lines.push(message.text()));
+  return lines;
+}
+
+/** The request's JSON body. */
+function body(request: Request): Record<string, unknown> {
+  return (request.postDataJSON() ?? {}) as Record<string, unknown>;
+}
+
+/** The token left the address bar and the history entry, and never reached a request URL or the console. */
+async function expectTokenKeptOutOfUrls(app: AppDriver, path: string, token: string, console: string[]) {
+  const { page } = app;
+  await expect(page).toHaveURL(new URL(path, app.monitor.appOrigin).toString());
+  expect(await page.evaluate(() => window.location.hash)).toBe("");
+  expect(await page.evaluate(() => JSON.stringify(window.history.state) ?? "")).not.toContain(token);
+  expect(
+    app.monitor.requests.filter((url) => url.includes(token)),
+    "request URLs with the token",
+  ).toEqual([]);
+  expect(
+    console.filter((line) => line.includes(token)),
+    "console lines with the token",
+  ).toEqual([]);
+}
+
+/** Opens the portal's request page without a portal session: `GET /v1/portal/me` answers `401`. */
+async function openRequestPage(app: AppDriver, organizationSlug: string): Promise<void> {
+  app.monitor.expectErrorResponse({ url: apiUrl(app, "v1/portal/me"), status: 401 });
+  await app.open(`/privacy/${organizationSlug}`, { layout: "auth" });
+  const card = app.page.getByTestId("page-privacy-request");
+  await expect(card.getByRole("heading", { level: 1 })).toHaveText(app.t("privacy.request.title"));
+  // The portal is outside the app shell (AC 3).
+  await expect(app.page.getByTestId("app-sidebar")).toHaveCount(0);
+}
+
+/** Asks for a link and checks the one confirmation every request gets (AC 1, decision B1). */
+async function requestLink(app: AppDriver, organizationSlug: string, email: string): Promise<void> {
+  const { page } = app;
+  const linksUrl = apiUrl(app, "v1/portal/links");
+  await page.getByTestId("field-email").fill(email);
+  const request = page.waitForRequest((candidate) => candidate.url() === linksUrl);
+  expect(await answerTo(page, "POST", linksUrl, () => page.getByTestId("privacy-request-submit").click())).toBe(202);
+  expect(body(await request)).toEqual({ organization_slug: organizationSlug, email });
+  const confirmation = page.getByTestId("privacy-request-confirmation");
+  await expect(confirmation).toContainText(app.t("privacy.request.sentTitle"));
+  await expect(confirmation).toContainText(app.t("privacy.request.sentDescription"));
+  await expect(page.getByTestId("privacy-request-form")).toHaveCount(0);
+}
+
+test.describe("Privacy portal consent", () => {
+  test("a candidate asks for a link, opens it, grants AI evaluation, sees the receipt, withdraws it, and signs out", async ({
+    app,
+    page,
+    account,
+  }, testInfo) => {
+    test.setTimeout(180_000);
+    const console = consoleLines(page);
+    await useOwnClientAddress(page);
+    const slug = account.organizationSlug;
+    const meUrl = apiUrl(app, "v1/portal/me");
+    const linksUrl = apiUrl(app, "v1/portal/links");
+    const sessionsUrl = apiUrl(app, "v1/portal/sessions");
+    const consentUrl = apiUrl(app, "v1/portal/consents/ai_scoring");
+    const signOutUrl = apiUrl(app, "v1/portal/sessions/current");
+
+    // Test data through the staff API: a candidate in the app's locale, so the notices and the
+    // app speak the same language. Creating them emails the privacy notice (the first email).
+    const owner = await OwnerApi.signIn(app.monitor.appOrigin, account);
+    const unitId = await owner.anyUnitId();
+    const email = uniqueEmail(account, "candidate");
+    const fullName = `Grace Candidate ${randomUUID().slice(0, 8)}`;
+    await owner.createCandidate(unitId, { fullName, email, locale: app.locale });
+    await owner.dispose();
+    const noticeLink = await emailedPortalLink(email, slug, 1);
+
+    // AC 1: the request page asks for an email and shows the confirmation.
+    await openRequestPage(app, slug);
+    await requestLink(app, slug, email);
+    await app.expectGlobalCriteria("privacy.home.title", { apiRequests: [meUrl, linksUrl] });
+    await screenshot(page, `privacy-request-sent-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+
+    // AC 1: the emailed link opens the portal; the token leaves the address bar at once and
+    // travels only in the request body.
+    const link = await emailedPortalLink(email, slug, 2);
+    const token = linkToken(link);
+    expect(token, "a new link, not the one of the notice email").not.toBe(linkToken(noticeLink));
+    const redeem = page.waitForRequest((candidate) => candidate.url() === sessionsUrl);
+    const opened = page.waitForResponse((response) => response.url() === sessionsUrl);
+    await page.goto(link.toString());
+    expect(body(await redeem)).toEqual({ token });
+    const sessionResponse = await opened;
+    expect(sessionResponse.status()).toBe(200);
+    const me = (await sessionResponse.json()) as PortalMe;
+
+    // AC 2: the portal home, with the controller, the privacy notice, and one card per purpose.
+    const portal = page.getByTestId("privacy-portal");
+    await expect(portal).toBeVisible();
+    await expect(portal.getByRole("heading", { level: 1 })).toHaveText(app.t("privacy.home.title"));
+    await expectTokenKeptOutOfUrls(app, `/privacy/${slug}`, token, console);
+    await expect(page.getByTestId("app-sidebar")).toHaveCount(0);
+    await expect(page.getByTestId("auth-layout")).toBeVisible();
+    await expect(page.getByTestId("privacy-candidate-name")).toHaveText(fullName);
+    await expect(page.getByTestId("privacy-candidate-email")).toHaveText(email);
+    await expect(page.getByTestId("privacy-controller-organization")).toHaveText(account.organizationName ?? "");
+    await expect(page.getByTestId("privacy-controller-business-unit")).toHaveText(me.controller.business_unit_name);
+    await expect(page.getByTestId("privacy-notice-text")).toHaveAttribute("lang", app.locale);
+    await expect(page.getByTestId("privacy-notice-text").getByRole("heading").first()).toBeVisible();
+    for (const purpose of PURPOSES) {
+      const card = page.getByTestId(`consent-card-${purpose}`);
+      await expect(card.getByRole("heading", { level: 3 }).first()).toHaveText(
+        app.t(`privacy.purposes.${purpose}.title`),
+      );
+      await expect(card.getByTestId(`consent-status-${purpose}`)).toHaveText(app.t("privacy.consents.status.none"));
+      await expect(card.getByTestId(`consent-notice-version-${purpose}`)).toHaveText(
+        String(me.notices[purpose].version),
+      );
+      await expect(card.getByTestId(`consent-notice-${purpose}`)).toBeVisible();
+      await expect(card.getByTestId(`consent-grant-${purpose}`)).toHaveText(app.t("privacy.consents.grant"));
+      await expect(card.getByTestId(`consent-receipt-link-${purpose}`)).toHaveCount(0);
+    }
+    await app.expectGlobalCriteria("privacy.home.title", { apiRequests: [meUrl, linksUrl, sessionsUrl] });
+    await screenshot(page, `privacy-portal-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+
+    // AC 4: grant `ai_scoring`, naming the notice shown on the card.
+    const aiCard = page.getByTestId("consent-card-ai_scoring");
+    const grant = page.waitForRequest((candidate) => candidate.url() === consentUrl);
+    expect(await answerTo(page, "PUT", consentUrl, () => aiCard.getByTestId("consent-grant-ai_scoring").click())).toBe(
+      200,
+    );
+    expect(body(await grant)).toEqual({
+      action: "grant",
+      notice_version: me.notices.ai_scoring.version,
+      notice_sha256: me.notices.ai_scoring.sha256,
+    });
+    await expect(aiCard.getByTestId("consent-status-ai_scoring")).toHaveText(app.t("privacy.consents.status.active"));
+    await expect(aiCard).toHaveAttribute("data-status", "active");
+    await expect(aiCard.getByTestId("consent-since-ai_scoring")).toBeVisible();
+    await expect(aiCard.getByTestId("consent-withdraw-ai_scoring")).toHaveText(app.t("privacy.consents.withdraw"));
+    // The other purposes are untouched.
+    await expect(page.getByTestId("consent-status-interview_recording")).toHaveText(
+      app.t("privacy.consents.status.none"),
+    );
+    await expect(page.getByTestId("consent-status-talent_pool")).toHaveText(app.t("privacy.consents.status.none"));
+    await app.expectGlobalCriteria("privacy.home.title", { apiRequests: [meUrl, linksUrl, sessionsUrl, consentUrl] });
+    await screenshot(page, `privacy-consent-granted-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+
+    // AC 2 and AC 4: the receipt of the grant, with the notice as shown and its hash. Loaded again
+    // from the API, so the receipt comes from the ledger, not from the page's memory.
+    await aiCard.getByTestId("consent-receipt-link-ai_scoring").click();
+    const receipt = page.getByTestId("consent-receipt");
+    await expect(receipt).toBeVisible();
+    const consentId = page.url().split("/receipts/")[1] ?? "";
+    expect(consentId).toMatch(/^[0-9a-f-]{36}$/);
+    const receiptUrl = apiUrl(app, `v1/portal/consents/receipts/${consentId}`);
+    expect(await answerTo(page, "GET", receiptUrl, () => page.reload().then(() => undefined))).toBe(200);
+    await expect(receipt).toHaveAttribute("data-action", "granted");
+    await expect(receipt.getByRole("heading", { level: 1 })).toHaveText(app.t("privacy.receipt.title"));
+    await expect(page.getByTestId("consent-receipt-purpose")).toHaveText(app.t("privacy.purposes.ai_scoring.title"));
+    await expect(page.getByTestId("consent-receipt-action")).toHaveText(app.t("privacy.receipt.actions.granted"));
+    await expect(page.getByTestId("consent-receipt-organization")).toHaveText(account.organizationName ?? "");
+    await expect(page.getByTestId("consent-receipt-notice-hash")).toHaveText(me.notices.ai_scoring.sha256);
+    await expect(page.getByTestId("consent-receipt-id")).toHaveText(consentId);
+    await expect(page.getByTestId("consent-receipt-notice-text")).toBeVisible();
+    await expect(page.getByTestId("app-sidebar")).toHaveCount(0);
+    await app.expectGlobalCriteria("privacy.receipt.title", {
+      apiRequests: [meUrl, linksUrl, sessionsUrl, consentUrl, receiptUrl],
+    });
+    await screenshot(page, `privacy-receipt-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+
+    // AC 4: withdraw, one action with no reason asked, as easy as the grant.
+    expect(await answerTo(page, "GET", meUrl, () => page.getByTestId("consent-receipt-back").click())).toBe(200);
+    await expect(portal).toBeVisible();
+    await expect(aiCard.getByTestId("consent-status-ai_scoring")).toHaveText(app.t("privacy.consents.status.active"));
+    const withdraw = page.waitForRequest((candidate) => candidate.url() === consentUrl);
+    expect(
+      await answerTo(page, "PUT", consentUrl, () => aiCard.getByTestId("consent-withdraw-ai_scoring").click()),
+    ).toBe(200);
+    expect(body(await withdraw)).toMatchObject({ action: "withdraw" });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(aiCard.getByTestId("consent-status-ai_scoring")).toHaveText(
+      app.t("privacy.consents.status.withdrawn"),
+    );
+    await expect(aiCard.getByTestId("consent-grant-ai_scoring")).toHaveText(app.t("privacy.consents.grant"));
+    // The withdrawal has a receipt of its own.
+    await aiCard.getByTestId("consent-receipt-link-ai_scoring").click();
+    await expect(receipt).toHaveAttribute("data-action", "withdrawn");
+    await expect(page.getByTestId("consent-receipt-action")).toHaveText(app.t("privacy.receipt.actions.withdrawn"));
+    expect(page.url()).not.toContain(consentId);
+    await page.getByTestId("consent-receipt-back").click();
+    await expect(aiCard.getByTestId("consent-status-ai_scoring")).toHaveText(
+      app.t("privacy.consents.status.withdrawn"),
+    );
+    await app.expectGlobalCriteria("privacy.home.title", {
+      apiRequests: [meUrl, linksUrl, sessionsUrl, consentUrl, receiptUrl],
+    });
+    await screenshot(page, `privacy-consent-withdrawn-${testInfo.project.name}.png`, (name) =>
+      testInfo.outputPath(name),
+    );
+
+    // AC 4: sign out. The session is gone on the server: the overview answers `401` and the
+    // request form comes back with a confirmation.
+    expect(await answerTo(page, "DELETE", signOutUrl, () => page.getByTestId("privacy-sign-out").click())).toBe(204);
+    await expect(page.getByTestId("privacy-signed-out")).toHaveText(app.t("privacy.request.signedOut"));
+    await expect(page.getByTestId("privacy-request-form")).toBeVisible();
+    await expect(portal).toHaveCount(0);
+    await expect(page).toHaveURL(new URL(`/privacy/${slug}?notice=signed-out`, app.monitor.appOrigin).toString());
+    await app.expectGlobalCriteria("privacy.home.title", {
+      apiRequests: [meUrl, linksUrl, sessionsUrl, consentUrl, receiptUrl, signOutUrl],
+    });
+    await screenshot(page, `privacy-signed-out-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+
+    // AC 1: the link works once. Opened again, it is refused and the page says so, with the
+    // request form.
+    app.monitor.expectErrorResponse({ url: sessionsUrl, status: 400 });
+    expect(await answerTo(page, "POST", sessionsUrl, () => page.goto(link.toString()).then(() => undefined))).toBe(400);
+    const invalid = page.getByTestId("privacy-invalid-link");
+    await expect(invalid).toContainText(app.t("privacy.request.invalidLinkTitle"));
+    await expect(invalid).toContainText(app.t("privacy.request.invalidLinkDescription"));
+    await expect(page.getByTestId("privacy-request-form")).toBeVisible();
+    await expectTokenKeptOutOfUrls(app, `/privacy/${slug}/open`, token, console);
+    await app.expectGlobalCriteria("privacy.open.title", {
+      apiRequests: [meUrl, linksUrl, sessionsUrl, consentUrl, receiptUrl, signOutUrl],
+    });
+    await screenshot(page, `privacy-invalid-link-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+  });
+
+  test("the request page gives the same confirmation for an email that has no candidate", async ({
+    app,
+    page,
+    account,
+  }) => {
+    await useOwnClientAddress(page);
+    const email = uniqueEmail(account, "nobody");
+    await openRequestPage(app, account.organizationSlug);
+    await requestLink(app, account.organizationSlug, email);
+    await app.expectGlobalCriteria("privacy.home.title", {
+      apiRequests: [apiUrl(app, "v1/portal/me"), apiUrl(app, "v1/portal/links")],
+    });
+  });
+
+  test("a link opened without its token shows the translated message with the request form", async ({
+    app,
+    page,
+    account,
+  }) => {
+    await app.open(`/privacy/${account.organizationSlug}/open`, { layout: "auth" });
+    await expect(page.getByTestId("privacy-invalid-link")).toContainText(app.t("privacy.request.invalidLinkTitle"));
+    await expect(page.getByTestId("privacy-request-form")).toBeVisible();
+    await expect(page.getByTestId("app-sidebar")).toHaveCount(0);
+    await app.expectGlobalCriteria("privacy.open.title");
+  });
+});

@@ -50,7 +50,12 @@ function isAccentColorUtility(utility: string): boolean {
 }
 
 /** Spec section 7 rule 7: Signal Teal only on the active nav indicator (focus rings use `--ring`). */
-const SIGNAL_ALLOWED_FILES = ["components/shell/app-sidebar.tsx"];
+const SIGNAL_ALLOWED_FILES = [
+  "components/shell/app-sidebar.tsx",
+  // An active consent is a high-signal state (`BRAND_GUIDELINES.md` §3: "verified consent";
+  // `FRONTEND_GUIDELINES.md` §3.C): the status badge only, never a hover or focus state.
+  "components/privacy/consent-card.tsx",
+];
 
 function findUtilityViolations(name: string, test: (utility: string) => boolean, files = COMPONENT_FILES): string[] {
   return files.flatMap((path) =>
@@ -164,6 +169,8 @@ const USER_CONTENT_FILES = [
   "src/components/business-units/active-unit-card.tsx",
   "src/components/business-units/business-unit-page.tsx",
   "src/components/business-units/business-units-page.tsx",
+  "src/components/privacy/notice-text.tsx",
+  "src/components/privacy/portal-format.ts",
   "src/components/roles/roles-page.tsx",
   "src/components/shell/business-unit-switcher.tsx",
   "src/components/shell/user-menu.tsx",
