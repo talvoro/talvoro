@@ -1,13 +1,15 @@
-//! ATS-002 S3 on a real PostgreSQL 17 database, as a role that cannot bypass row-level security.
+//! ATS-002 S3 and S5 on a real PostgreSQL 17 database, as a role that cannot bypass row-level
+//! security. Since S5 (AC 1, AC 12) every check below also covers `ai_scoring_audit_logs`, the
+//! third append-only table.
 //!
-//! - AC 1: `UPDATE`, `DELETE`, and `TRUNCATE` fail on both append-only tables with SQLSTATE
+//! - AC 1: `UPDATE`, `DELETE`, and `TRUNCATE` fail on every append-only table with SQLSTATE
 //!   `55000`, also for the tables' owner; a schema check finds every append-only table with both
 //!   triggers, enabled, and reports one whose trigger is disabled.
-//! - AC 8: neither append-only table has a column outside the reviewed list of spec §5.3 and
+//! - AC 8: no append-only table has a column outside the reviewed list of spec §5.3, §5.4, and
 //!   §5.5.
 //! - AC 11: with a second role that gets `SELECT, INSERT, UPDATE, DELETE` on new tables through
 //!   `ALTER DEFAULT PRIVILEGES` before the migrations, no grantee but the owner holds `UPDATE`,
-//!   `DELETE`, or `TRUNCATE` on either table afterwards, and the startup check finds nothing that
+//!   `DELETE`, or `TRUNCATE` on any of them afterwards, and the startup check finds nothing that
 //!   role could change. The test role cannot create roles (CI and development give it `CREATEDB`
 //!   only), so the second role is the predefined `pg_monitor`, which every PostgreSQL 17 server
 //!   has.
@@ -129,6 +131,16 @@ async fn append_only_tables_refuse_update_delete_and_truncate_with_55000() {
     let pool = migrated(&test_db).await;
     let w = world(&pool).await;
     seed(&pool, w.a, w.a1, w.in_a1).await;
+    // One AI audit row, under the grant `seed` wrote.
+    let mut tx = testing::tenant_tx(&pool, w.a).await;
+    let granted = repo::privacy_consents::latest(&mut tx, w.a1, w.in_a1, Purpose::AiScoring)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    testing::ai_feature::try_insert_ai_audit_row(&pool, w.a, w.a1, w.in_a1, granted.id)
+        .await
+        .expect("an AI audit row");
 
     for table in APPEND_ONLY_TABLES {
         let before = testing::snapshot(&pool, table).await;
@@ -246,6 +258,33 @@ async fn append_only_tables_have_exactly_the_reviewed_columns() {
             "evidence_message_id",
             "expires_at",
             "occurred_at",
+        ]
+    );
+    // Spec §5.4 (ADR 0004 §4, §5): no column for a name, an email, or free text.
+    assert_eq!(
+        columns("ai_scoring_audit_logs").await,
+        [
+            "id",
+            "organization_id",
+            "business_unit_id",
+            "candidate_id",
+            "purpose",
+            "consent_id",
+            "feature",
+            "llm_purpose",
+            "provider",
+            "model",
+            "prompt_version",
+            "weights",
+            "input_digest",
+            "payload_digest",
+            "usage_record_id",
+            "request_id",
+            "occurred_at",
+            "chain_version",
+            "chain_seq",
+            "prev_hash",
+            "row_hash",
         ]
     );
     // Spec §5.5.

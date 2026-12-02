@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use crate::country_packs::Purpose;
 use crate::ids::{
-    ApiKeyId, AuditLogId, BusinessUnitId, CandidateId, ConsentId, PortalLinkId, PortalSessionId,
-    UserId,
+    AiAuditEntryId, ApiKeyId, AuditLogId, BusinessUnitId, CandidateId, ConsentId, OrganizationId,
+    PortalLinkId, PortalSessionId, UserId,
 };
 
 /// Every action the trail records (spec §7.7). Later slices write the ones this slice does not.
@@ -152,18 +152,22 @@ impl Actor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subject {
     Candidate(CandidateId),
+    /// The organization as a whole, such as its AI audit chain.
+    Organization(OrganizationId),
 }
 
 impl Subject {
     pub fn kind(self) -> &'static str {
         match self {
             Self::Candidate(_) => "candidate",
+            Self::Organization(_) => "organization",
         }
     }
 
     pub fn id(self) -> Uuid {
         match self {
             Self::Candidate(id) => id.as_uuid(),
+            Self::Organization(id) => id.as_uuid(),
         }
     }
 
@@ -240,6 +244,30 @@ pub enum AuditEvent {
         portal_session_id: PortalSessionId,
         link_id: PortalLinkId,
     },
+    /// An AI job found no active consent and ended without calling the gateway (spec §7.2).
+    /// `feature` is the feature's stable name, such as `resume.score`.
+    AiSkippedNoConsent {
+        purpose: Purpose,
+        feature: &'static str,
+    },
+    /// The consent changed while an AI call ran, so its result was discarded (spec §7.2): the
+    /// consent the call began under, and the pair's latest ledger row at the commit (`None` when
+    /// the candidate has none, which cannot happen after a grant).
+    AiDiscardedConsentChanged {
+        purpose: Purpose,
+        feature: &'static str,
+        consent_id: ConsentId,
+        latest_consent_id: Option<ConsentId>,
+    },
+    /// A run of the organization's AI audit chain verification (spec §7.7) and its outcome.
+    AiAuditChainVerified {
+        verified: bool,
+        entries: u64,
+        erased_entries: u64,
+        head_chain_seq: u64,
+        broken_reason: Option<&'static str>,
+        first_broken_entry_id: Option<AiAuditEntryId>,
+    },
 }
 
 impl AuditEvent {
@@ -251,6 +279,9 @@ impl AuditEvent {
             Self::ConsentWithdrawn { .. } => AuditAction::ConsentWithdrawn,
             Self::PortalLinkSent { .. } => AuditAction::PortalLinkSent,
             Self::PortalSignedIn { .. } => AuditAction::PortalSignedIn,
+            Self::AiSkippedNoConsent { .. } => AuditAction::AiSkippedNoConsent,
+            Self::AiDiscardedConsentChanged { .. } => AuditAction::AiDiscardedConsentChanged,
+            Self::AiAuditChainVerified { .. } => AuditAction::AiAuditChainVerified,
         }
     }
 
@@ -285,6 +316,35 @@ impl AuditEvent {
                 portal_session_id,
                 link_id,
             } => json!({ "portal_session_id": portal_session_id, "link_id": link_id }),
+            Self::AiSkippedNoConsent { purpose, feature } => {
+                json!({ "purpose": purpose.as_str(), "feature": feature })
+            }
+            Self::AiDiscardedConsentChanged {
+                purpose,
+                feature,
+                consent_id,
+                latest_consent_id,
+            } => json!({
+                "purpose": purpose.as_str(),
+                "feature": feature,
+                "consent_id": consent_id,
+                "latest_consent_id": latest_consent_id,
+            }),
+            Self::AiAuditChainVerified {
+                verified,
+                entries,
+                erased_entries,
+                head_chain_seq,
+                broken_reason,
+                first_broken_entry_id,
+            } => json!({
+                "verified": verified,
+                "entries": entries,
+                "erased_entries": erased_entries,
+                "head_chain_seq": head_chain_seq,
+                "broken_reason": broken_reason,
+                "first_broken_entry_id": first_broken_entry_id,
+            }),
         }
     }
 }
@@ -453,6 +513,51 @@ mod tests {
                                 prop_assert!(allowed(item.as_str().unwrap()));
                             }
                         }
+                        other => prop_assert!(false, "{other}"),
+                    }
+                }
+            }
+        }
+
+        /// The AI events hold IDs, purposes, the feature's stable name, counts, a flag, and a
+        /// closed reason only.
+        #[test]
+        fn ai_details_hold_ids_and_closed_values_only(
+            purpose in prop::sample::select(Purpose::ALL.to_vec()),
+            entries in 0u64..1_000_000,
+            erased in 0u64..1_000_000,
+            verified in any::<bool>(),
+            latest in any::<bool>(),
+        ) {
+            let events = [
+                AuditEvent::AiSkippedNoConsent { purpose, feature: "test.score" },
+                AuditEvent::AiDiscardedConsentChanged {
+                    purpose,
+                    feature: "test.score",
+                    consent_id: ConsentId::new(),
+                    latest_consent_id: latest.then(ConsentId::new),
+                },
+                AuditEvent::AiAuditChainVerified {
+                    verified,
+                    entries,
+                    erased_entries: erased,
+                    head_chain_seq: entries,
+                    broken_reason: (!verified).then_some("row_hash_mismatch"),
+                    first_broken_entry_id: (!verified).then(AiAuditEntryId::new),
+                },
+            ];
+            for event in events {
+                let details = event.details();
+                for value in details.as_object().unwrap().values() {
+                    match value {
+                        Value::String(text) => prop_assert!(
+                            Uuid::try_parse(text).is_ok()
+                                || Purpose::parse(text).is_some()
+                                || ["test.score", "row_hash_mismatch"].contains(&text.as_str()),
+                            "{text}"
+                        ),
+                        Value::Number(n) => prop_assert!(n.as_u64().is_some()),
+                        Value::Bool(_) | Value::Null => {}
                         other => prop_assert!(false, "{other}"),
                     }
                 }

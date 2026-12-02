@@ -38,6 +38,13 @@
 //! portal session: with the other organization's IDs (a candidate's ledger row among them) where
 //! an operation takes one, `404` and no row changes; otherwise no row of another organization
 //! changes, and no response names another organization's ID.
+//!
+//! Since ATS-002 S5 (AC 13) the test AI feature scores the first candidate of every generated
+//! organization that has one, so the digest compares rows of `ai_scoring_audit_logs`,
+//! `ai_audit_payloads`, and `ai_audit_chain_heads` too; the AI audit log is listed with the other
+//! organization's candidate and unit IDs as filters (no entries, nothing changes), and the chain
+//! verification never reads or reports another organization's chain. No response names another
+//! organization's entry.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -437,6 +444,25 @@ fn plans(
             }));
             plans
         }
+        // The caller's own AI audit log only, also when filtered on another's IDs.
+        ("get", "/v1/ai-audit-logs") => {
+            let mut plans = vec![Plan::own("GET", "/v1/ai-audit-logs", None)];
+            plans.extend(target.candidates.iter().take(1).map(|c| {
+                Plan::own(
+                    "GET",
+                    format!(
+                        "/v1/ai-audit-logs?candidate_id={}&business_unit_id={}",
+                        c.id, c.unit
+                    ),
+                    None,
+                )
+            }));
+            plans
+        }
+        // The caller's own chain: the operation takes no ID.
+        ("post", "/v1/ai-audit-logs/verify") => {
+            vec![Plan::own("POST", "/v1/ai-audit-logs/verify", None)]
+        }
         // The caller's own organization's configuration: these operations take no ID.
         ("get", "/v1/llm-credentials") => vec![Plan::own("GET", "/v1/llm-credentials", None)],
         ("put", "/v1/llm-credentials") => vec![
@@ -564,6 +590,10 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
     for tenant in &tenants {
         store_llm_credentials(&app.pool, tenant).await;
     }
+    let mut entries = Vec::new();
+    for tenant in &tenants {
+        entries.push(score_first_candidate(app, tenant).await);
+    }
     let own_index = case.caller.0 % tenants.len();
     let target_index = (own_index + 1 + case.target % (tenants.len() - 1)) % tenants.len();
     assert_ne!(own_index, target_index);
@@ -575,6 +605,13 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
         .enumerate()
         .filter(|(i, _)| *i != own_index)
         .flat_map(|(_, tenant)| tenant.ids())
+        .chain(
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != own_index)
+                .flat_map(|(_, entry)| entry.clone()),
+        )
         .collect();
 
     for (method, path) in documented_operations() {
@@ -779,6 +816,48 @@ async fn run_portal_case(
     assert!(checked >= 7, "{checked}");
 }
 
+/// Scores the first candidate of `tenant`, if it has one, with the test AI feature under a fresh
+/// grant: one row in each of the AI audit tables. Returns the entry's ID.
+async fn score_first_candidate(app: &AuthApp, tenant: &Tenant) -> Option<String> {
+    let candidate = tenant.candidates.first()?;
+    // An hour before the clock: the portal case later appends a ledger row for this candidate
+    // at the clock's time.
+    let granted_at = ats_core::ai::Clock::now(app.clock.as_ref())
+        .checked_sub(jiff::SignedDuration::from_hours(1))
+        .unwrap();
+    ats_core::testing::ai_feature::append_consent(
+        &app.pool,
+        tenant.id,
+        candidate.unit,
+        candidate.id,
+        ats_core::country_packs::Purpose::AiScoring,
+        ats_core::privacy::consents::ConsentAction::Granted,
+        1,
+        None,
+        granted_at,
+    )
+    .await;
+    let fake = Arc::new(ats_core::ai::FakeProvider::new());
+    let feature = ats_core::testing::ai_feature::ScoringFeature::new(
+        app.pool.clone(),
+        ats_core::testing::ai_feature::fake_gateway(fake, app.clock.clone()),
+        app.clock.clone(),
+    );
+    match feature
+        .score(
+            tenant.id,
+            candidate.unit,
+            candidate.id,
+            ats_core::privacy::audit::Actor::System,
+        )
+        .await
+        .expect("score")
+    {
+        ats_core::testing::ai_feature::ScoreOutcome::Stored(id) => Some(id.to_string()),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// Stores an LLM configuration for `tenant` with an encrypted key, under the test key of every
 /// [`AuthApp`] router. Its model name and base URL carry the organization's ID.
 async fn store_llm_credentials(pool: &sqlx::PgPool, tenant: &Tenant) {
@@ -813,6 +892,9 @@ pub fn check(cases: u32) {
     // The digest covers the S6 tables: invitations, their memberships, and reset tokens.
     let tables = runtime.block_on(ats_core::testing::tenant_tables(&app.pool));
     for table in [
+        "ai_audit_chain_heads",
+        "ai_audit_payloads",
+        "ai_scoring_audit_logs",
         "audit_logs",
         "candidates",
         "invitations",

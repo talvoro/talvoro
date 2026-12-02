@@ -471,6 +471,7 @@ async fn usage_records_are_stored_with_ids_names_and_counts_only() {
     );
 
     let failed = UsageRecord {
+        id: uuid::Uuid::new_v4(),
         organization_id: org,
         purpose: "test.extract",
         operation: Operation::Embed,
