@@ -790,5 +790,109 @@
       "organizationAccess": "Organização inteira",
       "masked": "Oculto"
     }
+  },
+  "privacy": {
+    "request": {
+      "title": "Sua privacidade",
+      "description": "Informe o e-mail usado na sua candidatura. Enviaremos um link para você ver o aviso de privacidade e gerenciar os seus consentimentos.",
+      "emailHint": "O link funciona uma vez, por 24 horas.",
+      "submit": "Enviar link por e-mail",
+      "submitting": "Enviando…",
+      "sentTitle": "Confira o seu e-mail",
+      "sentDescription": "Se esta organização tiver uma candidatura com esse e-mail, enviamos para ele um link do portal de privacidade. O link funciona uma vez, por 24 horas.",
+      "invalidLinkTitle": "Este link não funciona",
+      "invalidLinkDescription": "O link está incompleto, expirou ou já foi usado. Peça um novo abaixo.",
+      "signedOut": "Você saiu do portal de privacidade.",
+      "sessionEnded": "Sua sessão no portal de privacidade terminou. Peça um novo link para continuar. Nada foi alterado."
+    },
+    "open": {
+      "title": "Abrindo o seu portal de privacidade",
+      "checking": "Verificando o seu link…",
+      "failed": "Não foi possível verificar o seu link. Confira a sua conexão e tente de novo.",
+      "failedDescription": "O seu link não foi usado, então você pode tentar de novo.",
+      "retry": "Tentar de novo"
+    },
+    "home": {
+      "title": "Sua privacidade",
+      "description": "Veja quem trata os seus dados, leia o aviso de privacidade e decida quais usos opcionais dos seus dados você permite.",
+      "wordmark": "Portal de privacidade do Talvoro",
+      "loading": "Carregando o seu resumo de privacidade…",
+      "loadFailed": "Não foi possível carregar o seu resumo de privacidade.",
+      "retry": "Tentar de novo",
+      "signOut": "Sair",
+      "signingOut": "Saindo…",
+      "signOutFailed": "Não foi possível encerrar a sua sessão. Tente de novo.",
+      "youTitle": "Seu cadastro",
+      "name": "Nome",
+      "retentionUntil": "Mantido até",
+      "controllerTitle": "Quem trata os seus dados",
+      "organization": "Organização",
+      "businessUnit": "Unidade de negócio",
+      "country": "País",
+      "privacyContact": "Contato de privacidade",
+      "noPrivacyContact": "Use este portal para falar com a organização.",
+      "noticeTitle": "Aviso de privacidade",
+      "noticeDescription": "Como os dados da sua candidatura são usados, por quanto tempo e quais são os seus direitos."
+    },
+    "consents": {
+      "title": "Seus consentimentos",
+      "description": "Cada uso abaixo é opcional e fica desativado até você consentir. Você pode retirar um consentimento a qualquer momento com um clique; nenhum motivo é pedido e a sua candidatura não é afetada.",
+      "noticeLabel": "Aviso: {{purpose}}",
+      "noticeVersion": "Versão do aviso",
+      "since": "Desde",
+      "expires": "Expira em",
+      "viewReceipt": "Ver comprovante",
+      "grant": "Dar consentimento",
+      "granting": "Registrando…",
+      "withdraw": "Retirar consentimento",
+      "withdrawing": "Retirando…",
+      "noticeChanged": "Este aviso mudou desde que você abriu a página. Carregamos a versão atual: leia e dê o seu consentimento de novo.",
+      "failed": "Não foi possível salvar a sua decisão. Tente de novo.",
+      "status": {
+        "active": "Concedido",
+        "withdrawn": "Retirado",
+        "expired": "Expirado",
+        "none": "Não concedido"
+      }
+    },
+    "purposes": {
+      "ai_scoring": {
+        "title": "Avaliação por IA",
+        "summary": "Permite que uma IA avalie, classifique, compare ou resuma os dados da sua candidatura."
+      },
+      "interview_recording": {
+        "title": "Gravação de entrevistas",
+        "summary": "Permite gravar, transcrever ou analisar entrevistas com IA."
+      },
+      "talent_pool": {
+        "title": "Banco de talentos",
+        "summary": "Permite que a organização mantenha os seus dados após este processo seletivo, para vagas futuras."
+      }
+    },
+    "receipt": {
+      "title": "Comprovante de consentimento",
+      "description": "Um registro da sua decisão e do aviso exato que você viu. Guarde-o como prova do que você aceitou.",
+      "loading": "Carregando o comprovante…",
+      "loadFailed": "Não foi possível carregar este comprovante.",
+      "back": "Voltar ao seu portal de privacidade",
+      "notFoundTitle": "Comprovante não encontrado",
+      "notFoundDescription": "Este comprovante não existe ou pertence a outra pessoa.",
+      "notFound": "Abra os seus comprovantes pelo seu portal de privacidade.",
+      "purpose": "Finalidade",
+      "action": "Decisão",
+      "actions": {
+        "granted": "Concedido",
+        "withdrawn": "Retirado",
+        "expired": "Expirado"
+      },
+      "occurredAt": "Registrado em",
+      "expiresAt": "Válido até",
+      "noticeVersion": "Aviso (pacote, versão, idioma)",
+      "noticeVersionValue": "{{pack}} · versão {{version}} · {{locale}}",
+      "noticeHash": "SHA-256 do aviso",
+      "receiptId": "ID do comprovante",
+      "noticeTitle": "O aviso que você viu",
+      "noticeMissing": "Esta versão do aviso não está mais disponível nesta versão do sistema. O hash acima ainda a identifica."
+    }
   }
 }

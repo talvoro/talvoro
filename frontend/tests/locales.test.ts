@@ -9,7 +9,18 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROUTE_NAMESPACES = ["overview", "jobs", "candidates", "pipeline", "interviews", "inbox", "documents", "settings"];
-const NAMESPACES = ["common", "nav", "shell", ...ROUTE_NAMESPACES, "businessUnit", "auth", "errors", "locale", "theme"];
+const NAMESPACES = [
+  "common",
+  "nav",
+  "shell",
+  ...ROUTE_NAMESPACES,
+  "businessUnit",
+  "auth",
+  "privacy",
+  "errors",
+  "locale",
+  "theme",
+];
 
 /** Route shells and their empty-state key prefixes (spec section 4, AC-R1). */
 const EMPTY_STATE_PREFIXES = ["overview", "jobs", "candidates", "pipeline", "interviews", "inbox", "documents"];
