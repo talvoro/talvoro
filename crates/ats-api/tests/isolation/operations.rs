@@ -682,12 +682,32 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
 /// database grows.
 const KEY_CASE_EVERY: u32 = 4;
 
+/// The admin key, as an index into the grants of [`run_key_case`].
+const ADMIN_KEY: usize = 0;
+/// The business unit key, as an index into the grants of [`run_key_case`].
+const UNIT_KEY: usize = 1;
+
+/// The kinds of key that generated case `n` runs [`run_key_case`] with. The first case runs both,
+/// so every run covers an admin key and a business unit key however few cases it generates;
+/// after it, every [`KEY_CASE_EVERY`]th case runs one kind, alternating.
+fn key_kinds(n: u32) -> &'static [usize] {
+    if n == 0 {
+        &[ADMIN_KEY, UNIT_KEY]
+    } else if n % KEY_CASE_EVERY != 0 {
+        &[]
+    } else if (n / KEY_CASE_EVERY) % 2 == 0 {
+        &[ADMIN_KEY]
+    } else {
+        &[UNIT_KEY]
+    }
+}
+
 /// Calls every operation as API key principals of one organization of `case` (ATS-001 S8a
 /// AC 5), on organizations generated as [`run_case`] generates them: an organization-wide
 /// `admin` key, or a key with a business unit role in one of its units. Each request carries
 /// `Authorization: Bearer` and no `Origin`. The other organization holds a key too, whose ID is
-/// among the foreign IDs.
-async fn run_key_case(app: &AuthApp, case: &Case, n: u32) {
+/// among the foreign IDs. `kinds` names the keys to use ([`ADMIN_KEY`], [`UNIT_KEY`]).
+async fn run_key_case(app: &AuthApp, case: &Case, n: u32, kinds: &[usize]) {
     use ats_core::auth::permissions::{ApiKeyGrant, BusinessUnitRole};
     use ats_core::testing::api_keys::insert_api_key;
 
@@ -738,10 +758,12 @@ async fn run_key_case(app: &AuthApp, case: &Case, n: u32) {
             ats_core::auth::OrgRole::Member,
         ),
     ];
-    // One principal per key case, alternating, so the key cases cover both kinds equally.
-    let pick = (n / KEY_CASE_EVERY) as usize % grants.len();
     let mut checked = 0;
-    for (i, (grant, acts_as)) in grants.into_iter().enumerate().skip(pick).take(1) {
+    for (i, (grant, acts_as)) in grants
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| kinds.contains(i))
+    {
         let key = insert_api_key(
             &app.pool,
             own.id,
@@ -1037,17 +1059,40 @@ pub fn check(cases: u32) {
         ..Config::default()
     });
     let counter = AtomicU32::new(0);
+    let key_runs = [AtomicU32::new(0), AtomicU32::new(0)];
     let result = runner.run(&case(), |case| {
         let n = counter.fetch_add(1, Ordering::SeqCst);
         runtime.block_on(run_case(&app, case.clone(), n));
-        if n % KEY_CASE_EVERY == 0 {
-            runtime.block_on(run_key_case(&app, &case, n));
+        let kinds = key_kinds(n);
+        if !kinds.is_empty() {
+            runtime.block_on(run_key_case(&app, &case, n, kinds));
+            for &kind in kinds {
+                key_runs[kind].fetch_add(1, Ordering::SeqCst);
+            }
         }
         Ok(())
     });
     if let Err(err) = result {
         panic!("{err}");
     }
+    // However few cases ran, both kinds of key principal did.
+    for (kind, runs) in ["admin key", "business unit key"].iter().zip(&key_runs) {
+        assert!(runs.load(Ordering::SeqCst) > 0, "no {kind} case ran");
+    }
+}
+
+#[test]
+fn every_run_covers_both_kinds_of_key() {
+    for cases in 1..=3 * KEY_CASE_EVERY {
+        let kinds: Vec<usize> = (0..cases).flat_map(key_kinds).copied().collect();
+        assert!(kinds.contains(&ADMIN_KEY), "{cases} cases");
+        assert!(kinds.contains(&UNIT_KEY), "{cases} cases");
+    }
+    // After the first case, one key case in `KEY_CASE_EVERY`, alternating the two kinds.
+    let later: Vec<&[usize]> = (1..=4 * KEY_CASE_EVERY).map(key_kinds).collect();
+    assert_eq!(later.iter().filter(|k| !k.is_empty()).count(), 4);
+    assert_eq!(key_kinds(KEY_CASE_EVERY), &[UNIT_KEY]);
+    assert_eq!(key_kinds(2 * KEY_CASE_EVERY), &[ADMIN_KEY]);
 }
 
 #[test]
