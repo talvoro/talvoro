@@ -61,6 +61,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/ai-audit-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The AI audit log.
+         * @description Needs `privacy.read`. Newest first, `limit` per page (default 50, at most 100); pass
+         *     `next_cursor` back as `cursor` for the next page. Filters on a candidate or a business unit of
+         *     another organization return no entries.
+         */
+        get: operations["listAiAuditLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ai-audit-logs/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify the AI audit chain.
+         * @description Recomputes the organization's hash chain in `chain_seq` order and checks its end against the
+         *     chain head, then records `ai_audit.chain_verified`. Needs `privacy.manage` (owner and admin
+         *     users; never an API key). At most 5 runs per organization per hour: the next run answers
+         *     `429` with `Retry-After` until the hour ends, and records nothing.
+         *     It never checks `input_digest` against anything: the inputs are not stored.
+         */
+        post: operations["verifyAiAuditLogs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/audit-logs": {
         parameters: {
             query?: never;
@@ -895,6 +941,97 @@ export interface components {
             /** @description From the link's fragment. */
             token: string;
         };
+        /** @description The outcome of a chain verification. */
+        AiAuditChainVerification: {
+            broken_reason?: null | components["schemas"]["BrokenReasonBody"];
+            /**
+             * Format: int64
+             * @description Every entry of the organization's chain.
+             */
+            entries: number;
+            /**
+             * Format: int64
+             * @description Entries whose evaluation was erased with an anonymized candidate. They still verify.
+             */
+            erased_entries: number;
+            /**
+             * Format: uuid
+             * @description The first entry that does not check out. Absent when verified, and for `head_mismatch`.
+             */
+            first_broken_entry_id?: string | null;
+            head: components["schemas"]["ChainHeadBody"];
+            /** @description `true` when every entry and the head check out. */
+            verified: boolean;
+        };
+        /**
+         * @description One entry of the AI audit log. It holds no personal data: the evaluation itself is kept apart
+         *     and erased with the candidate.
+         */
+        AiAuditLogEntry: {
+            /** Format: uuid */
+            business_unit_id: string;
+            /** Format: uuid */
+            candidate_id: string;
+            /**
+             * Format: int64
+             * @description The entry's position in the organization's chain, from 1.
+             */
+            chain_seq: number;
+            /**
+             * Format: int32
+             * @description The canonical encoding version (`1` = `talvoro.ai-audit.v1`).
+             */
+            chain_version: number;
+            /**
+             * Format: uuid
+             * @description The granted consent ledger row that authorized the operation.
+             */
+            consent_id: string;
+            /** @description The feature's stable name, such as `resume.score`. */
+            feature: string;
+            /** Format: uuid */
+            id: string;
+            /**
+             * @description Input digest (comparison only): HMAC-SHA-256 of the canonical inputs under the entry's salt, 64 lowercase hex digits.
+             *     It is not proof of what was sent, and chain verification never checks it.
+             *     comparison only: the inputs are not stored, so this cannot be recomputed from Talvoro's data.
+             *     While the salt exists, a copy of the claimed inputs can be compared with it; after erasure, nothing can.
+             */
+            input_digest: string;
+            /** @description The LLM gateway purpose of the call. */
+            llm_purpose: string;
+            model: string;
+            /** Format: date-time */
+            occurred_at: string;
+            /** @description HMAC-SHA-256 of the evaluation under the entry's salt, 64 lowercase hex digits. */
+            payload_digest: string;
+            /** @description `true` once the evaluation was erased with the candidate. The entry still verifies. */
+            payload_erased: boolean;
+            /** @description The previous entry's `row_hash` (32 zero bytes for the first), 64 lowercase hex digits. */
+            prev_hash: string;
+            /** @description The version of the trusted instructions. */
+            prompt_version: string;
+            provider: string;
+            /** @description `ai_scoring` or `interview_recording`. */
+            purpose: string;
+            /** @description The request ID of the request or job that made the call, when Talvoro generated it. */
+            request_id?: string | null;
+            /** @description SHA-256 of `prev_hash` and the entry's canonical encoding, 64 lowercase hex digits. */
+            row_hash: string;
+            /**
+             * Format: uuid
+             * @description The LLM gateway usage record of the call.
+             */
+            usage_record_id: string;
+            weights: components["schemas"]["WeightsBody"];
+        };
+        /** @description A page of the AI audit log. */
+        AiAuditLogList: {
+            /** @description Newest first. */
+            items: components["schemas"]["AiAuditLogEntry"][];
+            /** @description Pass it as `cursor` for the next page; `null` on the last page. */
+            next_cursor?: string | null;
+        };
         /** @description Who acted. */
         AuditActor: {
             /**
@@ -943,6 +1080,11 @@ export interface components {
             /** @description 1 to 120 characters. */
             display_name?: string;
         };
+        /**
+         * @description Why the chain does not verify.
+         * @enum {string}
+         */
+        BrokenReasonBody: "sequence_gap" | "prev_hash_mismatch" | "row_hash_mismatch" | "payload_mismatch" | "payload_missing" | "head_mismatch";
         /** @description A business unit. */
         BusinessUnitBody: {
             archived: boolean;
@@ -1052,6 +1194,16 @@ export interface components {
          * @enum {string}
          */
         CandidateLocale: "en-US" | "pt-BR";
+        /** @description The chain head: the organization's last entry. */
+        ChainHeadBody: {
+            /**
+             * Format: int64
+             * @description `0` before the first entry.
+             */
+            chain_seq: number;
+            /** @description 64 lowercase hex digits; 32 zero bytes before the first entry. */
+            row_hash: string;
+        };
         /** @description One readiness check result. It never carries the failure's cause. */
         Check: {
             /** @description The dependency checked: `database`, `migrations`, or `storage` (when configured). */
@@ -1504,7 +1656,7 @@ export interface components {
          * @enum {string}
          */
         PermissionScope: "organization" | "business_unit";
-        /** @description An AI evaluation of the candidate's data (filled from ATS-002 S5). */
+        /** @description An AI evaluation of the candidate's data, from the AI audit log. */
         PortalAiEvaluation: {
             feature: string;
             /** Format: uuid */
@@ -1559,7 +1711,7 @@ export interface components {
         };
         /** @description What the privacy portal shows the signed-in candidate. */
         PortalMe: {
-            /** @description Empty until the AI audit log arrives. */
+            /** @description The AI evaluations of the candidate's data, newest first. */
             ai_evaluations: components["schemas"]["PortalAiEvaluation"][];
             candidate: components["schemas"]["PortalCandidateBody"];
             consents: components["schemas"]["PortalConsents"];
@@ -1813,6 +1965,16 @@ export interface components {
          * @enum {string}
          */
         UserStatusName: "active" | "deactivated";
+        /** @description One criterion of an evaluation and its relative weight. */
+        WeightedCriterionBody: {
+            name: string;
+            /** Format: int32 */
+            weight: number;
+        };
+        /** @description The criteria and weights an evaluation used. They describe the job, not the person. */
+        WeightsBody: {
+            criteria: components["schemas"]["WeightedCriterionBody"][];
+        };
     };
     responses: never;
     parameters: never;
@@ -1909,6 +2071,129 @@ export interface operations {
             };
             /** @description Not Ready: a check failed. `checks` lists each check's result, never its cause. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listAiAuditLogs: {
+        parameters: {
+            query?: {
+                /** @description Only entries about this candidate. */
+                candidate_id?: string;
+                /** @description Only entries about candidates of this business unit. */
+                business_unit_id?: string;
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: string;
+                /** @description 1 to 100. Default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of the organization's AI audit log. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiAuditLogList"];
+                };
+            };
+            /** @description Malformed Request: a query parameter has the wrong type, `limit` is outside 1 to 100, or `cursor` is not one this API returned. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthenticated: no session, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller lacks `privacy.read`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    verifyAiAuditLogs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The verification ran; `verified` says whether the chain checks out. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiAuditChainVerification"];
+                };
+            };
+            /** @description Unauthenticated: no session, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller lacks `privacy.manage` (every API key), or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Rate Limited: the organization ran 5 verifications this hour. */
+            429: {
+                headers: {
+                    /** @description Seconds until the limit resets. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
