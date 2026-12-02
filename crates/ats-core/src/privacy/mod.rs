@@ -5,11 +5,18 @@
 //!   latest row into its state (active, withdrawn, expired, or none).
 //! - [`audit`]: the actions, actors, subjects, and typed details of the compliance audit trail.
 //! - [`append_only`]: the append-only tables and the startup check of the API role's privileges.
+//! - [`guard`]: the consent guard, its proof and ticket (§7.2).
+//! - [`ai_inputs`]: reading candidate data for AI, under a proof.
+//! - [`ai_audit`]: the hash-chained AI audit log, its payloads, the commit of an AI result, and
+//!   chain verification (§5.4, §7.2, §7.7).
 //!
 //! Neither table holds personal data: rows carry IDs, closed-set values, timestamps, hashes, and
 //! values Talvoro generates (a Message-ID, a request ID). The repository functions that read and
 //! write them are [`crate::repo::privacy_consents`] and [`crate::repo::audit_logs`].
 
+pub mod ai_audit;
+pub mod ai_inputs;
 pub mod append_only;
 pub mod audit;
 pub mod consents;
+pub mod guard;

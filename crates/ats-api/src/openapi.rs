@@ -25,7 +25,7 @@ use crate::app::AppState;
 use crate::error::{PROBLEM_JSON, ProblemDetails};
 use crate::health;
 use crate::routes::{
-    audit_logs, auth, business_units, candidates, countries, files, invitations, llm_credentials,
+    ai_audit_logs, audit_logs, auth, business_units, candidates, countries, files, invitations, llm_credentials,
     organization, password_reset, portal, roles, users,
 };
 
@@ -53,7 +53,7 @@ use crate::routes::{
         (name = "roles", description = "The built-in roles and the role matrix."),
         (name = "team", description = "Invitations, users, roles, and business unit memberships."),
         (name = "portal", description = "The candidate privacy portal: sign-in by magic link, the candidate's overview, and consent with receipts."),
-        (name = "privacy", description = "The compliance audit trail and the privacy registers."),
+        (name = "privacy", description = "The compliance audit trail, the hash-chained AI audit log, and the privacy registers."),
         (name = "llm-credentials", description = "The organization's own LLM provider configuration and key (bring your own key)."),
     ),
 )]
@@ -118,6 +118,8 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(portal::put_portal_consent))
         .routes(routes!(portal::get_portal_consent_receipt))
         .routes(routes!(audit_logs::list_audit_logs))
+        .routes(routes!(ai_audit_logs::list_ai_audit_logs))
+        .routes(routes!(ai_audit_logs::verify_ai_audit_logs))
         .routes(routes!(
             llm_credentials::get_llm_credentials,
             llm_credentials::put_llm_credentials,

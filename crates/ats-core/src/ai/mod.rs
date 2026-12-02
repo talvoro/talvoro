@@ -9,6 +9,7 @@
 //! Privacy: no error, usage record, or log line carries prompt text, output text, or a key.
 
 pub mod adapters;
+pub mod candidate;
 pub mod clock;
 pub mod credentials;
 pub mod error;
@@ -27,6 +28,7 @@ use std::pin::Pin;
 use uuid::Uuid;
 
 pub use adapters::{HttpClientError, ProviderHttp, adapter_for};
+pub use candidate::{CandidateCallError, CandidateCompletion, CandidateRequest};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use credentials::{
     CredentialResolver, EnvCredentialResolver, ProviderConfig, StaticCredentialResolver,
