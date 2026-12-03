@@ -185,6 +185,7 @@ describe("design rules", () => {
  * the files listed here may mark text that way, so the marker cannot hide untranslated copy.
  */
 const USER_CONTENT_FILES = [
+  "src/components/ai-settings/ai-settings-page.tsx",
   "src/components/auth/accept-invitation-page.tsx",
   "src/components/business-units/active-unit-card.tsx",
   "src/components/business-units/business-unit-page.tsx",
