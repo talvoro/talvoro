@@ -23,8 +23,10 @@ Run from the workspace root. Zero warnings are allowed.
 | `cargo_fmt` | `cargo fmt --all -- --check` |
 | `cargo_clippy_ce` | `cargo clippy --workspace --exclude ats-ee --no-default-features --all-targets -- -D warnings` |
 | `cargo_clippy` | `cargo clippy --workspace --all-features --all-targets -- -D warnings` |
-| `cargo_test_ce` | `cargo test --workspace --exclude ats-ee --no-default-features` (Community Edition parity) |
-| `cargo_test_ee` | `cargo test --workspace --all-features` (Enterprise Edition, `proptest` suites, `ats-diff-oracle`) |
+| `cargo_test_ce` | `cargo nextest run --workspace --exclude ats-ee --no-default-features` and `cargo test --doc --workspace --exclude ats-ee --no-default-features` (Community Edition parity) |
+| `cargo_test_ee` | `cargo nextest run --workspace --all-features` and `cargo test --doc --workspace --all-features` (Enterprise Edition, `proptest` suites, `ats-diff-oracle`) |
+
+Each test key passes only when both of its commands pass. `cargo nextest run` runs every test in its own process and does not run doctests, so `cargo test --doc` runs them with the same packages and features. `.config/nextest.toml` sets no retries and no filter. Install `cargo-nextest` 0.9.152 with `cargo install cargo-nextest --version 0.9.152 --locked` (CI pins the same version).
 
 ## 2. Frontend checks (TanStack + shadcn/ui): all must pass
 
