@@ -31,8 +31,49 @@ env:
   AWS_SECRET_ACCESS_KEY: talvoro-ci-throwaway
 
 jobs:
+  # Classifies the change. `code` is `false` only for a PR whose every changed path is under docs/
+  # or is a *.md file at the repository root; the four required jobs below are then skipped (a
+  # skipped job satisfies a required check). Every push to `main` runs everything.
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Test the docs-only filter
+        run: bash .github/scripts/docs-only-filter.test.sh
+      - name: Classify the changed files
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # --no-renames lists both sides of a rename, so moving code into docs/ still counts as code.
+          git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/changed-files"
+          cat "$RUNNER_TEMP/changed-files"
+          code="$(bash .github/scripts/docs-only-filter.sh < "$RUNNER_TEMP/changed-files")"
+          case "$code" in
+            true|false) echo "code=$code" >> "$GITHUB_OUTPUT" ;;
+            *) echo "unexpected filter output: $code"; exit 1 ;;
+          esac
+
   rust-ce-check:
     name: Rust Community Edition (--no-default-features)
+    needs: changes
+    # Runs unless `changes` explicitly classified the PR as docs-only. A plain `needs:` would skip
+    # this job when `changes` fails, so a broken filter would pass every required check; here a
+    # failed or missing classification (empty output) still runs it (fail closed).
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     env:
       S3_BUCKET: talvoro-test-ci-ce
@@ -84,12 +125,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      # Caches ~/.cargo/registry, ~/.cargo/git and target/ only (cache-bin off), one entry per
+      # edition. Only pushes to `main` save; pull requests restore `main`'s cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ce
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --exclude ats-ee --no-default-features --all-targets -- -D warnings
       - run: cargo test --workspace --exclude ats-ee --no-default-features
 
   rust-ee-check:
     name: Rust Enterprise Edition (--all-features)
+    needs: changes
+    # Same fail-closed condition as rust-ce-check.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     env:
       S3_BUCKET: talvoro-test-ci-ee
@@ -107,11 +158,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      # Caches ~/.cargo/registry, ~/.cargo/git and target/ only (cache-bin off), one entry per
+      # edition. Only pushes to `main` save; pull requests restore `main`'s cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ee
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
       - run: cargo test --workspace --all-features
 
   license-audit:
     name: License & Dependency Audit (cargo-deny)
+    needs: changes
+    # Same fail-closed condition as rust-ce-check.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -121,6 +182,9 @@ jobs:
 
   frontend-check:
     name: Frontend Typecheck & Build
+    needs: changes
+    # Same fail-closed condition as rust-ce-check.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
