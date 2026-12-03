@@ -99,8 +99,8 @@ pub(crate) struct AuthenticatedKey(pub ApiKeyPrincipal);
 
 /// The principal of the request's Bearer key, if it carries exactly one valid key and no
 /// session cookie: `Ok(None)` for a request without any `Authorization` header; `Err(401)` for
-/// a key that is malformed, unknown, revoked, expired, or mismatched, or sent with a session
-/// cookie (ADR 0003 §1, §4).
+/// a key that is malformed, unknown, revoked, expired, mismatched, or has an unsupported
+/// grant, or is sent with a session cookie (ADR 0003 §1, §4).
 pub(crate) async fn authenticate_bearer(
     headers: &HeaderMap,
     state: &AppState,
@@ -334,8 +334,7 @@ impl AuthContext {
     }
 
     /// The caller as the PII masker sees it (spec §9.1): its business unit role per unit, a
-    /// business unit key's role in its unit included, so the Enterprise masker masks a
-    /// `client_reviewer` key as it masks a `client_reviewer` member.
+    /// business unit key's role in its unit included.
     pub fn viewer(&self) -> Viewer<'_> {
         Viewer::new(&self.memberships)
     }

@@ -29,7 +29,8 @@ use crate::request_id::RequestId;
 use crate::routes::auth::{OrgRoleName, trace_id};
 use crate::routes::roles::{org_role, org_role_name};
 use crate::routes::team::{
-    MembershipBody, invalid_field, membership_bodies, path_id, resolve_memberships,
+    MembershipBody, invalid_field, membership_bodies, non_member_memberships, path_id,
+    require_manage_role, resolve_memberships,
 };
 
 const LAST_OWNER: &str =
@@ -154,20 +155,12 @@ async fn user_body(ctx: &AuthContext, tx: &mut TenantTx, id: UserId) -> Result<U
     Ok(body(user, &memberships, &ctx.visible_business_units()))
 }
 
-/// Loads a user of the caller's organization (`404` otherwise), then checks `users.manage`, and
-/// `owners.manage` when the user is an owner (`403`).
-async fn managed_user(
-    ctx: &AuthContext,
-    tx: &mut TenantTx,
-    raw_id: &str,
-) -> Result<User, ApiError> {
+/// Reads the target after locking the organization, so its role cannot change between the
+/// authorization check and the write. Every team mutation uses this lock.
+async fn locked_user(tx: &mut TenantTx, raw_id: &str) -> Result<User, ApiError> {
     let id = UserId::from_uuid(path_id(raw_id)?);
-    let user = repo::users::get(tx, id).await?.ok_or(ApiError::NotFound)?;
-    ctx.require(OrgPermission::UsersManage)?;
-    if user.org_role == OrgRole::Owner {
-        ctx.require(OrgPermission::OwnersManage)?;
-    }
-    Ok(user)
+    repo::organizations::lock(tx).await?;
+    repo::users::get(tx, id).await?.ok_or(ApiError::NotFound)
 }
 
 /// `409` when `user` is an active owner and the organization has no other.
@@ -228,7 +221,8 @@ pub async fn list_users(
 ///
 /// The display name and the organization role. Needs `users.manage`, and `owners.manage` when
 /// the user is or becomes an owner. Promoting a member to `admin` or `owner` removes their
-/// memberships; demoting to `member` leaves them with none until they are set.
+/// memberships; demoting to `member` leaves them with none until they are set. An API key can
+/// change only a member user and cannot change their organization role to admin or owner.
 #[utoipa::path(
     patch,
     path = "/v1/users/{user_id}",
@@ -239,7 +233,7 @@ pub async fn list_users(
     responses(
         (status = 200, description = "The user after the change.", body = UserBody),
         (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner, or an API key attempts to manage a non-member role; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not Found: no such user in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Conflict: the change would leave the organization without an active owner.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation Failed. Codes: `display_name.invalid_length`, `display_name.control_characters`; or a field is unknown or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
@@ -252,11 +246,11 @@ pub async fn update_user(
     ApiJson(request): ApiJson<UpdateUser>,
 ) -> Result<Json<UserBody>, ApiError> {
     let mut tx = ctx.tenant_tx().await?;
-    let user = managed_user(&ctx, &mut tx, &raw_id).await?;
+    let user = locked_user(&mut tx, &raw_id).await?;
+    ctx.require(OrgPermission::UsersManage)?;
+    require_manage_role(&ctx, user.org_role)?;
     let new_role = request.org_role.map(org_role).unwrap_or(user.org_role);
-    if new_role == OrgRole::Owner {
-        ctx.require(OrgPermission::OwnersManage)?;
-    }
+    require_manage_role(&ctx, new_role)?;
     let display_name = match request.display_name {
         Some(name) => validate::name(&name).map_err(|reason| {
             ApiError::Validation(vec![invalid_field(
@@ -268,7 +262,6 @@ pub async fn update_user(
         })?,
         None => user.display_name.clone(),
     };
-    repo::organizations::lock(&mut tx).await?;
     if new_role != OrgRole::Owner {
         keep_an_owner(&mut tx, &user).await?;
     }
@@ -282,16 +275,22 @@ pub async fn update_user(
     };
     let updated = user_body(&ctx, &mut tx, user.id).await?;
     tx.commit().await?;
-    if new_role != user.org_role {
+    let role_changed = new_role != user.org_role;
+    if role_changed || display_name != user.display_name {
+        let event = if role_changed {
+            "team.user.role_changed"
+        } else {
+            "team.user.display_name_changed"
+        };
         tracing::info!(
-            event = "team.user.role_changed",
+            event,
             outcome = "success",
             organization_id = %ctx.organization_id,
             user_id = ctx.user_id().map(tracing::field::display),
             api_key_id = ctx.api_key_id().map(tracing::field::display),
             target_user_id = %user.id,
-            from = user.org_role.as_str(),
-            to = new_role.as_str(),
+            from = role_changed.then_some(user.org_role.as_str()),
+            to = role_changed.then_some(new_role.as_str()),
             memberships_removed,
             trace_id = trace_id(&request_id),
             "security event"
@@ -304,7 +303,8 @@ pub async fn update_user(
 ///
 /// The body is the complete new set: one role per business unit. Only `member` users have
 /// memberships. Needs `users.manage`. Every business unit is looked up in the caller's
-/// organization first: a unit of another organization is `404`.
+/// organization first: a unit of another organization is `404`. An API key can change only a
+/// member user's memberships.
 #[utoipa::path(
     put,
     path = "/v1/users/{user_id}/memberships",
@@ -315,7 +315,7 @@ pub async fn update_user(
     responses(
         (status = 200, description = "The user with the new memberships.", body = UserBody),
         (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the role lacks `users.manage` or an API key attempts to manage a non-member role; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not Found: the user or a business unit is not in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation Failed. Codes: `memberships.not_member` (an owner or admin), `memberships.duplicate_unit`, `memberships.archived_unit`, `memberships.client_reviewer_not_external`; or the body is not an array of memberships.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
@@ -328,20 +328,20 @@ pub async fn replace_user_memberships(
     ApiJson(request): ApiJson<Vec<MembershipBody>>,
 ) -> Result<Json<UserBody>, ApiError> {
     let mut tx = ctx.tenant_tx().await?;
-    let id = UserId::from_uuid(path_id(&raw_id)?);
-    let user = repo::users::get(&mut tx, id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
+    let user = locked_user(&mut tx, &raw_id).await?;
     let memberships = resolve_memberships(&mut tx, &request).await?;
     ctx.require(OrgPermission::UsersManage)?;
-    if user.org_role == OrgRole::Owner {
-        ctx.require(OrgPermission::OwnersManage)?;
+    if user.org_role != OrgRole::Member {
+        return if ctx.api_key_id().is_some() {
+            Err(ApiError::Forbidden)
+        } else {
+            Err(ApiError::Validation(vec![non_member_memberships("")]))
+        };
     }
     memberships.check_edition(state.extensions.edition)?;
     let memberships = memberships
         .validate(user.org_role, state.extensions.edition, "")
         .map_err(ApiError::Validation)?;
-    repo::organizations::lock(&mut tx).await?;
     repo::memberships::replace_for_user(&mut tx, user.id, &memberships, state.clock.now()).await?;
     let updated = user_body(&ctx, &mut tx, user.id).await?;
     tx.commit().await?;
@@ -363,7 +363,7 @@ pub async fn replace_user_memberships(
 ///
 /// The user can no longer sign in, and every session of theirs ends before the response is
 /// sent. Needs `users.manage`, and `owners.manage` for an owner. Nobody deactivates themselves,
-/// and the last active owner stays.
+/// and the last active owner stays. An API key can deactivate only a member user.
 #[utoipa::path(
     post,
     path = "/v1/users/{user_id}/deactivate",
@@ -373,7 +373,7 @@ pub async fn replace_user_memberships(
     responses(
         (status = 200, description = "The deactivated user; their sessions have ended.", body = UserBody),
         (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner, or an API key attempts to manage a non-member role; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not Found: no such user in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Conflict: the caller's own account, or the organization's last active owner.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
@@ -384,13 +384,14 @@ pub async fn deactivate_user(
     Path(raw_id): Path<String>,
 ) -> Result<Json<UserBody>, ApiError> {
     let mut tx = ctx.tenant_tx().await?;
-    let user = managed_user(&ctx, &mut tx, &raw_id).await?;
+    let user = locked_user(&mut tx, &raw_id).await?;
+    ctx.require(OrgPermission::UsersManage)?;
+    require_manage_role(&ctx, user.org_role)?;
     if ctx.user_id() == Some(user.id) {
         return Err(ApiError::Conflict {
             detail: SELF_DEACTIVATION,
         });
     }
-    repo::organizations::lock(&mut tx).await?;
     keep_an_owner(&mut tx, &user).await?;
     repo::users::set_status(&mut tx, user.id, UserStatus::Deactivated).await?;
     let sessions_ended = repo::sessions::delete_for_user(&mut tx, user.id, None).await?;
@@ -413,7 +414,7 @@ pub async fn deactivate_user(
 /// Reactivate a user.
 ///
 /// The user can sign in again with their password. Needs `users.manage`, and `owners.manage`
-/// for an owner.
+/// for an owner. An API key can reactivate only a member user.
 #[utoipa::path(
     post,
     path = "/v1/users/{user_id}/reactivate",
@@ -423,7 +424,7 @@ pub async fn deactivate_user(
     responses(
         (status = 200, description = "The active user.", body = UserBody),
         (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner, or an API key attempts to manage a non-member role; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not Found: no such user in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
 )]
@@ -433,7 +434,9 @@ pub async fn reactivate_user(
     Path(raw_id): Path<String>,
 ) -> Result<Json<UserBody>, ApiError> {
     let mut tx = ctx.tenant_tx().await?;
-    let user = managed_user(&ctx, &mut tx, &raw_id).await?;
+    let user = locked_user(&mut tx, &raw_id).await?;
+    ctx.require(OrgPermission::UsersManage)?;
+    require_manage_role(&ctx, user.org_role)?;
     repo::users::set_status(&mut tx, user.id, UserStatus::Active).await?;
     let updated = user_body(&ctx, &mut tx, user.id).await?;
     tx.commit().await?;

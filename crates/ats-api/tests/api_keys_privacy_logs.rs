@@ -12,6 +12,7 @@ mod common;
 use std::sync::Arc;
 
 use ats_core::auth::OrgRole;
+use ats_core::auth::permissions::{ApiKeyGrant, BusinessUnitRole};
 use ats_core::email::RecordingEmailSender;
 use ats_core::testing;
 use serde_json::json;
@@ -73,6 +74,27 @@ async fn key_logs_carry_events_and_never_the_key() {
         assert_eq!(response.status, 401);
         texts.push(response.text);
     }
+    let unsupported = testing::api_keys::insert_api_key(
+        &app.pool,
+        org,
+        owner,
+        "Stored unsupported grant",
+        ApiKeyGrant::BusinessUnit {
+            business_unit_id: unit,
+            role: BusinessUnitRole::ClientReviewer,
+        },
+        common::start_time(),
+        None,
+    )
+    .await;
+    let refused = send(
+        &app.router,
+        key_request("GET", "/v1/me", unsupported.token.expose(), None, false),
+    )
+    .await;
+    assert_eq!(refused.status, 401);
+    texts.push(refused.text);
+
     let list = call(&app.router, "GET", "/v1/api-keys", &token, None).await;
     assert_eq!(list.status, 200);
     texts.push(list.text);
@@ -118,7 +140,10 @@ async fn key_logs_carry_events_and_never_the_key() {
             "POST",
             "/v1/invitations",
             &admin_key,
-            Some(&json!({ "email": "invitee.keys@example.com", "org_role": "member" })),
+            Some(&json!({
+                "email": "invitee.keys@example.com", "org_role": "member",
+                "memberships": [{ "business_unit_id": unit, "role": "recruiter" }]
+            })),
             false,
         ),
     )
@@ -145,7 +170,7 @@ async fn key_logs_carry_events_and_never_the_key() {
         (
             "PATCH",
             format!("/v1/users/{member}"),
-            Some(json!({ "org_role": "admin" })),
+            Some(json!({ "display_name": "Renamed member" })),
             200,
         ),
     ] {
@@ -166,7 +191,7 @@ async fn key_logs_carry_events_and_never_the_key() {
         ("team.user.memberships_changed", &member.to_string()),
         ("team.user.deactivated", &member.to_string()),
         ("team.user.reactivated", &member.to_string()),
-        ("team.user.role_changed", &member.to_string()),
+        ("team.user.display_name_changed", &member.to_string()),
     ] {
         let lines: Vec<&str> = text
             .lines()
@@ -186,8 +211,12 @@ async fn key_logs_carry_events_and_never_the_key() {
     assert!(text.contains(&org.to_string()), "{text}");
     assert!(text.contains(&owner.to_string()), "{text}");
     assert!(!text.contains("owner.keys@example.com"), "{text}");
+    assert!(!text.contains("Renamed member"), "{text}");
+    assert!(!text.contains(&unsupported.id.to_string()), "{text}");
+    assert!(!text.contains(unsupported.token.key_id()), "{text}");
     texts.push(text);
     for text in texts {
+        assert!(!text.contains(unsupported.token.expose()), "{text}");
         assert!(!text.contains(&key), "{text}");
         assert!(!text.contains(&secret), "{text}");
         assert!(!text.contains(&tampered), "{text}");

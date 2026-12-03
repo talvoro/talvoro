@@ -276,8 +276,7 @@
         "type": "object"
       },
       "ApiKeyGrantBody": {
-        "additionalProperties": false,
-        "description": "What an API key may do: organization-wide `admin` (no `business_unit_id`), or one business\nunit role in one unit.",
+        "description": "The grant recorded for an API key.",
         "properties": {
           "business_unit_id": {
             "description": "The unit of a business unit role; absent or `null` for `admin`.",
@@ -313,7 +312,7 @@
         "type": "object"
       },
       "ApiKeyRoleName": {
-        "description": "The role an API key acts with.",
+        "description": "The role recorded for an API key.",
         "enum": [
           "admin",
           "recruiter",
@@ -1041,7 +1040,7 @@
             ]
           },
           "grant": {
-            "$ref": "#/components/schemas/ApiKeyGrantBody"
+            "$ref": "#/components/schemas/CreateApiKeyGrant"
           },
           "name": {
             "description": "1 to 80 characters after trimming, unique among the organization's keys that are not\nrevoked.",
@@ -1053,6 +1052,37 @@
           "grant"
         ],
         "type": "object"
+      },
+      "CreateApiKeyGrant": {
+        "additionalProperties": false,
+        "description": "Organization-wide `admin` or one supported role in a business unit.",
+        "properties": {
+          "business_unit_id": {
+            "description": "The unit of a business unit role; absent or `null` for `admin`.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/CreateApiKeyRole"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
+      "CreateApiKeyRole": {
+        "description": "The roles that either edition can issue to an API key.",
+        "enum": [
+          "admin",
+          "recruiter",
+          "hiring_manager",
+          "interviewer"
+        ],
+        "type": "string"
       },
       "CreateBusinessUnit": {
         "additionalProperties": false,
@@ -3129,7 +3159,7 @@
         ]
       },
       "post": {
-        "description": "Returns the full key `tlv_<key_id>_<secret>` in this response only. Its grant is\norganization-wide `admin`, or one business unit role in one unit; `client_reviewer` only in\nthe Enterprise build and in an external-client unit. Needs `api_keys.manage`, which keys never\nhold.",
+        "description": "Returns the full key `tlv_<key_id>_<secret>` in this response only. Its grant is\norganization-wide `admin`, or `recruiter`, `hiring_manager`, or `interviewer` in one business\nunit. Both editions accept the same roles. Needs `api_keys.manage`, which keys never hold.",
         "operationId": "createApiKey",
         "requestBody": {
           "content": {
@@ -3170,7 +3200,7 @@
                 }
               }
             },
-            "description": "Forbidden: the caller lacks `api_keys.manage`; or Enterprise Feature: a `client_reviewer` grant in the Community build; or CSRF Rejected: `Origin` is missing or not the public origin."
+            "description": "Forbidden: the caller lacks `api_keys.manage`; or CSRF Rejected: `Origin` is missing or not the public origin."
           },
           "404": {
             "content": {
@@ -3200,7 +3230,7 @@
                 }
               }
             },
-            "description": "Validation Failed. Codes: `name.invalid_length`, `name.control_characters`, `grant.business_unit_id.not_allowed`, `grant.business_unit_id.required`, `grant.business_unit_id.archived`, `grant.role.client_reviewer_not_external`, `expires_at.invalid`, `expires_at.in_past`; or a field is missing, unknown, or of the wrong type."
+            "description": "Validation Failed. Codes: `name.invalid_length`, `name.control_characters`, `grant.business_unit_id.not_allowed`, `grant.business_unit_id.required`, `grant.business_unit_id.archived`, `expires_at.invalid`, `expires_at.in_past`; or a field is missing, unknown, or of the wrong type."
           },
           "500": {
             "content": {
@@ -4913,7 +4943,7 @@
         ]
       },
       "post": {
-        "description": "Sends an email with a link that is valid for 7 days. A pending invitation to the same address\nis replaced. Needs `users.manage`, and `owners.manage` to invite an owner or to replace an\nowner's invitation. Every business unit\nis looked up in the caller's organization first: a unit of another organization is `404`.",
+        "description": "Sends an email with a link that is valid for 7 days. A pending invitation to the same address\nis replaced. Needs `users.manage`, and `owners.manage` to invite an owner or to replace an\nowner's invitation. An API key can create or replace only member invitations. Every business\nunit is looked up in the caller's organization first: a unit of another organization is `404`.",
         "operationId": "createInvitation",
         "requestBody": {
           "content": {
@@ -4954,7 +4984,7 @@
                 }
               }
             },
-            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` to invite an owner or to replace an owner's pending invitation; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin."
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` to invite an owner or to replace an owner's pending invitation, or an API key attempts to create or replace a non-member invitation; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin."
           },
           "404": {
             "content": {
@@ -5197,7 +5227,7 @@
     },
     "/v1/invitations/{invitation_id}": {
       "delete": {
-        "description": "Its link stops working at once. Needs `users.manage`, and `owners.manage` for an owner\ninvitation.",
+        "description": "Its link stops working at once. Needs `users.manage`, and `owners.manage` for an owner\ninvitation. An API key can revoke only a member invitation.",
         "operationId": "revokeInvitation",
         "parameters": [
           {
@@ -5233,7 +5263,7 @@
                 }
               }
             },
-            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation; or CSRF Rejected: `Origin` is missing or not the public origin."
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation, or an API key attempts to manage a non-member invitation; or CSRF Rejected: `Origin` is missing or not the public origin."
           },
           "404": {
             "content": {
@@ -5264,7 +5294,7 @@
     },
     "/v1/invitations/{invitation_id}/resend": {
       "post": {
-        "description": "Sends a new link, valid for 7 days from now; the previous link stops working. Needs\n`users.manage`, and `owners.manage` for an owner invitation.",
+        "description": "Sends a new link, valid for 7 days from now; the previous link stops working. Needs\n`users.manage`, and `owners.manage` for an owner invitation. An API key can resend only a\nmember invitation.",
         "operationId": "resendInvitation",
         "parameters": [
           {
@@ -5307,7 +5337,7 @@
                 }
               }
             },
-            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation; or CSRF Rejected: `Origin` is missing or not the public origin."
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation, or an API key attempts to manage a non-member invitation; or CSRF Rejected: `Origin` is missing or not the public origin."
           },
           "404": {
             "content": {
@@ -6364,7 +6394,7 @@
     },
     "/v1/users/{user_id}": {
       "patch": {
-        "description": "The display name and the organization role. Needs `users.manage`, and `owners.manage` when\nthe user is or becomes an owner. Promoting a member to `admin` or `owner` removes their\nmemberships; demoting to `member` leaves them with none until they are set.",
+        "description": "The display name and the organization role. Needs `users.manage`, and `owners.manage` when\nthe user is or becomes an owner. Promoting a member to `admin` or `owner` removes their\nmemberships; demoting to `member` leaves them with none until they are set. An API key can\nchange only a member user and cannot change their organization role to admin or owner.",
         "operationId": "updateUser",
         "parameters": [
           {
@@ -6417,7 +6447,7 @@
                 }
               }
             },
-            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; or CSRF Rejected: `Origin` is missing or not the public origin."
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner, or an API key attempts to manage a non-member role; or CSRF Rejected: `Origin` is missing or not the public origin."
           },
           "404": {
             "content": {
@@ -6468,7 +6498,7 @@
     },
     "/v1/users/{user_id}/deactivate": {
       "post": {
-        "description": "The user can no longer sign in, and every session of theirs ends before the response is\nsent. Needs `users.manage`, and `owners.manage` for an owner. Nobody deactivates themselves,\nand the last active owner stays.",
+        "description": "The user can no longer sign in, and every session of theirs ends before the response is\nsent. Needs `users.manage`, and `owners.manage` for an owner. Nobody deactivates themselves,\nand the last active owner stays. An API key can deactivate only a member user.",
         "operationId": "deactivateUser",
         "parameters": [
           {
@@ -6511,7 +6541,7 @@
                 }
               }
             },
-            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; or CSRF Rejected: `Origin` is missing or not the public origin."
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner, or an API key attempts to manage a non-member role; or CSRF Rejected: `Origin` is missing or not the public origin."
           },
           "404": {
             "content": {
@@ -6552,7 +6582,7 @@
     },
     "/v1/users/{user_id}/memberships": {
       "put": {
-        "description": "The body is the complete new set: one role per business unit. Only `member` users have\nmemberships. Needs `users.manage`. Every business unit is looked up in the caller's\norganization first: a unit of another organization is `404`.",
+        "description": "The body is the complete new set: one role per business unit. Only `member` users have\nmemberships. Needs `users.manage`. Every business unit is looked up in the caller's\norganization first: a unit of another organization is `404`. An API key can change only a\nmember user's memberships.",
         "operationId": "replaceUserMemberships",
         "parameters": [
           {
@@ -6608,7 +6638,7 @@
                 }
               }
             },
-            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin."
+            "description": "Forbidden: the role lacks `users.manage` or an API key attempts to manage a non-member role; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin."
           },
           "404": {
             "content": {
@@ -6649,7 +6679,7 @@
     },
     "/v1/users/{user_id}/reactivate": {
       "post": {
-        "description": "The user can sign in again with their password. Needs `users.manage`, and `owners.manage`\nfor an owner.",
+        "description": "The user can sign in again with their password. Needs `users.manage`, and `owners.manage`\nfor an owner. An API key can reactivate only a member user.",
         "operationId": "reactivateUser",
         "parameters": [
           {
@@ -6692,7 +6722,7 @@
                 }
               }
             },
-            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; or CSRF Rejected: `Origin` is missing or not the public origin."
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner, or an API key attempts to manage a non-member role; or CSRF Rejected: `Origin` is missing or not the public origin."
           },
           "404": {
             "content": {

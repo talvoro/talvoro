@@ -295,3 +295,86 @@ async fn use_is_recorded_at_most_once_a_minute() {
         assert_eq!(last_used().await, Some(later(expected)), "at {at}");
     }
 }
+
+#[tokio::test]
+async fn concurrent_authentication_records_at_most_one_use_and_never_goes_backwards() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let (org, owner) = organization(&pool, "racing-keys").await;
+    let key = testing::api_keys::insert_api_key(
+        &pool,
+        org,
+        owner,
+        "Racing key",
+        ApiKeyGrant::OrganizationAdmin,
+        now(),
+        None,
+    )
+    .await;
+
+    // Count affected rows, including redundant writes of the same timestamp.
+    sqlx::raw_sql(
+        "CREATE TABLE key_use_writes (last_used_at timestamptz NOT NULL);
+         CREATE FUNCTION count_key_use_write() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             INSERT INTO key_use_writes VALUES (NEW.last_used_at);
+             RETURN NEW;
+         END
+         $$;
+         CREATE TRIGGER count_key_use_writes AFTER UPDATE OF last_used_at ON api_keys
+         FOR EACH ROW EXECUTE FUNCTION count_key_use_write();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for (newest, older) in [(later(120), later(120)), (later(240), later(239))] {
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('talvoro.system_access', 'on', true)")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        sqlx::query("SELECT id FROM api_keys WHERE organization_id = $1 AND id = $2 FOR UPDATE")
+            .bind(org.as_uuid())
+            .bind(key.id.as_uuid())
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+        let second_can_start = tokio::sync::Barrier::new(2);
+        let first = api_keys::authenticate(&pool, key.token.expose(), newest);
+        let second = async {
+            second_can_start.wait().await;
+            api_keys::authenticate(&pool, key.token.expose(), older).await
+        };
+        let release = async {
+            testing::until_waiters_on(&pool, pid, 1).await;
+            second_can_start.wait().await;
+            testing::until_waiters_on(&pool, pid, 2).await;
+            blocker.commit().await.unwrap();
+        };
+        let (first, second, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(first, second, release)
+        })
+        .await
+        .expect("both authentications reached the key row lock");
+        assert_eq!(first.unwrap().unwrap().api_key_id, key.id);
+        assert_eq!(second.unwrap().unwrap().api_key_id, key.id);
+        let writes: i64 = sqlx::query_scalar("SELECT count(*) FROM key_use_writes")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(writes, 1, "one write per burst");
+        sqlx::query("TRUNCATE key_use_writes")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut tx = testing::tenant_tx(&pool, org).await;
+        let stored = repo::api_keys::get(&mut tx, key.id).await.unwrap().unwrap();
+        assert_eq!(stored.last_used_at, Some(newest));
+        tx.commit().await.unwrap();
+    }
+}

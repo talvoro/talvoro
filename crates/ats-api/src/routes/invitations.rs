@@ -9,7 +9,6 @@
 //!
 //! Security events (spec §4) are logged at `info` with IDs only: never an email or a token.
 
-use ats_core::auth::OrgRole;
 use ats_core::auth::invitations::{self, ACCEPT_PATH, AcceptError, AcceptField, Acceptance};
 use ats_core::auth::link_token::LinkToken;
 use ats_core::auth::permissions::OrgPermission;
@@ -38,7 +37,8 @@ use crate::request_id::RequestId;
 use crate::routes::auth::{OrgRoleName, load_me, trace_id};
 use crate::routes::roles::{org_role, org_role_name};
 use crate::routes::team::{
-    MembershipBody, invalid_field, membership_bodies, path_id, resolve_memberships,
+    MembershipBody, invalid_field, membership_bodies, path_id, require_manage_role,
+    resolve_memberships,
 };
 
 const EMAIL_IN_USE: &str = "A user of this organization already has this email address.";
@@ -227,9 +227,7 @@ async fn managed_invitation(
         .filter(Invitation::is_pending)
         .ok_or(ApiError::NotFound)?;
     ctx.require(OrgPermission::UsersManage)?;
-    if invitation.org_role == OrgRole::Owner {
-        ctx.require(OrgPermission::OwnersManage)?;
-    }
+    require_manage_role(ctx, invitation.org_role)?;
     Ok(invitation)
 }
 
@@ -237,8 +235,8 @@ async fn managed_invitation(
 ///
 /// Sends an email with a link that is valid for 7 days. A pending invitation to the same address
 /// is replaced. Needs `users.manage`, and `owners.manage` to invite an owner or to replace an
-/// owner's invitation. Every business unit
-/// is looked up in the caller's organization first: a unit of another organization is `404`.
+/// owner's invitation. An API key can create or replace only member invitations. Every business
+/// unit is looked up in the caller's organization first: a unit of another organization is `404`.
 #[utoipa::path(
     post,
     path = "/v1/invitations",
@@ -248,7 +246,7 @@ async fn managed_invitation(
     responses(
         (status = 201, description = "The invitation; its email was sent.", body = InvitationBody),
         (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` to invite an owner or to replace an owner's pending invitation; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` to invite an owner or to replace an owner's pending invitation, or an API key attempts to create or replace a non-member invitation; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not Found: a business unit of a membership is not in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Conflict: a user of this organization already has this email address.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation Failed. Codes: `email.invalid`, `memberships.not_member`, `memberships.duplicate_unit`, `memberships.archived_unit`, `memberships.client_reviewer_not_external`; or a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
@@ -266,9 +264,7 @@ pub async fn create_invitation(
     let memberships = resolve_memberships(&mut tx, &request.memberships).await?;
     let role = org_role(request.org_role);
     ctx.require(OrgPermission::UsersManage)?;
-    if role == OrgRole::Owner {
-        ctx.require(OrgPermission::OwnersManage)?;
-    }
+    require_manage_role(&ctx, role)?;
     memberships.check_edition(state.extensions.edition)?;
     let mut errors = Vec::new();
     let email = validate::email(&request.email)
@@ -288,18 +284,16 @@ pub async fn create_invitation(
     let (Some(email), Some(memberships)) = (email, memberships) else {
         return Err(ApiError::Validation(errors));
     };
-    mail_setup(&state)?;
-
     repo::organizations::lock(&mut tx).await?;
-    // The new invitation replaces a pending one to the same address, which is a revocation:
-    // replacing an owner invitation needs `owners.manage`, whatever the new role.
-    let replaces_owner = repo::invitations::list_pending(&mut tx)
+    // Replacing a pending invitation revokes it, so both roles must be manageable.
+    if let Some(pending) = repo::invitations::list_pending(&mut tx)
         .await?
-        .iter()
-        .any(|pending| pending.email == email && pending.org_role == OrgRole::Owner);
-    if replaces_owner {
-        ctx.require(OrgPermission::OwnersManage)?;
+        .into_iter()
+        .find(|pending| pending.email == email)
+    {
+        require_manage_role(&ctx, pending.org_role)?;
     }
+    mail_setup(&state)?;
     if repo::users::email_taken(&mut tx, &email).await? {
         return Err(ApiError::Conflict {
             detail: EMAIL_IN_USE,
@@ -369,7 +363,8 @@ pub async fn list_invitations(
 /// Resend an invitation.
 ///
 /// Sends a new link, valid for 7 days from now; the previous link stops working. Needs
-/// `users.manage`, and `owners.manage` for an owner invitation.
+/// `users.manage`, and `owners.manage` for an owner invitation. An API key can resend only a
+/// member invitation.
 #[utoipa::path(
     post,
     path = "/v1/invitations/{invitation_id}/resend",
@@ -379,7 +374,7 @@ pub async fn list_invitations(
     responses(
         (status = 200, description = "The invitation with its new expiry; the email was sent.", body = InvitationBody),
         (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation, or an API key attempts to manage a non-member invitation; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not Found: no pending invitation with this ID in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 502, description = "Upstream Failed: the email service failed. The previous link still works.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "Service Unavailable: email sending is not configured. The previous link still works.", body = ProblemDetails, content_type = "application/problem+json"),
@@ -423,7 +418,7 @@ pub async fn resend_invitation(
 /// Revoke an invitation.
 ///
 /// Its link stops working at once. Needs `users.manage`, and `owners.manage` for an owner
-/// invitation.
+/// invitation. An API key can revoke only a member invitation.
 #[utoipa::path(
     delete,
     path = "/v1/invitations/{invitation_id}",
@@ -433,7 +428,7 @@ pub async fn resend_invitation(
     responses(
         (status = 204, description = "Revoked."),
         (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation, or an API key attempts to manage a non-member invitation; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not Found: no pending invitation with this ID in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
 )]

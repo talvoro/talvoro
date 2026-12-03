@@ -1,22 +1,21 @@
 //! API keys (spec §7.7, ADR 0003 §4).
 //!
 //! An API key is an organization credential with one grant: organization-wide `admin`, or one
-//! business unit role in one unit. The full key (`tlv_<key_id>_<secret>`) is in the creation
+//! of the supported roles in one business unit. The full key (`tlv_<key_id>_<secret>`) is in the creation
 //! response only; lists show its display prefix `tlv_<key_id>`, which cannot authenticate, and
 //! only the SHA-256 of the secret is stored. Every operation needs `api_keys.manage`, which only
 //! owner and admin users hold: a key can never manage keys.
 //!
 //! The checks run in the order of every team route ([`crate::routes::team`]): IDs resolved in the
-//! caller's organization (`404`), the permission (`403`), the edition (`403 enterprise-feature`
-//! for a `client_reviewer` grant in the Community build), validation (`422`), then the
-//! organization's invariants (`409`).
+//! caller's organization (`404`), the permission (`403`), validation (`422`), then the
+//! organization's invariants (`409`). Both editions accept the same key grants.
 //!
 //! Security events (spec §4) are logged at `info` with the event name, IDs, outcome, and
 //! `trace_id`; never the key, its secret, or its name.
 
 use ats_core::auth::api_keys::ApiKeyToken;
 use ats_core::auth::permissions::{
-    ApiKeyGrant, AuthError, BusinessUnitRole, NotGrantable, OrgPermission, UnitPermission,
+    ApiKeyGrant, AuthError, BusinessUnitRole, OrgPermission, UnitPermission,
 };
 use ats_core::ids::{ApiKeyId, BusinessUnitId};
 use ats_core::repo;
@@ -44,8 +43,8 @@ const MAX_NAME_CHARS: usize = 80;
 
 const NAME_TAKEN: &str = "An API key that is not revoked already has this name.";
 
-/// The role an API key acts with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+/// The role recorded for an API key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ApiKeyRoleName {
     /// Organization-wide: the admin's permissions except `api_keys.manage`,
@@ -54,31 +53,15 @@ pub enum ApiKeyRoleName {
     Recruiter,
     HiringManager,
     Interviewer,
-    /// Enterprise only, and only in an external-client unit, where the Enterprise build masks
-    /// the PII it reads.
+    /// A stored unsupported grant. Visible to administrators for revocation.
     ClientReviewer,
 }
 
-impl ApiKeyRoleName {
-    fn unit_role(self) -> Option<BusinessUnitRole> {
-        match self {
-            Self::Admin => None,
-            Self::Recruiter => Some(BusinessUnitRole::Recruiter),
-            Self::HiringManager => Some(BusinessUnitRole::HiringManager),
-            Self::Interviewer => Some(BusinessUnitRole::Interviewer),
-            Self::ClientReviewer => Some(BusinessUnitRole::ClientReviewer),
-        }
-    }
-}
-
-/// What an API key may do: organization-wide `admin` (no `business_unit_id`), or one business
-/// unit role in one unit.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
+/// The grant recorded for an API key.
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct ApiKeyGrantBody {
     pub role: ApiKeyRoleName,
     /// The unit of a business unit role; absent or `null` for `admin`.
-    #[serde(default)]
     #[schema(value_type = Option<String>, format = "uuid")]
     pub business_unit_id: Option<Uuid>,
 }
@@ -137,6 +120,38 @@ pub struct ApiKeyList {
     pub api_keys: Vec<ApiKeyBody>,
 }
 
+/// The roles that either edition can issue to an API key.
+#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CreateApiKeyRole {
+    Admin,
+    Recruiter,
+    HiringManager,
+    Interviewer,
+}
+
+impl CreateApiKeyRole {
+    fn unit_role(self) -> Option<BusinessUnitRole> {
+        match self {
+            Self::Admin => None,
+            Self::Recruiter => Some(BusinessUnitRole::Recruiter),
+            Self::HiringManager => Some(BusinessUnitRole::HiringManager),
+            Self::Interviewer => Some(BusinessUnitRole::Interviewer),
+        }
+    }
+}
+
+/// Organization-wide `admin` or one supported role in a business unit.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateApiKeyGrant {
+    pub role: CreateApiKeyRole,
+    /// The unit of a business unit role; absent or `null` for `admin`.
+    #[serde(default)]
+    #[schema(value_type = Option<String>, format = "uuid")]
+    pub business_unit_id: Option<Uuid>,
+}
+
 /// A new API key.
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -144,7 +159,7 @@ pub struct CreateApiKey {
     /// 1 to 80 characters after trimming, unique among the organization's keys that are not
     /// revoked.
     pub name: String,
-    pub grant: ApiKeyGrantBody,
+    pub grant: CreateApiKeyGrant,
     /// An RFC 3339 timestamp in the future; absent or `null` for a key that does not expire.
     #[serde(default)]
     #[schema(format = "date-time")]
@@ -207,7 +222,7 @@ fn valid_name(value: &str) -> Result<String, FieldError> {
 
 /// The grant a request asks for, its unit loaded, before validation.
 struct RequestedGrant {
-    role: ApiKeyRoleName,
+    role: CreateApiKeyRole,
     unit: Option<BusinessUnit>,
 }
 
@@ -217,7 +232,7 @@ impl RequestedGrant {
     async fn resolve(
         ctx: &AuthContext,
         tx: &mut ats_core::tenancy::TenantTx,
-        grant: &ApiKeyGrantBody,
+        grant: &CreateApiKeyGrant,
     ) -> Result<Self, ApiError> {
         let unit = match grant.business_unit_id {
             Some(id) => {
@@ -239,66 +254,29 @@ impl RequestedGrant {
         })
     }
 
-    /// Step 3: a role the build does not grant is an Enterprise feature.
-    fn check_edition(&self, edition: ats_core::extensions::Edition) -> Result<(), ApiError> {
-        let Some(role) = self.role.unit_role() else {
-            return Ok(());
-        };
-        let external = self
-            .unit
-            .as_ref()
-            .is_some_and(|unit| unit.is_external_client);
-        if role.grantable_in(edition, external) == Err(NotGrantable::EnterpriseOnly) {
-            return Err(ApiError::EnterpriseFeature);
-        }
-        Ok(())
-    }
-
-    /// Step 4: `admin` has no unit; a business unit role has exactly one, not archived, and
-    /// `client_reviewer` only in an external-client unit.
-    fn validate(
-        self,
-        edition: ats_core::extensions::Edition,
-    ) -> Result<ApiKeyGrant, Vec<FieldError>> {
+    /// Admin has no unit. A business unit role needs exactly one active unit.
+    fn validate(self) -> Result<ApiKeyGrant, FieldError> {
         match (self.role.unit_role(), self.unit) {
             (None, None) => Ok(ApiKeyGrant::OrganizationAdmin),
-            (None, Some(_)) => Err(vec![FieldError::with_code(
+            (None, Some(_)) => Err(FieldError::with_code(
                 "/grant/business_unit_id",
                 "grant.business_unit_id.not_allowed",
                 "An admin key acts in the whole organization and names no business unit.",
-            )]),
-            (Some(_), None) => Err(vec![FieldError::with_code(
+            )),
+            (Some(_), None) => Err(FieldError::with_code(
                 "/grant/business_unit_id",
                 "grant.business_unit_id.required",
                 "A business unit role needs the business unit it acts in.",
-            )]),
-            (Some(role), Some(unit)) => {
-                let mut errors = Vec::new();
-                if unit.is_archived() {
-                    errors.push(FieldError::with_code(
-                        "/grant/business_unit_id",
-                        "grant.business_unit_id.archived",
-                        "The business unit is archived and takes no new API keys.",
-                    ));
-                }
-                if role.grantable_in(edition, unit.is_external_client)
-                    == Err(NotGrantable::NotExternalClient)
-                {
-                    errors.push(FieldError::with_code(
-                        "/grant/role",
-                        "grant.role.client_reviewer_not_external",
-                        "Client reviewers exist only in external-client business units.",
-                    ));
-                }
-                if errors.is_empty() {
-                    Ok(ApiKeyGrant::BusinessUnit {
-                        business_unit_id: unit.id,
-                        role,
-                    })
-                } else {
-                    Err(errors)
-                }
-            }
+            )),
+            (Some(_), Some(unit)) if unit.is_archived() => Err(FieldError::with_code(
+                "/grant/business_unit_id",
+                "grant.business_unit_id.archived",
+                "The business unit is archived and takes no new API keys.",
+            )),
+            (Some(role), Some(unit)) => Ok(ApiKeyGrant::BusinessUnit {
+                business_unit_id: unit.id,
+                role,
+            }),
         }
     }
 }
@@ -335,9 +313,8 @@ fn grant_name(grant: &ApiKeyGrant) -> &'static str {
 /// Create an API key.
 ///
 /// Returns the full key `tlv_<key_id>_<secret>` in this response only. Its grant is
-/// organization-wide `admin`, or one business unit role in one unit; `client_reviewer` only in
-/// the Enterprise build and in an external-client unit. Needs `api_keys.manage`, which keys never
-/// hold.
+/// organization-wide `admin`, or `recruiter`, `hiring_manager`, or `interviewer` in one business
+/// unit. Both editions accept the same roles. Needs `api_keys.manage`, which keys never hold.
 #[utoipa::path(
     post,
     path = "/v1/api-keys",
@@ -347,10 +324,10 @@ fn grant_name(grant: &ApiKeyGrant) -> &'static str {
     responses(
         (status = 201, description = "Created. The only response that carries the full key.", body = CreatedApiKey),
         (status = 401, description = "Unauthenticated: no session or API key, or it expired, ended, or was revoked.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Forbidden: the caller lacks `api_keys.manage`; or Enterprise Feature: a `client_reviewer` grant in the Community build; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the caller lacks `api_keys.manage`; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not Found: the grant's business unit is not in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Conflict: a key that is not revoked already has this name.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 422, description = "Validation Failed. Codes: `name.invalid_length`, `name.control_characters`, `grant.business_unit_id.not_allowed`, `grant.business_unit_id.required`, `grant.business_unit_id.archived`, `grant.role.client_reviewer_not_external`, `expires_at.invalid`, `expires_at.in_past`; or a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Validation Failed. Codes: `name.invalid_length`, `name.control_characters`, `grant.business_unit_id.not_allowed`, `grant.business_unit_id.required`, `grant.business_unit_id.archived`, `expires_at.invalid`, `expires_at.in_past`; or a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
 )]
 pub async fn create_api_key(
@@ -362,16 +339,11 @@ pub async fn create_api_key(
     let mut tx = ctx.tenant_tx().await?;
     let requested = RequestedGrant::resolve(&ctx, &mut tx, &request.grant).await?;
     ctx.require(OrgPermission::ApiKeysManage)?;
-    let edition = state.extensions.edition;
-    requested.check_edition(edition)?;
 
     let now = state.clock.now();
     let mut errors = Vec::new();
     let name = valid_name(&request.name).map_err(|e| errors.push(e)).ok();
-    let grant = requested
-        .validate(edition)
-        .map_err(|issues| errors.extend(issues))
-        .ok();
+    let grant = requested.validate().map_err(|e| errors.push(e)).ok();
     let expires_at = valid_expiry(request.expires_at.as_deref(), now)
         .map_err(|e| errors.push(e))
         .ok();

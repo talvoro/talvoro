@@ -22,7 +22,6 @@ use sqlx::{PgPool, Row};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use crate::ai::clock;
 use crate::auth::permissions::{ApiKeyGrant, BusinessUnitRole};
 use crate::db::DbError;
 use crate::ids::{ApiKeyId, BusinessUnitId, OrganizationId, UserId};
@@ -200,21 +199,22 @@ impl ApiKeyPrincipal {
 
 const FIND: &str = "\
 SELECT id, organization_id, secret_hash, grant_role, business_unit_id, created_by,
-       (extract(epoch FROM last_used_at) * 1000000)::bigint AS last_used_at,
        (extract(epoch FROM expires_at) * 1000000)::bigint AS expires_at,
        revoked_at IS NOT NULL AS revoked
 FROM api_keys
 WHERE key_id = $1";
 
 const TOUCH: &str = "\
-UPDATE api_keys SET last_used_at = to_timestamp($2::float8 / 1000000)
-WHERE id = $1 AND revoked_at IS NULL";
+UPDATE api_keys SET last_used_at = to_timestamp($3::float8 / 1000000)
+WHERE organization_id = $1 AND id = $2 AND revoked_at IS NULL
+  AND (last_used_at IS NULL
+       OR last_used_at <= to_timestamp($3::float8 / 1000000) - $4::float8 * interval '1 second')";
 
 /// System scope: the principal of `presented`, the value of an `Authorization: Bearer` header,
 /// if it is a well-formed key whose row exists, whose secret matches, and that is neither
-/// revoked nor expired at `now`. Every other case is `None`, so an unknown, revoked, expired, or
-/// mismatched key gets the same `401`. `last_used_at` moves to `now` when it is unset or a
-/// minute old or more.
+/// revoked nor expired at `now` and holds a supported grant. Every
+/// other case is `None` so invalid and unsupported keys get the same `401`. `last_used_at` moves
+/// to `now` when it is unset or at least a minute old, including under concurrent use.
 pub async fn authenticate(
     pool: &PgPool,
     presented: &str,
@@ -243,20 +243,32 @@ pub async fn authenticate(
     let Some(grant) = grant_from_columns(&role, row.try_get("business_unit_id")?) else {
         return Ok(None);
     };
-    let api_key_id = ApiKeyId::from_uuid(row.try_get("id")?);
-    let last_used_at: Option<i64> = row.try_get("last_used_at")?;
-    let stale =
-        last_used_at.is_none_or(|at| clock::until(from_micros(at), now) >= LAST_USED_INTERVAL);
-    if stale {
-        sqlx::query(TOUCH)
-            .bind(api_key_id.as_uuid())
-            .bind(micros(now))
-            .execute(tx.conn())
-            .await?;
+    // Both editions use the same allowlist. A stored unsupported grant cannot authenticate.
+    if !matches!(
+        grant,
+        ApiKeyGrant::OrganizationAdmin
+            | ApiKeyGrant::BusinessUnit {
+                role: BusinessUnitRole::Recruiter
+                    | BusinessUnitRole::HiringManager
+                    | BusinessUnitRole::Interviewer,
+                ..
+            }
+    ) {
+        return Ok(None);
     }
+    let api_key_id = ApiKeyId::from_uuid(row.try_get("id")?);
+    let organization_id = OrganizationId::from_uuid(row.try_get("organization_id")?);
+    // PostgreSQL rechecks the predicate after a concurrent update to the key row.
+    sqlx::query(TOUCH)
+        .bind(organization_id.as_uuid())
+        .bind(api_key_id.as_uuid())
+        .bind(micros(now))
+        .bind(LAST_USED_INTERVAL.as_secs() as f64)
+        .execute(tx.conn())
+        .await?;
     tx.commit().await?;
     Ok(Some(ApiKeyPrincipal {
-        scope: TenantScope::new(OrganizationId::from_uuid(row.try_get("organization_id")?)),
+        scope: TenantScope::new(organization_id),
         api_key_id,
         grant,
         created_by: UserId::from_uuid(row.try_get("created_by")?),

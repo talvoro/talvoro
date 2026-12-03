@@ -714,7 +714,7 @@ async fn a_bearer_request_never_sets_or_clears_a_session() {
 }
 
 #[tokio::test]
-async fn creation_checks_ids_then_permission_then_edition_then_input_then_names() {
+async fn creation_checks_ids_then_permission_then_input_then_names() {
     let app = AuthApp::new().await;
     let acme = org(&app, "acme-create").await;
     let globex = org(&app, "globex-create").await;
@@ -762,23 +762,6 @@ async fn creation_checks_ids_then_permission_then_edition_then_input_then_names(
             .status,
         403
     );
-    // `client_reviewer` is Enterprise only.
-    testing::set_business_unit_state(&app.pool, acme.other_unit, false, true).await;
-    let response = create(
-        &app,
-        &acme.owner_token,
-        json!({
-            "name": "Reviewer",
-            "grant": { "role": "client_reviewer", "business_unit_id": acme.other_unit },
-        }),
-    )
-    .await;
-    assert_eq!(response.status, 403, "{}", response.text);
-    assert_eq!(
-        response.json()["type"],
-        "urn:talvoro:problem:enterprise-feature"
-    );
-
     // Validation, with stable codes.
     let codes = |response: &TestResponse| -> Vec<String> {
         assert_eq!(response.status, 422, "{}", response.text);
@@ -978,4 +961,55 @@ async fn a_key_has_no_password_to_change() {
     )
     .await;
     assert_eq!(response.status, 403, "{}", response.text);
+}
+
+#[tokio::test]
+async fn community_rejects_unsupported_key_grants_at_creation_and_authentication() {
+    let app = AuthApp::new().await;
+    let acme = org(&app, "unsupported-keys").await;
+    testing::set_business_unit_state(&app.pool, acme.unit, false, true).await;
+    for role in ["client_reviewer", "owner", "member", "unknown"] {
+        let response = create(
+            &app,
+            &acme.owner_token,
+            json!({ "name": "Unsupported", "grant": { "role": role, "business_unit_id": acme.unit } }),
+        ).await;
+        assert_eq!(response.status, 422, "{role}");
+        common::team::assert_problem(&response, 422, "validation-failed");
+    }
+    assert!(testing::snapshot(&app.pool, "api_keys").await.is_empty());
+
+    let reviewer = testing::api_keys::insert_api_key(
+        &app.pool,
+        acme.id,
+        acme.owner,
+        "Stored reviewer",
+        ApiKeyGrant::BusinessUnit {
+            business_unit_id: acme.unit,
+            role: BusinessUnitRole::ClientReviewer,
+        },
+        common::start_time(),
+        None,
+    )
+    .await;
+    let unknown = ats_core::auth::api_keys::ApiKeyToken::generate();
+    for uri in [
+        "/v1/me".to_owned(),
+        format!("/v1/business-units/{}/members", acme.unit),
+    ] {
+        let refused = with_key(&app, "GET", &uri, reviewer.token.expose(), None).await;
+        let unknown = with_key(&app, "GET", &uri, unknown.expose(), None).await;
+        assert_eq!(refused.status, 401);
+        common::team::assert_problem(&refused, 401, "unauthenticated");
+        assert_eq!(refused.json()["detail"], unknown.json()["detail"]);
+    }
+    let mut tx = testing::tenant_tx(&app.pool, acme.id).await;
+    assert_eq!(
+        ats_core::repo::api_keys::get(&mut tx, reviewer.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_used_at,
+        None
+    );
 }

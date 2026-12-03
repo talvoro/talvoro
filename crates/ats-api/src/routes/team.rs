@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 
 use ats_core::auth::OrgRole;
-use ats_core::auth::permissions::{BusinessUnitRole, NotGrantable};
+use ats_core::auth::permissions::{BusinessUnitRole, NotGrantable, OrgPermission};
 use ats_core::extensions::Edition;
 use ats_core::ids::BusinessUnitId;
 use ats_core::repo;
@@ -24,9 +24,30 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::auth::AuthContext;
 use crate::error::{ApiError, FieldError};
 use crate::routes::auth::BusinessUnitRoleName;
 use crate::routes::roles::{unit_role, unit_role_name};
+
+/// After checking `users.manage`, applies the operation rules for the current or requested
+/// organization role of the user or invitation (spec §6.2).
+pub(super) fn require_manage_role(ctx: &AuthContext, role: OrgRole) -> Result<(), ApiError> {
+    if role != OrgRole::Member && ctx.api_key_id().is_some() {
+        return Err(ApiError::Forbidden);
+    }
+    if role == OrgRole::Owner {
+        ctx.require(OrgPermission::OwnersManage)?;
+    }
+    Ok(())
+}
+
+pub(super) fn non_member_memberships(pointer: &str) -> FieldError {
+    FieldError::with_code(
+        pointer,
+        "memberships.not_member",
+        "Owners and admins act in every business unit and have no memberships.",
+    )
+}
 
 /// One business unit role in one unit.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -102,12 +123,7 @@ impl ResolvedMemberships {
     ) -> Result<BTreeMap<BusinessUnitId, BusinessUnitRole>, Vec<FieldError>> {
         let mut errors = Vec::new();
         if org_role != OrgRole::Member && !self.items.is_empty() {
-            errors.push(FieldError::with_code(
-                pointer,
-                "memberships.not_member",
-                "Owners and admins act in every business unit and have no memberships.",
-            ));
-            return Err(errors);
+            return Err(vec![non_member_memberships(pointer)]);
         }
         let mut memberships = BTreeMap::new();
         for (index, (unit, role)) in self.items.into_iter().enumerate() {

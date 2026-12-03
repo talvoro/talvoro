@@ -124,9 +124,8 @@ export interface paths {
         /**
          * Create an API key.
          * @description Returns the full key `tlv_<key_id>_<secret>` in this response only. Its grant is
-         *     organization-wide `admin`, or one business unit role in one unit; `client_reviewer` only in
-         *     the Enterprise build and in an external-client unit. Needs `api_keys.manage`, which keys never
-         *     hold.
+         *     organization-wide `admin`, or `recruiter`, `hiring_manager`, or `interviewer` in one business
+         *     unit. Both editions accept the same roles. Needs `api_keys.manage`, which keys never hold.
          */
         post: operations["createApiKey"];
         delete?: never;
@@ -515,8 +514,8 @@ export interface paths {
          * Invite a person.
          * @description Sends an email with a link that is valid for 7 days. A pending invitation to the same address
          *     is replaced. Needs `users.manage`, and `owners.manage` to invite an owner or to replace an
-         *     owner's invitation. Every business unit
-         *     is looked up in the caller's organization first: a unit of another organization is `404`.
+         *     owner's invitation. An API key can create or replace only member invitations. Every business
+         *     unit is looked up in the caller's organization first: a unit of another organization is `404`.
          */
         post: operations["createInvitation"];
         delete?: never;
@@ -582,7 +581,7 @@ export interface paths {
         /**
          * Revoke an invitation.
          * @description Its link stops working at once. Needs `users.manage`, and `owners.manage` for an owner
-         *     invitation.
+         *     invitation. An API key can revoke only a member invitation.
          */
         delete: operations["revokeInvitation"];
         options?: never;
@@ -602,7 +601,8 @@ export interface paths {
         /**
          * Resend an invitation.
          * @description Sends a new link, valid for 7 days from now; the previous link stops working. Needs
-         *     `users.manage`, and `owners.manage` for an owner invitation.
+         *     `users.manage`, and `owners.manage` for an owner invitation. An API key can resend only a
+         *     member invitation.
          */
         post: operations["resendInvitation"];
         delete?: never;
@@ -912,7 +912,8 @@ export interface paths {
          * Change a user.
          * @description The display name and the organization role. Needs `users.manage`, and `owners.manage` when
          *     the user is or becomes an owner. Promoting a member to `admin` or `owner` removes their
-         *     memberships; demoting to `member` leaves them with none until they are set.
+         *     memberships; demoting to `member` leaves them with none until they are set. An API key can
+         *     change only a member user and cannot change their organization role to admin or owner.
          */
         patch: operations["updateUser"];
         trace?: never;
@@ -930,7 +931,7 @@ export interface paths {
          * Deactivate a user.
          * @description The user can no longer sign in, and every session of theirs ends before the response is
          *     sent. Needs `users.manage`, and `owners.manage` for an owner. Nobody deactivates themselves,
-         *     and the last active owner stays.
+         *     and the last active owner stays. An API key can deactivate only a member user.
          */
         post: operations["deactivateUser"];
         delete?: never;
@@ -951,7 +952,8 @@ export interface paths {
          * Replace a user's memberships.
          * @description The body is the complete new set: one role per business unit. Only `member` users have
          *     memberships. Needs `users.manage`. Every business unit is looked up in the caller's
-         *     organization first: a unit of another organization is `404`.
+         *     organization first: a unit of another organization is `404`. An API key can change only a
+         *     member user's memberships.
          */
         put: operations["replaceUserMemberships"];
         post?: never;
@@ -973,7 +975,7 @@ export interface paths {
         /**
          * Reactivate a user.
          * @description The user can sign in again with their password. Needs `users.manage`, and `owners.manage`
-         *     for an owner.
+         *     for an owner. An API key can reactivate only a member user.
          */
         post: operations["reactivateUser"];
         delete?: never;
@@ -1117,10 +1119,7 @@ export interface components {
              */
             revoked_at?: string | null;
         };
-        /**
-         * @description What an API key may do: organization-wide `admin` (no `business_unit_id`), or one business
-         *     unit role in one unit.
-         */
+        /** @description The grant recorded for an API key. */
         ApiKeyGrantBody: {
             /**
              * Format: uuid
@@ -1135,7 +1134,7 @@ export interface components {
             api_keys: components["schemas"]["ApiKeyBody"][];
         };
         /**
-         * @description The role an API key acts with.
+         * @description The role recorded for an API key.
          * @enum {string}
          */
         ApiKeyRoleName: "admin" | "recruiter" | "hiring_manager" | "interviewer" | "client_reviewer";
@@ -1437,13 +1436,27 @@ export interface components {
              * @description An RFC 3339 timestamp in the future; absent or `null` for a key that does not expire.
              */
             expires_at?: string | null;
-            grant: components["schemas"]["ApiKeyGrantBody"];
+            grant: components["schemas"]["CreateApiKeyGrant"];
             /**
              * @description 1 to 80 characters after trimming, unique among the organization's keys that are not
              *     revoked.
              */
             name: string;
         };
+        /** @description Organization-wide `admin` or one supported role in a business unit. */
+        CreateApiKeyGrant: {
+            /**
+             * Format: uuid
+             * @description The unit of a business unit role; absent or `null` for `admin`.
+             */
+            business_unit_id?: string | null;
+            role: components["schemas"]["CreateApiKeyRole"];
+        };
+        /**
+         * @description The roles that either edition can issue to an API key.
+         * @enum {string}
+         */
+        CreateApiKeyRole: "admin" | "recruiter" | "hiring_manager" | "interviewer";
         /** @description A new business unit. */
         CreateBusinessUnit: {
             branding_config?: null | components["schemas"]["BrandingConfigBody"];
@@ -2424,7 +2437,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Forbidden: the caller lacks `api_keys.manage`; or Enterprise Feature: a `client_reviewer` grant in the Community build; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the caller lacks `api_keys.manage`; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2451,7 +2464,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Validation Failed. Codes: `name.invalid_length`, `name.control_characters`, `grant.business_unit_id.not_allowed`, `grant.business_unit_id.required`, `grant.business_unit_id.archived`, `grant.role.client_reviewer_not_external`, `expires_at.invalid`, `expires_at.in_past`; or a field is missing, unknown, or of the wrong type. */
+            /** @description Validation Failed. Codes: `name.invalid_length`, `name.control_characters`, `grant.business_unit_id.not_allowed`, `grant.business_unit_id.required`, `grant.business_unit_id.archived`, `expires_at.invalid`, `expires_at.in_past`; or a field is missing, unknown, or of the wrong type. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3809,7 +3822,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` to invite an owner or to replace an owner's pending invitation; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` to invite an owner or to replace an owner's pending invitation, or an API key attempts to create or replace a non-member invitation; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4042,7 +4055,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation, or an API key attempts to manage a non-member invitation; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4101,7 +4114,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner invitation, or an API key attempts to manage a non-member invitation; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5037,7 +5050,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner, or an API key attempts to manage a non-member role; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5114,7 +5127,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner, or an API key attempts to manage a non-member role; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5186,7 +5199,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the role lacks `users.manage` or an API key attempts to manage a non-member role; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5254,7 +5267,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner, or an API key attempts to manage a non-member role; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;
