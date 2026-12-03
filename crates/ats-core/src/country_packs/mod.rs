@@ -11,10 +11,14 @@
 //! - [`TaxId`], [`TaxIdKind`], and [`TaxIdError`], the result of validating a tax ID.
 //! - [`privacy`]: consent purposes, notices, and the [`PrivacyProfile`] each pack states, with
 //!   the rule that combines two of them.
+//! - The job profile of each pack (job requisitions spec §6.1): its [`ContractType`]s and the
+//!   ISO 3166-2 subdivisions a job may be located in, each pack's own data in its directory.
+//! - [`Currency`]: the ISO 4217 codes and minor unit exponents of the committed `currencies.tsv`.
 //!
 //! Adding a pack is adding a directory and one line in [`PACKS`].
 
 mod br;
+mod currencies;
 mod eu;
 mod generic;
 pub mod privacy;
@@ -27,6 +31,7 @@ pub use privacy::{
     Notice, NoticeKind, NoticeLocale, NoticeValues, Notices, PrivacyProfile, Purpose,
     RetentionRule, RightsDeadlines,
 };
+pub use currencies::Currency;
 pub use tax_id::{TaxId, TaxIdError, TaxIdKind, TaxIdSubject, normalize_tax_id};
 
 use std::collections::BTreeMap;
@@ -118,6 +123,17 @@ impl fmt::Display for PackId {
     }
 }
 
+/// A kind of engagement a pack knows, such as `clt` in Brazil or `contractor` in the US (job
+/// requisitions spec §6.1). The `pt-BR` label lives in the frontend's locale bundle under the
+/// pack and the ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContractType {
+    /// Stable English `snake_case`, unique within its pack.
+    pub id: &'static str,
+    /// The `en-US` label.
+    pub label: &'static str,
+}
+
 /// The rules of one region: which countries it covers, their defaults, and their tax IDs.
 pub trait CountryPack: Send + Sync {
     /// The pack's ID, such as `us`, `eu`, `br`, or `generic`.
@@ -149,6 +165,17 @@ pub trait CountryPack: Send + Sync {
     /// pack's directory (REL-06). The packs of this release use one profile for all their
     /// countries.
     fn privacy_profile(&self, country: CountryCode) -> PrivacyProfile;
+
+    /// The contract types a job in `country` may have (job requisitions spec §6.1). Empty for a
+    /// country this pack does not cover.
+    fn contract_types(&self, country: CountryCode) -> &'static [ContractType];
+
+    /// The ISO 3166-2 subdivision codes a job in `country` may name, from the pack's committed
+    /// list, in alphabetical order (job requisitions spec §5.5). Empty for a country without a
+    /// list, and for one this pack does not cover.
+    fn subdivisions(&self, _country: CountryCode) -> &'static [&'static str] {
+        &[]
+    }
 
     /// The kind of tax ID an organization (a business unit) has in `country`, if any.
     fn organization_tax_id_kind(&self, country: CountryCode) -> Option<TaxIdKind> {
@@ -186,6 +213,26 @@ impl CountryPackRegistry {
         Self::for_country(country).privacy_profile(country)
     }
 
+    /// The contract types of `country`, from its pack.
+    pub fn contract_types(country: CountryCode) -> &'static [ContractType] {
+        Self::for_country(country).contract_types(country)
+    }
+
+    /// The ISO 3166-2 subdivisions of `country`, from its pack.
+    pub fn subdivisions(country: CountryCode) -> &'static [&'static str] {
+        Self::for_country(country).subdivisions(country)
+    }
+
+    /// The country whose committed subdivision list holds `code`, such as `US` for `US-CO`, or
+    /// `None` when no list holds it.
+    pub fn subdivision_country(code: &str) -> Option<CountryCode> {
+        let country = CountryCode::parse(code.get(..2)?)?;
+        Self::subdivisions(country)
+            .binary_search(&code)
+            .is_ok()
+            .then_some(country)
+    }
+
     /// Validates a tax ID with the pack of `country`.
     pub fn validate_tax_id(
         country: CountryCode,
@@ -202,6 +249,48 @@ pub fn is_known_currency(code: &str) -> bool {
     TABLE
         .values()
         .any(|defaults| defaults.currency_code == code)
+}
+
+/// Parses a pack's committed subdivision list (`subdivisions.tsv`, one ISO 3166-2 code per
+/// line): every code is `XX-` followed by 1 to 3 uppercase letters or digits, the list is sorted
+/// and has no duplicate, and `XX` is a country of `countries`.
+fn subdivision_list(
+    file: &'static str,
+    text: &'static str,
+    countries: &[CountryCode],
+) -> Vec<&'static str> {
+    let codes: Vec<&'static str> = text
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    for code in &codes {
+        let (country, rest) = code
+            .split_once('-')
+            .unwrap_or_else(|| panic!("{file}: malformed code {code:?}"));
+        assert!(
+            (1..=3).contains(&rest.len())
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()),
+            "{file}: malformed code {code:?}"
+        );
+        assert!(
+            CountryCode::parse(country).is_some_and(|country| countries.contains(&country)),
+            "{file}: {code:?} is not in a country of the pack"
+        );
+    }
+    assert!(
+        codes.windows(2).all(|pair| pair[0] < pair[1]),
+        "{file}: not sorted, or a code is listed twice"
+    );
+    codes
+}
+
+/// The codes of `list` (sorted, as [`subdivision_list`] returns it) that belong to `country`.
+fn subdivisions_in(list: &'static [&'static str], country: CountryCode) -> &'static [&'static str] {
+    let start = list.partition_point(|code| code[..2] < *country.as_str());
+    let end = list.partition_point(|code| code[..2] <= *country.as_str());
+    &list[start..end]
 }
 
 /// Every pack except the generic one.
@@ -406,6 +495,119 @@ mod tests {
             seen.keys().copied().collect::<Vec<_>>(),
             ["cnpj", "cpf", "ein", "ssn", "tax_id", "vat"]
         );
+    }
+
+    /// Job requisitions spec §6.1: each pack's contract types, as the spec's table lists them.
+    #[test]
+    fn contract_types_per_pack_match_the_spec() {
+        let ids = |code: &str| -> Vec<&str> {
+            CountryPackRegistry::contract_types(CountryCode::parse(code).unwrap())
+                .iter()
+                .map(|kind| kind.id)
+                .collect()
+        };
+        assert_eq!(
+            ids("US"),
+            ["full_time", "part_time", "temporary", "contractor", "internship"]
+        );
+        let eu = [
+            "permanent",
+            "fixed_term",
+            "part_time",
+            "temporary_agency",
+            "freelance",
+            "internship",
+        ];
+        assert_eq!(ids("DE"), eu);
+        assert_eq!(ids("PT"), eu);
+        assert_eq!(
+            ids("BR"),
+            ["clt", "pj", "temporary", "internship", "apprentice"]
+        );
+        assert_eq!(
+            ids("JP"),
+            ["full_time", "part_time", "temporary", "contractor", "internship"]
+        );
+        let label = |code: &str, id: &str| {
+            CountryPackRegistry::contract_types(CountryCode::parse(code).unwrap())
+                .iter()
+                .find(|kind| kind.id == id)
+                .map(|kind| kind.label)
+        };
+        assert_eq!(label("US", "contractor"), Some("Independent contractor (1099)"));
+        assert_eq!(label("BR", "clt"), Some("CLT employment"));
+        assert_eq!(label("FR", "temporary_agency"), Some("Temporary agency work"));
+        assert_eq!(label("GB", "contractor"), Some("Contractor"));
+    }
+
+    /// Every country has contract types; each ID is `snake_case` and unique within its pack,
+    /// each label non-empty; and a pack names none for a country it does not cover.
+    #[test]
+    fn contract_types_are_well_formed() {
+        for code in CountryCode::all() {
+            let kinds = CountryPackRegistry::contract_types(code);
+            assert!(!kinds.is_empty(), "{code}");
+            let mut seen = std::collections::BTreeSet::new();
+            for kind in kinds {
+                assert!(seen.insert(kind.id), "{code}: {} twice", kind.id);
+                assert!(
+                    kind.id.starts_with(|c: char| c.is_ascii_lowercase())
+                        && kind
+                            .id
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                    "{}",
+                    kind.id
+                );
+                assert!(!kind.label.trim().is_empty(), "{}", kind.id);
+            }
+            for pack in CountryPackRegistry::packs() {
+                if !pack.countries().contains(&code) {
+                    assert!(pack.contract_types(code).is_empty(), "{} {code}", pack.id());
+                    assert!(pack.subdivisions(code).is_empty(), "{} {code}", pack.id());
+                }
+            }
+        }
+    }
+
+    /// Job requisitions spec §5.5: the US, Brazil, and every EU member state have committed
+    /// subdivisions; other countries have none; each code is found back for its country only.
+    #[test]
+    fn subdivisions_are_listed_for_us_br_and_the_eu() {
+        let subdivisions =
+            |code: &str| CountryPackRegistry::subdivisions(CountryCode::parse(code).unwrap());
+        assert_eq!(subdivisions("US").len(), 57);
+        assert!(subdivisions("US").contains(&"US-CO"));
+        assert!(subdivisions("US").contains(&"US-DC"));
+        assert_eq!(subdivisions("BR").len(), 27);
+        assert!(subdivisions("BR").contains(&"BR-SP"));
+        assert!(subdivisions("DE").contains(&"DE-BY"));
+        assert!(subdivisions("FR").contains(&"FR-75C"));
+        assert!(subdivisions("GB").is_empty());
+        assert!(subdivisions("JP").is_empty());
+        for pack in CountryPackRegistry::packs() {
+            if pack.id().as_str() == "generic" {
+                continue;
+            }
+            for &country in pack.countries() {
+                let list = pack.subdivisions(country);
+                assert!(!list.is_empty(), "{country}");
+                for code in list {
+                    assert!(code.starts_with(&format!("{country}-")), "{code}");
+                    assert_eq!(
+                        CountryPackRegistry::subdivision_country(code),
+                        Some(country)
+                    );
+                }
+            }
+        }
+        for unknown in ["US-ZZ", "us-co", "US", "", "XX-01", "GB-ENG", "BR-SPX", "US-CO "] {
+            assert_eq!(
+                CountryPackRegistry::subdivision_country(unknown),
+                None,
+                "{unknown:?}"
+            );
+        }
     }
 
     #[test]

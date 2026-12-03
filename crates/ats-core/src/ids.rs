@@ -67,6 +67,10 @@ typed_ids! {
     PortalLinkId;
     /// A candidate's privacy portal session.
     PortalSessionId;
+    /// A job (requisition), owned by one business unit.
+    JobId;
+    /// One opening (an approved head) of a job.
+    JobOpeningId;
 }
 
 #[cfg(test)]

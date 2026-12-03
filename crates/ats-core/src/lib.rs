@@ -10,6 +10,7 @@ pub mod db;
 pub mod email;
 pub mod extensions;
 pub mod ids;
+pub mod jobs;
 pub mod llm_credentials;
 pub mod portal;
 pub mod privacy;
