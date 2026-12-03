@@ -269,7 +269,8 @@
     "settings": "Configurações",
     "settingsTeam": "Equipe",
     "settingsRoles": "Papéis",
-    "settingsBusinessUnits": "Unidades de negócio"
+    "settingsBusinessUnits": "Unidades de negócio",
+    "settingsAi": "Provedor de IA"
   },
   "shell": {
     "home": "Início do Talvoro",
@@ -636,6 +637,66 @@
         "confirm": "Desarquivar",
         "cancel": "Cancelar"
       }
+    },
+    "ai": {
+      "description": "O provedor de LLM que os recursos de IA da sua organização usam, com a sua própria chave de API. A chave é armazenada criptografada e nunca é exibida de novo.",
+      "loading": "Carregando o provedor de IA…",
+      "loadFailed": "Não foi possível carregar o provedor de IA.",
+      "retry": "Tentar novamente",
+      "providers": {
+        "openai-compatible": "Compatível com OpenAI",
+        "anthropic": "Anthropic",
+        "gemini": "Gemini",
+        "ollama": "Ollama"
+      },
+      "status": {
+        "title": "Configuração atual",
+        "configuration": "Configuração",
+        "configured": "Salva",
+        "notConfigured": "Não configurada",
+        "apiKey": "Chave de API",
+        "keySet": "Chave definida",
+        "keyNotSet": "Sem chave",
+        "updatedAt": "Salva em",
+        "never": "Nunca",
+        "emptyHint": "Os recursos de IA ficam desligados até que um provedor seja salvo.",
+        "saved": "Configuração salva.",
+        "removed": "Configuração removida."
+      },
+      "form": {
+        "title": "Conexão",
+        "provider": "Provedor",
+        "baseUrl": "URL base",
+        "baseUrlHint": "Deixe em branco para usar o endpoint padrão do provedor.",
+        "baseUrlPlaceholder": "Padrão do provedor",
+        "model": "Modelo",
+        "embeddingModel": "Modelo de embeddings",
+        "embeddingModelHint": "Opcional. Deixe em branco se a sua organização não usa embeddings.",
+        "apiKey": "Chave de API (opcional)",
+        "apiKeyRequired": "Chave de API",
+        "apiKeyHintRequired": "Obrigatória para este provedor. A chave é somente de escrita: é armazenada criptografada e nunca é exibida de novo.",
+        "apiKeyHintKeep": "Há uma chave armazenada. Deixe em branco para mantê-la ou informe uma nova chave para substituí-la.",
+        "apiKeyHintRemove": "Este provedor não precisa de chave. A chave armazenada é removida quando você salvar.",
+        "apiKeyHintOptional": "Este provedor não precisa de chave.",
+        "endpointChanged": "Você mudou o provedor ou a URL base. Informe a chave de API de novo: uma chave armazenada só é enviada ao endpoint para o qual foi salva.",
+        "save": "Salvar configuração",
+        "saving": "Salvando…"
+      },
+      "validation": {
+        "modelRequired": "Informe o nome de um modelo."
+      },
+      "remove": {
+        "action": "Remover configuração",
+        "title": "Remover o provedor de IA?",
+        "description": "O provedor, os modelos e a chave de API armazenada são excluídos. Os recursos de IA param de funcionar até que um novo provedor seja salvo.",
+        "cancel": "Cancelar",
+        "confirm": "Remover"
+      },
+      "errors": {
+        "failed": "Não deu certo. Tente novamente em instantes.",
+        "forbidden": "O seu papel não permite esta alteração.",
+        "encryptionNotConfigured": "Este servidor ainda não pode armazenar chaves de API: o administrador precisa configurar a criptografia de segredos primeiro. Nada foi salvo."
+      }
     }
   },
   "auth": {
@@ -758,6 +819,19 @@
         "duplicate_unit": "Dê um papel por unidade de negócio.",
         "archived_unit": "Uma unidade de negócio foi arquivada nesse meio-tempo. Recarregue a página e tente novamente.",
         "client_reviewer_not_external": "Revisor do cliente é só para unidades de negócio de clientes externos."
+      },
+      "api_key": {
+        "required": "Este provedor precisa de uma chave de API. Informe-a para salvar.",
+        "invalid_length": "Informe uma chave de 1 a 4.096 caracteres."
+      },
+      "base_url": {
+        "invalid": "Informe uma URL http ou https sem credenciais, consulta ou fragmento."
+      },
+      "model": {
+        "invalid_length": "Informe um nome de modelo de 1 a 200 caracteres."
+      },
+      "provider": {
+        "unknown": "Escolha um dos provedores compatíveis."
       }
     }
   },

@@ -11,6 +11,10 @@ export const IDENTICAL_TRANSLATION_ALLOWLIST: readonly string[] = [
   // The US Employer Identification Number and the Brazilian CNPJ are named by their acronyms in both languages.
   "settings.businessUnits.taxIdKinds.ein",
   "settings.businessUnits.taxIdKinds.cnpj",
+  // LLM provider brand names.
+  "settings.ai.providers.anthropic",
+  "settings.ai.providers.gemini",
+  "settings.ai.providers.ollama",
 ];
 
 /**

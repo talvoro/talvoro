@@ -31,8 +31,49 @@ env:
   AWS_SECRET_ACCESS_KEY: talvoro-ci-throwaway
 
 jobs:
+  # Classifies the change. `code` is `false` only for a PR whose every changed path is under docs/
+  # or is a *.md file at the repository root; the four required jobs below are then skipped (a
+  # skipped job satisfies a required check). Every push to `main` runs everything.
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Test the docs-only filter
+        run: bash .github/scripts/docs-only-filter.test.sh
+      - name: Classify the changed files
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # --no-renames lists both sides of a rename, so moving code into docs/ still counts as code.
+          git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/changed-files"
+          cat "$RUNNER_TEMP/changed-files"
+          code="$(bash .github/scripts/docs-only-filter.sh < "$RUNNER_TEMP/changed-files")"
+          case "$code" in
+            true|false) echo "code=$code" >> "$GITHUB_OUTPUT" ;;
+            *) echo "unexpected filter output: $code"; exit 1 ;;
+          esac
+
   rust-ce-check:
     name: Rust Community Edition (--no-default-features)
+    needs: changes
+    # Runs unless `changes` explicitly classified the PR as docs-only. A plain `needs:` would skip
+    # this job when `changes` fails, so a broken filter would pass every required check; here a
+    # failed or missing classification (empty output) still runs it (fail closed).
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     env:
       S3_BUCKET: talvoro-test-ci-ce
@@ -52,6 +93,28 @@ jobs:
         ports: ["1025:1025", "8025:8025"]
     steps:
       - uses: actions/checkout@v4
+      # Records which commit and tree this job tested. On a pull request the checkout is GitHub's
+      # test merge of the head with `main`, so the tree equals the head's own tree only while the
+      # PR is up to date with `main`. The PR head SHA arrives through `env:`, never in the script.
+      - name: Record the tested commit and tree
+        env: &tested-tree-env
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: &record-tested-tree |
+          commit="$(git rev-parse HEAD)"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          record="commit=$commit tree=$tree"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            # A whole-value match: `grep -x` matches per line, so it would let a second line through.
+            # The rejected value is never printed, so it cannot run as a workflow command.
+            if ! [[ "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "unexpected pull request head SHA (not 40 lowercase hex characters)"
+              exit 1
+            fi
+            record="$record head=$PR_HEAD_SHA"
+          fi
+          echo "::notice title=tested-tree::$record"
+          echo "::notice title=tested-tree::$record" >> "$GITHUB_STEP_SUMMARY"
       - name: Start test S3 (SeaweedFS) and wait for every service
         run: &start-s3 |
           mkdir -p "$RUNNER_TEMP/s3"
@@ -84,18 +147,37 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      # Caches ~/.cargo/registry, ~/.cargo/git and target/ only (cache-bin off), one entry per
+      # edition. Only pushes to `main` save; pull requests restore `main`'s cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ce
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # nextest does not run doctests, so each edition runs `cargo nextest run` and `cargo test --doc`,
+      # the same two commands as the verification gate (.claude/skills/verify/SKILL.md).
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --exclude ats-ee --no-default-features --all-targets -- -D warnings
-      - run: cargo test --workspace --exclude ats-ee --no-default-features
+      - run: cargo nextest run --workspace --exclude ats-ee --no-default-features
+      - run: cargo test --doc --workspace --exclude ats-ee --no-default-features
 
   rust-ee-check:
     name: Rust Enterprise Edition (--all-features)
+    needs: changes
+    # Same fail-closed condition as rust-ce-check.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     env:
       S3_BUCKET: talvoro-test-ci-ee
     services: *test-services
     steps:
       - uses: actions/checkout@v4
+      - name: Record the tested commit and tree
+        env: *tested-tree-env
+        run: *record-tested-tree
       - name: Start test S3 (SeaweedFS) and wait for every service
         run: *start-s3
       - name: Create the non-superuser test role (as the service superuser)
@@ -107,11 +189,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      # Caches ~/.cargo/registry, ~/.cargo/git and target/ only (cache-bin off), one entry per
+      # edition. Only pushes to `main` save; pull requests restore `main`'s cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ee
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Same two test commands as rust-ce-check, for this edition.
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
-      - run: cargo test --workspace --all-features
+      - run: cargo nextest run --workspace --all-features
+      - run: cargo test --doc --workspace --all-features
 
   license-audit:
     name: License & Dependency Audit (cargo-deny)
+    needs: changes
+    # Same fail-closed condition as rust-ce-check.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -121,6 +218,9 @@ jobs:
 
   frontend-check:
     name: Frontend Typecheck & Build
+    needs: changes
+    # Same fail-closed condition as rust-ce-check.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

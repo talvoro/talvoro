@@ -1,0 +1,12 @@
+# cargo-nextest configuration. The gate and CI run `cargo nextest run` plus `cargo test --doc`
+# (nextest does not run doctests) for each edition; see `.claude/skills/verify/SKILL.md`.
+#
+# Every test runs in its own process. Tests run in parallel, one per logical CPU by default: the
+# same number at once as `cargo test` ran inside one test binary, so no more tests hold a
+# PostgreSQL pool at the same time than before.
+
+[profile.default]
+# A failure is a failure: no test is retried, and none is marked flaky.
+retries = 0
+# Run every test and report every failure, as `cargo test --no-fail-fast` would.
+fail-fast = false

@@ -4,11 +4,12 @@
 //! never any other bucket. Each test takes an [`S3TestPrefix`]: a fresh organization ID, so
 //! every key it creates lives under its own `orgs/<id>/` prefix.
 //!
-//! The first live prefix in a test process creates the bucket and enables versioning. Each
-//! prefix erases every version and delete marker under itself when it is dropped, also while a
-//! failed assertion unwinds, and the last one erases whatever is left and deletes the bucket.
-
-use std::sync::Mutex;
+//! Every new prefix creates the bucket, if it is missing, and enables versioning. Each prefix
+//! erases every version and delete marker under itself when it is dropped, also while a failed
+//! assertion unwinds, and nothing else: with one process per test, many processes share the
+//! bucket, and no process can tell whether another one still has a live prefix in it. So no
+//! prefix ever deletes the bucket or touches a key outside its own prefix; the bucket stays,
+//! empty once every test has finished.
 
 use reqwest::{Method, StatusCode, Url};
 use uuid::Uuid;
@@ -16,9 +17,6 @@ use uuid::Uuid;
 use crate::config::parse_base_url;
 use crate::secret::Secret;
 use crate::storage::{ObjectKey, S3Client, S3Settings, StorageError};
-
-/// How many prefixes are alive in this process.
-static LIVE_PREFIXES: Mutex<usize> = Mutex::new(0);
 
 const VERSIONING_ENABLED: &str = "<VersioningConfiguration \
      xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled</Status>\
@@ -66,16 +64,12 @@ pub struct S3TestPrefix {
 }
 
 impl S3TestPrefix {
-    /// Takes a prefix, creating the bucket (with versioning) if this is the first live one.
+    /// Takes a fresh prefix, creating the bucket (with versioning) if it is missing.
     pub fn new() -> Self {
         let settings = settings_from_env();
-        let mut live = LIVE_PREFIXES.lock().unwrap_or_else(|e| e.into_inner());
-        if *live == 0 {
-            let setup = settings.clone();
-            run_blocking(async move { create_bucket(&setup).await })
-                .expect("create the S3 test bucket with versioning");
-        }
-        *live += 1;
+        let setup = settings.clone();
+        run_blocking(async move { create_bucket(&setup).await })
+            .expect("create the S3 test bucket with versioning");
         Self {
             settings,
             organization_id: Uuid::new_v4(),
@@ -155,14 +149,6 @@ impl Drop for S3TestPrefix {
         if let Err(err) = run_blocking(async move { erase_prefix(&settings, &prefix).await }) {
             eprintln!("S3 test teardown: cannot erase the test prefix: {err}");
         }
-        let mut live = LIVE_PREFIXES.lock().unwrap_or_else(|e| e.into_inner());
-        *live = live.saturating_sub(1);
-        if *live == 0 {
-            let settings = self.settings.clone();
-            if let Err(err) = run_blocking(async move { remove_bucket(&settings).await }) {
-                eprintln!("S3 test teardown: cannot remove the test bucket: {err}");
-            }
-        }
     }
 }
 
@@ -194,7 +180,7 @@ async fn create_bucket(settings: &S3Settings) -> Result<(), StorageError> {
         .send(Method::PUT, None, &[], &[], Vec::new())
         .await?
         .status;
-    // 409: left over from an interrupted run of this suite (BucketAlreadyOwnedByYou).
+    // 409: another test, or an earlier run, already created it (BucketAlreadyOwnedByYou).
     if !(created.is_success() || created == StatusCode::CONFLICT) {
         return Err(status_error(created));
     }
@@ -238,19 +224,4 @@ async fn erase_prefix(settings: &S3Settings, prefix: &str) -> Result<(), Storage
         client.delete_version(&key, &version_id).await?;
     }
     Ok(())
-}
-
-async fn remove_bucket(settings: &S3Settings) -> Result<(), StorageError> {
-    // Everything in the test bucket belongs to this suite.
-    erase_prefix(settings, "").await?;
-    let client = S3Client::new(settings.clone())?;
-    let status = client
-        .send(Method::DELETE, None, &[], &[], Vec::new())
-        .await?
-        .status;
-    if status.is_success() || status == StatusCode::NOT_FOUND {
-        Ok(())
-    } else {
-        Err(status_error(status))
-    }
 }
