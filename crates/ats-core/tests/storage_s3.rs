@@ -348,3 +348,87 @@ async fn ac13_a_dropped_prefix_leaves_no_version_behind() {
     assert!(key.belongs_to(organization_id));
     assert!(name.starts_with("orgs/"));
 }
+
+/// Set in the child process of
+/// [`two_processes_with_live_prefixes_never_erase_each_others_objects`].
+const CHILD_ROLE: &str = "TALVORO_S3_PREFIX_CHILD";
+/// The line on which the child names its prefix.
+const CHILD_PREFIX: &str = "child prefix: ";
+
+/// Under one process per test, many processes share the test bucket. A prefix dropped in one
+/// process, also the last live one there, erases only its own versions: never the bucket, and
+/// never another process's objects.
+#[test]
+fn two_processes_with_live_prefixes_never_erase_each_others_objects() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    let runtime = runtime();
+    if std::env::var_os(CHILD_ROLE).is_some() {
+        // The child: one live prefix with one object, kept until the parent says so.
+        let prefix = S3TestPrefix::new();
+        let key = prefix.key("resumes", "child");
+        assert_eq!(runtime.block_on(prefix.put_raw(&key, PDF)), 200);
+        println!("{CHILD_PREFIX}{}", prefix.prefix());
+        std::io::stdout().flush().unwrap();
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        drop(prefix);
+        return;
+    }
+
+    let parent = S3TestPrefix::new();
+    let parent_name = parent.prefix();
+    let parent_key = parent.key("resumes", "parent");
+    assert_eq!(runtime.block_on(parent.put_raw(&parent_key, PDF)), 200);
+
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "two_processes_with_live_prefixes_never_erase_each_others_objects",
+            "--nocapture",
+        ])
+        .env(CHILD_ROLE, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start the child test process");
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let child_name = lines
+        .by_ref()
+        .find_map(|line| {
+            line.ok()?
+                .split_once(CHILD_PREFIX)
+                .map(|(_, name)| name.trim().to_owned())
+        })
+        .expect("the child names its prefix");
+
+    // The last live prefix of the parent drops while the child's is alive.
+    drop(parent);
+    let keeper = S3TestPrefix::new();
+    assert_eq!(
+        runtime.block_on(keeper.versions_under(&child_name)).len(),
+        1,
+        "the parent's drop erased the child's object"
+    );
+    assert_eq!(
+        runtime.block_on(keeper.versions_under(&parent_name)),
+        Vec::new()
+    );
+    let keeper_key = keeper.key("resumes", "keeper");
+    assert_eq!(runtime.block_on(keeper.put_raw(&keeper_key, PDF)), 200);
+
+    // The last live prefix of the child drops while the parent's is alive.
+    writeln!(child.stdin.take().unwrap(), "drop").unwrap();
+    lines.for_each(drop);
+    assert!(child.wait().unwrap().success(), "the child process failed");
+    assert_eq!(
+        runtime.block_on(keeper.versions()).len(),
+        1,
+        "the child's drop erased the parent's object"
+    );
+    assert_eq!(
+        runtime.block_on(keeper.versions_under(&child_name)),
+        Vec::new()
+    );
+}
