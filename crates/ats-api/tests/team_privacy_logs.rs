@@ -82,6 +82,15 @@ async fn team_logs_carry_events_with_ids_and_no_personal_data_or_secrets() {
     )
     .await;
 
+    let memberships = common::call(
+        &app.router,
+        "PUT",
+        &format!("/v1/users/{invitee_id}/memberships"),
+        &owner,
+        Some(json!([{ "business_unit_id": created.business_unit_id, "role": "interviewer" }])),
+    )
+    .await;
+    assert_eq!(memberships.status, 200);
     let renamed = common::call(
         &app.router,
         "PATCH",
@@ -91,15 +100,6 @@ async fn team_logs_carry_events_with_ids_and_no_personal_data_or_secrets() {
     )
     .await;
     assert_eq!(renamed.status, 200, "{}", renamed.text);
-    let memberships = common::call(
-        &app.router,
-        "PUT",
-        &format!("/v1/users/{invitee_id}/memberships"),
-        &owner,
-        Some(json!([])),
-    )
-    .await;
-    assert_eq!(memberships.status, 200);
     let deactivated = common::call(
         &app.router,
         "POST",
