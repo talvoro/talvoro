@@ -814,6 +814,24 @@
         ],
         "type": "object"
       },
+      "ContractTypeInfo": {
+        "description": "A contract type of a country pack.",
+        "properties": {
+          "id": {
+            "description": "Stable English `snake_case`, unique within the pack, such as `clt`.",
+            "type": "string"
+          },
+          "label": {
+            "description": "The `en-US` label. Other locales come from the frontend's locale bundles, by pack and ID.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
       "Country": {
         "description": "One country's pack, regional defaults, and organization tax ID kind.",
         "properties": {
@@ -850,6 +868,35 @@
           "pack_id",
           "currency_code",
           "distance_unit"
+        ],
+        "type": "object"
+      },
+      "CountryJobProfile": {
+        "description": "What a job located in a country may state.",
+        "properties": {
+          "contract_types": {
+            "description": "The contract types of the pack, in the pack's order. A job's `contract_type` is one of\nthese IDs.",
+            "items": {
+              "$ref": "#/components/schemas/ContractTypeInfo"
+            },
+            "type": "array"
+          },
+          "languages": {
+            "description": "The languages a job's content may be written in.",
+            "items": {
+              "$ref": "#/components/schemas/JobLanguageName"
+            },
+            "type": "array"
+          },
+          "pack": {
+            "description": "The country pack that holds the country's rules: `us`, `eu`, `br`, or `generic`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack",
+          "contract_types",
+          "languages"
         ],
         "type": "object"
       },
@@ -1051,6 +1098,247 @@
         ],
         "type": "object"
       },
+      "CreateJob": {
+        "additionalProperties": false,
+        "description": "A new draft job. Only `title` is required; everything else is checked when given, and\ncompleteness is checked at submission.",
+        "properties": {
+          "autopilot_mode": {
+            "description": "Only `off` exists.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contract_type": {
+            "description": "A contract type ID of the pack of `location_country_code`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "currency": {
+            "description": "ISO 4217. Default: the business unit's currency.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "Plain text, at most 20,000 characters.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "knockout_questions": {
+            "description": "At most 10.",
+            "items": {
+              "$ref": "#/components/schemas/KnockoutQuestionRequest"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "language": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/JobLanguageName",
+                "description": "Default `en-US`."
+              }
+            ]
+          },
+          "location_city": {
+            "description": "1 to 120 characters after trimming.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location_country_code": {
+            "description": "ISO 3166-1 alpha-2, uppercase. Default: the business unit's country.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location_subdivision_code": {
+            "description": "ISO 3166-2, a subdivision of `location_country_code`, such as `US-CO`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "openings": {
+            "description": "1 to 100 openings. Default: one opening without a target start date.",
+            "items": {
+              "$ref": "#/components/schemas/OpeningRequest"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "requirements_json": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RequirementsRequest"
+              }
+            ]
+          },
+          "salary_max_cents": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "salary_min_cents": {
+            "description": "Minor units of `currency`. Both bounds or neither; `0 ≤ min ≤ max ≤ 100000000000`.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "salary_period": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SalaryPeriodName",
+                "description": "Required with a salary, and only with one."
+              }
+            ]
+          },
+          "scorecard_template": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScorecardTemplateRequest"
+              }
+            ]
+          },
+          "title": {
+            "description": "1 to 200 characters after trimming.",
+            "type": "string"
+          },
+          "workplace_type": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WorkplaceTypeName",
+                "description": "Default `onsite`."
+              }
+            ]
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "CreatedByBody": {
+        "description": "The principal that created a job.",
+        "properties": {
+          "id": {
+            "description": "The user's or the API key's ID.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PrincipalKind"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "type": "object"
+      },
+      "CriterionBody": {
+        "description": "A weighted criterion.",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "must_have": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "weight": {
+            "description": "1 to 100; the weights of a job's criteria sum to 100.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "weight",
+          "must_have"
+        ],
+        "type": "object"
+      },
+      "CriterionRequest": {
+        "additionalProperties": false,
+        "description": "A weighted criterion as a request gives it.",
+        "properties": {
+          "description": {
+            "description": "At most 500 characters.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Assigned when missing; keep it to keep the criterion's identity.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "must_have": {
+            "type": "boolean"
+          },
+          "name": {
+            "description": "1 to 120 characters after trimming.",
+            "type": "string"
+          },
+          "weight": {
+            "description": "1 to 100. The weights of a job's criteria sum to exactly 100.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "weight"
+        ],
+        "type": "object"
+      },
+      "DisqualifyingAnswerName": {
+        "description": "The answer to a knockout question that does not meet the requirement.",
+        "enum": [
+          "Yes",
+          "No"
+        ],
+        "type": "string"
+      },
       "DistanceUnitName": {
         "description": "A distance unit.",
         "enum": [
@@ -1093,6 +1381,39 @@
         "description": "The file's bytes.",
         "format": "binary",
         "type": "string"
+      },
+      "HeadcountBody": {
+        "description": "How many openings the job has, by status.",
+        "properties": {
+          "cancelled": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "filled": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "open": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "description": "Every opening, whatever its status.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "open",
+          "filled",
+          "cancelled"
+        ],
+        "type": "object"
       },
       "InvitationBody": {
         "description": "An invitation to join the caller's organization. Never the token.",
@@ -1199,6 +1520,232 @@
         ],
         "type": "object"
       },
+      "JobBody": {
+        "description": "A job.",
+        "properties": {
+          "autopilot_mode": {
+            "description": "`off`: autopilot takes no action on this job.",
+            "type": "string"
+          },
+          "business_unit_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "closed_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contract_type": {
+            "description": "A contract type ID of the location country's pack (`GET\n/v1/countries/{country_code}/job-profile`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "$ref": "#/components/schemas/CreatedByBody"
+          },
+          "description": {
+            "description": "Plain text: blank lines separate paragraphs, and lines starting with `- ` are list items.\nNever HTML.",
+            "type": "string"
+          },
+          "filled_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headcount": {
+            "$ref": "#/components/schemas/HeadcountBody"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "knockout_questions": {
+            "items": {
+              "$ref": "#/components/schemas/KnockoutQuestionBody"
+            },
+            "type": "array"
+          },
+          "language": {
+            "$ref": "#/components/schemas/JobLanguageName"
+          },
+          "location": {
+            "$ref": "#/components/schemas/LocationBody"
+          },
+          "opened_at": {
+            "description": "The latest approval.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "openings": {
+            "description": "In creation order.",
+            "items": {
+              "$ref": "#/components/schemas/OpeningBody"
+            },
+            "type": "array"
+          },
+          "pending_approval": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PendingApprovalBody",
+                "description": "The approval the job waits for while `pending_approval`; otherwise `null`."
+              }
+            ]
+          },
+          "requirements_json": {
+            "$ref": "#/components/schemas/RequirementsBody"
+          },
+          "salary": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SalaryBody",
+                "description": "`null` when no salary is stated."
+              }
+            ]
+          },
+          "scorecard_template": {
+            "$ref": "#/components/schemas/ScorecardTemplateBody"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatusName"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workplace_type": {
+            "$ref": "#/components/schemas/WorkplaceTypeName"
+          }
+        },
+        "required": [
+          "id",
+          "business_unit_id",
+          "status",
+          "title",
+          "language",
+          "workplace_type",
+          "location",
+          "description",
+          "requirements_json",
+          "knockout_questions",
+          "scorecard_template",
+          "autopilot_mode",
+          "openings",
+          "headcount",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "JobLanguageName": {
+        "description": "The language of the job's content.",
+        "enum": [
+          "EnUs",
+          "PtBr"
+        ],
+        "type": "string"
+      },
+      "JobList": {
+        "description": "A page of a business unit's jobs.",
+        "properties": {
+          "items": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/JobBody"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Pass it as `cursor` for the next page; `null` on the last page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "JobStatusName": {
+        "description": "A job's status: `draft` until it is submitted for approval.",
+        "enum": [
+          "Draft",
+          "PendingApproval",
+          "Open",
+          "Closed",
+          "Filled"
+        ],
+        "type": "string"
+      },
+      "KnockoutQuestionBody": {
+        "description": "A yes-or-no question asked when a candidate applies.",
+        "properties": {
+          "disqualifying_answer": {
+            "$ref": "#/components/schemas/DisqualifyingAnswerName"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "question",
+          "disqualifying_answer"
+        ],
+        "type": "object"
+      },
+      "KnockoutQuestionRequest": {
+        "additionalProperties": false,
+        "description": "A knockout question as a request gives it.",
+        "properties": {
+          "disqualifying_answer": {
+            "$ref": "#/components/schemas/DisqualifyingAnswerName"
+          },
+          "id": {
+            "description": "Assigned when missing.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "question": {
+            "description": "1 to 300 characters after trimming.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "disqualifying_answer"
+        ],
+        "type": "object"
+      },
       "LiveStatus": {
         "enum": [
           "ok"
@@ -1272,6 +1819,32 @@
           "ollama"
         ],
         "type": "string"
+      },
+      "LocationBody": {
+        "description": "Where the person will work.",
+        "properties": {
+          "city": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "country_code": {
+            "description": "ISO 3166-1 alpha-2: the country of employment, which selects the job's Country Pack.",
+            "type": "string"
+          },
+          "subdivision_code": {
+            "description": "ISO 3166-2, such as `US-CO`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "country_code"
+        ],
+        "type": "object"
       },
       "Me": {
         "description": "The signed-in user, their organization, the business units they can read, and their\npermissions.",
@@ -1611,6 +2184,74 @@
         ],
         "type": "object"
       },
+      "OpeningBody": {
+        "description": "One opening (head) of a job.",
+        "properties": {
+          "cancelled_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filled_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OpeningStatusName"
+          },
+          "target_start_date": {
+            "description": "`YYYY-MM-DD`.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "OpeningRequest": {
+        "additionalProperties": false,
+        "description": "One opening of a job, as a request gives it.",
+        "properties": {
+          "id": {
+            "description": "An opening of the job, to keep it; without one, a new `open` opening.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "target_start_date": {
+            "description": "`YYYY-MM-DD`, or `null`.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "OpeningStatusName": {
+        "description": "An opening's status.",
+        "enum": [
+          "Open",
+          "Filled",
+          "Cancelled"
+        ],
+        "type": "string"
+      },
       "OrgRoleName": {
         "description": "An organization role.",
         "enum": [
@@ -1712,6 +2353,28 @@
         "required": [
           "organization_slug",
           "email"
+        ],
+        "type": "object"
+      },
+      "PendingApprovalBody": {
+        "description": "The approval the job waits for.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "submitted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "submitted_by": {
+            "$ref": "#/components/schemas/CreatedByBody"
+          }
+        },
+        "required": [
+          "id",
+          "submitted_by",
+          "submitted_at"
         ],
         "type": "object"
       },
@@ -2071,6 +2734,14 @@
         ],
         "type": "object"
       },
+      "PrincipalKind": {
+        "description": "Who created a job.",
+        "enum": [
+          "user",
+          "api_key"
+        ],
+        "type": "string"
+      },
       "ProblemDetails": {
         "description": "An RFC 7807 Problem Details body: the body of every error response\n(`application/problem+json`).",
         "properties": {
@@ -2231,6 +2902,34 @@
         ],
         "type": "object"
       },
+      "RequirementsBody": {
+        "description": "The job's weighted criteria.",
+        "properties": {
+          "criteria": {
+            "items": {
+              "$ref": "#/components/schemas/CriterionBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "criteria"
+        ],
+        "type": "object"
+      },
+      "RequirementsRequest": {
+        "additionalProperties": false,
+        "description": "The job's weighted criteria: 0 to 20 while a draft.",
+        "properties": {
+          "criteria": {
+            "items": {
+              "$ref": "#/components/schemas/CriterionRequest"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "ResponseDays": {
         "description": "Response deadlines for each right, in calendar days.",
         "properties": {
@@ -2344,6 +3043,133 @@
         ],
         "type": "object"
       },
+      "SalaryBody": {
+        "description": "A salary range in minor units of `currency` (cents for USD, EUR, and BRL; whole yen for\nJPY).",
+        "properties": {
+          "currency": {
+            "description": "ISO 4217, such as `BRL`.",
+            "type": "string"
+          },
+          "max_cents": {
+            "description": "Equal to `min_cents` for a fixed pay.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "min_cents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "period": {
+            "$ref": "#/components/schemas/SalaryPeriodName"
+          }
+        },
+        "required": [
+          "min_cents",
+          "max_cents",
+          "currency",
+          "period"
+        ],
+        "type": "object"
+      },
+      "SalaryPeriodName": {
+        "description": "The period a salary is stated for.",
+        "enum": [
+          "Year",
+          "Month",
+          "Week",
+          "Day",
+          "Hour"
+        ],
+        "type": "string"
+      },
+      "ScorecardAttributeBody": {
+        "description": "An attribute interviewers rate.",
+        "properties": {
+          "criterion_id": {
+            "description": "The criterion of this job the attribute rates, if any.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description"
+        ],
+        "type": "object"
+      },
+      "ScorecardAttributeRequest": {
+        "additionalProperties": false,
+        "description": "A scorecard attribute as a request gives it.",
+        "properties": {
+          "criterion_id": {
+            "description": "`null`, or the ID of a criterion of this job.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "At most 500 characters.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Assigned when missing.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "description": "1 to 120 characters after trimming.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "ScorecardTemplateBody": {
+        "description": "The attributes interviewers rate.",
+        "properties": {
+          "attributes": {
+            "items": {
+              "$ref": "#/components/schemas/ScorecardAttributeBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "attributes"
+        ],
+        "type": "object"
+      },
+      "ScorecardTemplateRequest": {
+        "additionalProperties": false,
+        "description": "The scorecard template: at most 20 attributes.",
+        "properties": {
+          "attributes": {
+            "items": {
+              "$ref": "#/components/schemas/ScorecardAttributeRequest"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "SignInRequest": {
         "description": "Sign-in credentials.",
         "properties": {
@@ -2453,6 +3279,94 @@
               "string",
               "null"
             ]
+          }
+        },
+        "type": "object"
+      },
+      "UpdateJob": {
+        "additionalProperties": false,
+        "description": "Changes to a draft job's content. Every member is optional; a missing member keeps its value.\nThe fields are those of `createJob`, without `openings`.",
+        "properties": {
+          "autopilot_mode": {
+            "type": "string"
+          },
+          "contract_type": {
+            "description": "`null` removes the contract type.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "currency": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "knockout_questions": {
+            "description": "Replaces every question.",
+            "items": {
+              "$ref": "#/components/schemas/KnockoutQuestionRequest"
+            },
+            "type": "array"
+          },
+          "language": {
+            "$ref": "#/components/schemas/JobLanguageName"
+          },
+          "location_city": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location_country_code": {
+            "description": "A change keeps the contract type and the subdivision only if they belong to the new\ncountry, unless the same request changes them too.",
+            "type": "string"
+          },
+          "location_subdivision_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requirements_json": {
+            "$ref": "#/components/schemas/RequirementsRequest",
+            "description": "Replaces every criterion."
+          },
+          "salary_max_cents": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "salary_min_cents": {
+            "description": "`null` on both bounds (and the period) removes the salary.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "salary_period": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SalaryPeriodName"
+              }
+            ]
+          },
+          "scorecard_template": {
+            "$ref": "#/components/schemas/ScorecardTemplateRequest",
+            "description": "Replaces every attribute."
+          },
+          "title": {
+            "type": "string"
+          },
+          "workplace_type": {
+            "$ref": "#/components/schemas/WorkplaceTypeName"
           }
         },
         "type": "object"
@@ -2591,6 +3505,15 @@
           "criteria"
         ],
         "type": "object"
+      },
+      "WorkplaceTypeName": {
+        "description": "Where the work happens.",
+        "enum": [
+          "Onsite",
+          "Hybrid",
+          "Remote"
+        ],
+        "type": "string"
       }
     }
   },
@@ -4119,6 +5042,525 @@
         ]
       }
     },
+    "/v1/business-units/{business_unit_id}/jobs": {
+      "get": {
+        "description": "Needs `jobs.read` in the unit. Newest first, `limit` per page (default 50, at most 100);\npass `next_cursor` back as `cursor` for the next page.",
+        "operationId": "listJobs",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only jobs in this status.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/JobStatusName"
+            }
+          },
+          {
+            "description": "The `next_cursor` of the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "1 to 100. Default 50.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobList"
+                }
+              }
+            },
+            "description": "A page of the unit's jobs."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Malformed Request: a query parameter has the wrong type, `status` is not a job status, `limit` is outside 1 to 100, or `cursor` is not one this API returned."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session or API key, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller may not read the unit or lacks `jobs.read` in it."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such unit in the caller's organization, or it is archived and the caller lacks `business_units.manage`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "List a business unit's jobs.",
+        "tags": [
+          "jobs"
+        ]
+      },
+      "post": {
+        "description": "Needs `jobs.manage` in the unit. A draft needs only a title. The location defaults to the\nunit's country and the currency to the unit's; the job gets one opening unless `openings`\nsays otherwise. Records `job.created` in the audit trail, with the job's ID only.",
+        "operationId": "createJob",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateJob"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobBody"
+                }
+              }
+            },
+            "description": "The new draft job."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session or API key, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller may not read the unit or lacks `jobs.manage` in it; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such unit in the caller's organization, or it is archived and the caller lacks `business_units.manage`."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Codes: `title.invalid_length`, `location_country_code.unknown`, `location_subdivision_code.unknown`, `location_subdivision_code.not_in_country`, `location_city.invalid_length`, `contract_type.not_in_pack`, `currency.unknown`, `salary.incomplete`, `salary.out_of_range`, `salary.min_above_max`, `salary_period.required`, `salary_period.without_salary`, `description.too_long`, `requirements.too_many`, `requirements.weights_sum`, `criterion.duplicate_id`, `criterion.name_invalid_length`, `criterion.description_too_long`, `criterion.weight_out_of_range`, `knockout_questions.too_many`, `knockout_question.duplicate_id`, `knockout_question.invalid_length`, `scorecard.too_many`, `scorecard_attribute.duplicate_id`, `scorecard_attribute.name_invalid_length`, `scorecard_attribute.description_too_long`, `scorecard_attribute.unknown_criterion`, `autopilot_mode.unavailable`, `openings.count`, `opening.target_start_date_invalid`, `opening.unknown_id`; or a field is missing, unknown, or of the wrong type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Create a draft job.",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/v1/business-units/{business_unit_id}/jobs/{job_id}": {
+      "get": {
+        "description": "Needs `jobs.read` in the unit.",
+        "operationId": "getJob",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The job's ID.",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobBody"
+                }
+              }
+            },
+            "description": "The job."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session or API key, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller may not read the unit or lacks `jobs.read` in it."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such unit in the caller's organization (or it is archived and the caller lacks `business_units.manage`), or no such job in the unit."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "A job.",
+        "tags": [
+          "jobs"
+        ]
+      },
+      "patch": {
+        "description": "Needs `jobs.manage` in the unit. Any content field of `createJob` may change; missing fields\nkeep their values, and the whole content is validated again. Only a `draft` changes.",
+        "operationId": "updateJob",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The job's ID.",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateJob"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobBody"
+                }
+              }
+            },
+            "description": "The job after the change."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session or API key, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller may not read the unit or lacks `jobs.manage` in it; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such unit in the caller's organization (or it is archived and the caller lacks `business_units.manage`), or no such job in the unit."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Job State Conflict: the job is not a draft. `detail` names its status."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed, with the content codes of `createJob`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Update a draft job.",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/v1/business-units/{business_unit_id}/jobs/{job_id}/openings": {
+      "put": {
+        "description": "Needs `jobs.manage` in the unit. The body is the job's whole set of openings afterwards, 1\nto 100: an entry with the `id` of one of the job's openings keeps it (with the given target\nstart date), an entry without one adds an `open` opening, and an opening not listed is\nremoved. A `filled` opening is never removed. Only a `draft` changes.",
+        "operationId": "replaceJobOpenings",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The job's ID.",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "items": {
+                  "$ref": "#/components/schemas/OpeningRequest"
+                },
+                "type": "array"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobBody"
+                }
+              }
+            },
+            "description": "The job after the change."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session or API key, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller may not read the unit or lacks `jobs.manage` in it; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such unit in the caller's organization (or it is archived and the caller lacks `business_units.manage`), or no such job in the unit."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Job State Conflict: the job is not a draft. `detail` names its status."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Codes: `openings.count` (fewer than 1 or more than 100), `openings.filled_removed`, `opening.unknown_id`, `opening.duplicate_id`, `opening.target_start_date_invalid`; or a field is unknown or of the wrong type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Replace a draft job's openings.",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
     "/v1/business-units/{business_unit_id}/members": {
       "get": {
         "description": "The active people who can act in the unit: owners and admins (`access: organization`) and\nusers with a membership there (`access` is their role), by name. Needs `business_unit.read`\nin the unit. Every person field passes through the build's PII masker.",
@@ -4304,6 +5746,59 @@
           }
         },
         "summary": "List countries.",
+        "tags": [
+          "countries"
+        ]
+      }
+    },
+    "/v1/countries/{country_code}/job-profile": {
+      "get": {
+        "description": "The contract types of the country's pack and the languages a job may be written in. Needs no\ncredential.",
+        "operationId": "getCountryJobProfile",
+        "parameters": [
+          {
+            "description": "An officially assigned ISO 3166-1 alpha-2 code, uppercase, such as `BR`.",
+            "in": "path",
+            "name": "country_code",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CountryJobProfile"
+                }
+              }
+            },
+            "description": "The country's job profile."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: not an assigned ISO 3166-1 alpha-2 code in uppercase."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Get a country's job profile.",
         "tags": [
           "countries"
         ]
@@ -6336,6 +7831,10 @@
     {
       "description": "Candidate records of a business unit, with retention dates from the effective privacy profile.",
       "name": "candidates"
+    },
+    {
+      "description": "Job requisitions of a business unit: drafts, content, and openings.",
+      "name": "jobs"
     },
     {
       "description": "The built-in roles and the role matrix.",

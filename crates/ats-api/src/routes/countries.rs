@@ -1,6 +1,7 @@
 //! `GET /v1/countries`: the country reference data of the Country Pack engine (spec §7.8, §8),
-//! and `GET /v1/countries/{country_code}/privacy-profile`: a country's privacy profile (consent
-//! and privacy spec §6.2).
+//! `GET /v1/countries/{country_code}/privacy-profile`: a country's privacy profile (consent and
+//! privacy spec §6.2), and `GET /v1/countries/{country_code}/job-profile`: what a job located in
+//! the country may state (job requisitions spec §6.1, §7.1).
 //!
 //! Public: they need no credential (spec §7.1 allowlist) and return no tenant data. Country names
 //! come from the frontend's locale bundles, and notice texts from the privacy portal, not from
@@ -17,6 +18,7 @@ use utoipa::ToSchema;
 
 use crate::error::{ApiError, ProblemDetails};
 use crate::routes::auth::DistanceUnitName;
+use crate::routes::jobs::JobLanguageName;
 
 /// Every officially assigned ISO 3166-1 alpha-2 code with its pack and defaults.
 #[derive(Debug, Serialize, ToSchema)]
@@ -243,4 +245,63 @@ fn privacy_profile(country: CountryCode, profile: &PrivacyProfile) -> CountryPri
             })
             .collect(),
     }
+}
+
+/// What a job located in a country may state.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CountryJobProfile {
+    /// The country pack that holds the country's rules: `us`, `eu`, `br`, or `generic`.
+    pub pack: String,
+    /// The contract types of the pack, in the pack's order. A job's `contract_type` is one of
+    /// these IDs.
+    pub contract_types: Vec<ContractTypeInfo>,
+    /// The languages a job's content may be written in.
+    pub languages: Vec<JobLanguageName>,
+}
+
+/// A contract type of a country pack.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ContractTypeInfo {
+    /// Stable English `snake_case`, unique within the pack, such as `clt`.
+    pub id: String,
+    /// The `en-US` label. Other locales come from the frontend's locale bundles, by pack and ID.
+    pub label: String,
+}
+
+/// Get a country's job profile.
+///
+/// The contract types of the country's pack and the languages a job may be written in. Needs no
+/// credential.
+#[utoipa::path(
+    get,
+    path = "/v1/countries/{country_code}/job-profile",
+    tag = "countries",
+    operation_id = "getCountryJobProfile",
+    params(("country_code" = String, Path, description = "An officially assigned ISO 3166-1 alpha-2 code, uppercase, such as `BR`.")),
+    responses(
+        (status = 200, description = "The country's job profile.", body = CountryJobProfile),
+        (status = 404, description = "Not Found: not an assigned ISO 3166-1 alpha-2 code in uppercase.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn get_country_job_profile(
+    Path(country_code): Path<String>,
+) -> Result<Json<CountryJobProfile>, ApiError> {
+    let country = CountryCode::parse(&country_code).ok_or(ApiError::NotFound)?;
+    Ok(Json(CountryJobProfile {
+        pack: CountryPackRegistry::for_country(country)
+            .id()
+            .as_str()
+            .to_owned(),
+        contract_types: CountryPackRegistry::contract_types(country)
+            .iter()
+            .map(|contract_type| ContractTypeInfo {
+                id: contract_type.id.to_owned(),
+                label: contract_type.label.to_owned(),
+            })
+            .collect(),
+        languages: ats_core::jobs::JobLanguage::ALL
+            .iter()
+            .map(|&language| language.into())
+            .collect(),
+    }))
 }
