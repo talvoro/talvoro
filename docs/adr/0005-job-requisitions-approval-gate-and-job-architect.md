@@ -1,0 +1,99 @@
+---
+status: proposed
+---
+
+# Job requisitions: the approval gate, public job reads, the legal guardrail's rules, and the AI Job Architect
+
+A job reaches the public, and can later accept applications, only after a person with the right to approve it has approved it. The rest of the product must not be able to skip that gate by mistake: not a handler, not a public page, not the application intake of a later epic. The same epic adds the first unauthenticated reads of tenant data, a deterministic legal guardrail whose rules live in the Country Packs, and the first API route that calls the LLM gateway.
+
+This ADR decides where the approval gate is enforced (A1), how public job reads reach tenant data (A2), how the AI Job Architect is audited (A3), the format and matching of the guardrail's rules (A4), and how the API builds the LLM gateway and serves a deterministic AI answer in end-to-end tests (A5). `docs/specs/job-requisitions.md` owns product behaviour and follows this ADR on these contracts. ADR 0003 (tenant isolation, `TenantTx`, `SystemTx`, `BusinessUnitScope`, the error contract) and ADR 0004 (the consent guard, `audit_logs`) apply unchanged.
+
+## Decision
+
+### 1. The approval gate: one state machine in `ats-core`, invariants in the database (A1)
+
+- **One writer of `status`.** Every change of `jobs.status`, `job_openings.status` and `job_approvals.decision` goes through one module, `ats_core::jobs::workflow`, one public function per transition (`submit`, `withdraw`, `approve`, `reject`, `unpublish`, `close`, and `jobs::openings::{fill, cancel, reopen}`). The repository functions that write those columns are private to the workflow module. Content writes (`jobs::drafts`) never write them. A code path outside the module cannot change a status, so a review of one module reviews the gate.
+- **Lock order.** A transition runs in one `TenantTx` and locks, in this order: the `jobs` row (`SELECT … FOR UPDATE`, filtered on `organization_id`, `business_unit_id` and `id`), then the job's `job_openings` rows (`FOR UPDATE`, ordered by `id`), then the pending `job_approvals` row. Every code path that changes a job or its openings takes the job row first, including content edits and `PUT …/openings`. Two transitions on one job therefore serialize on the job row and never deadlock.
+- **Conditional changes.** After the lock, the function checks the current status against the transition's allowed source statuses (`409 job-state-conflict` otherwise, naming the current status) and writes with the expected status in the `WHERE` clause (`UPDATE jobs SET status = $to … WHERE id = $1 AND organization_id = $2 AND business_unit_id = $3 AND status = $from`). A write that changes zero rows is a defect and returns an internal error; it cannot happen while the lock is held, and the condition makes the gate hold even if a later change forgets the lock. Of two concurrent approvals, or an approval and a withdrawal, the second waits for the first, then sees the new status and gets `409`.
+- **Approve** re-reads the job's content under the lock, runs the readiness check and the guardrail of the running build (section 4), checks that `approval_id` is the pending row and that the approver is not its submitter (the owner exception of the spec, recorded as `self_approved`), then writes the decision, the job status and `opened_at` in the same transaction, with its `audit_logs` row.
+- **The job follows its openings in the same transaction.** `fill`, `cancel` and `reopen` lock the job row first, change the opening, recompute the job's status from all of its openings, and write both. The rule is one pure function, `jobs::workflow::status_after_openings(current, &[OpeningStatus]) -> JobStatus`, which the S3 property test also uses as its reference.
+- **Database invariants (backstops, not the gate):**
+  - `CHECK` constraints on every closed set of values;
+  - `jobs`: `(status = 'filled') = (filled_at IS NOT NULL)`, `(status = 'closed') = (closed_at IS NOT NULL)`, and `status IN ('open', 'filled') ⇒ opened_at IS NOT NULL`;
+  - `job_approvals`: the partial unique index `(job_id) WHERE decision IS NULL`, and `(decision IS NULL) = (decided_at IS NULL)`;
+  - `job_openings`: `(status = 'filled') = (filled_at IS NOT NULL)` and `(status = 'cancelled') = (cancelled_at IS NOT NULL)`.
+
+  No trigger enforces transitions. Rules that span rows ("an `open` job has an `open` opening", "a pending approval exists exactly while the job is `pending_approval`") are the workflow module's job and the S3 property test's; a trigger would be a second copy of the state machine in another language, and the two would drift.
+- **Public reads see only `open` jobs** because the SQL of every public read has `status = 'open'` in its `WHERE` clause (section 2); nothing is filtered in Rust after loading.
+- **Applications (for ATS-005).** `jobs::accepts_applications(&Job) -> bool` is true exactly for `open`. Its contract for any intake path: lock the job row with `FOR SHARE` in the same transaction that stores the application, read the status under that lock, and call `accepts_applications` on that read. An `unpublish` or `close` then either finishes first (the application is refused) or waits until the application is stored. A status read in an earlier transaction is never enough.
+
+### 2. Public job reads: one `ats-core` function per operation, in a read-only transaction (A2)
+
+- **The handler never holds a transaction.** `GET /v1/public/organizations/{organization_slug}/jobs` and `…/jobs/{job_id}` call `ats_core::jobs::public::list_open(&pool, slug, page)` and `ats_core::jobs::public::get_open(&pool, slug, job_id)`. They need no `AuthContext`, and they join its allowlist and route coverage test.
+- **Inside each function:**
+  1. A named system-scope function (ADR 0003 §1), `organizations::public_id_by_slug(slug) -> Option<OrganizationId>`, returns the organization's ID and nothing else.
+  2. A `PublicReadTx` for that ID: `BEGIN`, `SET TRANSACTION READ ONLY`, then `set_config('talvoro.organization_id', $1, true)`. Row-level security applies as for any tenant transaction, and PostgreSQL refuses any write in it.
+  3. The query selects only the columns of `PublicJobSummary` or `PublicJob` (never `SELECT *`), with `status = 'open'` and `organization_id = $1` in its `WHERE` clause, joining the business unit only for its display name.
+- **`PublicReadTx` is not a `TenantTx`.** It is a distinct type with a `pub(crate)` constructor, and only the functions of `jobs::public` take it. No other repository function accepts it, so a public route cannot reach any other tenant data even by mistake, and it cannot write.
+- **One `404`.** An unknown slug, another organization's job ID, a job in any status but `open`, and an organization with no `open` job all return the same `NotFound` from `ats-core`, which the API maps to the one `404 not-found` body.
+- **Why not the portal's pattern** (ADR 0004 §6, a `TenantScope` minted for a principal): a portal session is a principal with an identity and a session. A public visitor has neither, and a minted `TenantScope` would let a handler call any tenant repository function. A read-only, single-purpose transaction type is the narrowest grant that serves the page.
+
+### 3. Auditing the AI Job Architect (A3)
+
+The spec's assumption is confirmed.
+
+- The AI Job Architect reads no candidate data: its input type is the job's own content plus the staff member's brief, and nothing else can be passed. It calls `LlmGateway::complete` with purpose `job.architect`. The consent guard (ADR 0004 §2) does not apply, and it writes no `ai_scoring_audit_logs` row: that chain records evaluations of a candidate, and it needs a candidate and a consent.
+- It writes one `audit_logs` row, `job.ai_draft_generated` (the existing `action` pattern accepts it; no migration), with `subject: { kind: "job", id }`, the actor of the call, and details `{ llm_purpose, provider, model, prompt_version, usage_record_id, outcome, finding_rule_ids }`. Never the brief or any proposal text.
+- **No transaction across the AI call.** The handler reads the job in one `TenantTx` and commits; calls the gateway with no transaction open; then appends the audit row in a second `TenantTx`. A call that fails after the gateway was reached still writes its row (with `outcome` naming the error kind). A call refused before the gateway (validation, `409` on a non-draft job) writes none.
+- **The rule for later epics.** A feature that sends **any** candidate data to an LLM uses ADR 0004's flow (`complete_for_candidate`, the consent guard, the chain). `complete` is only for input that holds no candidate data. A later feature that feeds a Job Architect proposal into scoring is a candidate feature and follows ADR 0004.
+
+### 4. The legal guardrail's rules: data files in the packs, a token matcher, a content hash as version (A4)
+
+- **Files.** In each pack's directory (`country_packs/<id>/`, REL-06), compiled in with `include_str!`:
+  - `job_rules.tsv`: one rule per line, `rule_id`, `severity` (`block` or `warn`), `category`, `legal_reference`. Language-independent.
+  - `job_phrases.<language>.tsv`: one phrase per line, `rule_id`, `phrase`. A rule may have phrases in some languages only.
+  - `job_vectors.<language>.tsv`: the test vectors, `expected` (a `rule_id`, or `none`), `text`.
+
+  Each file starts with a header comment naming its source and date, like `countries.tsv`. The `generic` pack holds the baseline that every pack includes. Portuguese text lives only in these files and the packs' tests (`CLAUDE.md` §1).
+- **Loading.** Each pack parses its files once into a `LazyLock` rule set. A unit test parses every file of every pack and fails on a malformed line, a duplicate `rule_id`, an unknown severity or category, a phrase whose `rule_id` is not in the pack or the baseline, a phrase that normalizes to no word, and a language that has phrases but no vectors (or vectors but no phrases). So a broken file cannot reach a build that passed the gate.
+- **Matching** is a word-token matcher in `ats-core`, with no new dependency (`unicode-normalization` is already a direct dependency of `ats-core`):
+  1. **Normalize** each checked field character by character: decompose (NFD), drop combining marks, lowercase (`char::to_lowercase`). Each output character remembers the UTF-16 range of the input character it came from. Dropping every combining mark makes matching insensitive to accents and to the input's normalization form, in every language. This is wider than the spec's "for `pt-BR`", and simpler: one path for all languages.
+  2. **Tokenize** into words: maximal runs of alphanumeric characters (`char::is_alphanumeric`). Everything else separates words.
+  3. A **phrase** is normalized and tokenized the same way when its file is loaded. It matches a run of consecutive words of the field that are equal to its words. So matching is whole-word by construction ("men" never matches inside "women"), and spaces, hyphens and punctuation between words do not matter ("men-only" matches "men only").
+  4. The phrase token `{number}` matches any word made only of decimal digits, so one phrase ("under {number}") covers every age.
+  5. A finding's `start` is the UTF-16 start of the first matched word's first character, and its `end` is the end of the last matched word's last character, extended over any following input characters that produced no output (combining marks of a decomposed input). So the offsets always fall on character boundaries of the original field, and `excerpt` is that slice of it.
+  6. Findings are sorted by field pointer, then `start`, then `rule_id`. Overlapping matches of different rules are all reported; the same rule at the same place is reported once.
+
+  No regular expressions: rule authors write phrases, not patterns, and a phrase cannot be slow or match more than its words.
+- **`rules_version`** is `jr1-` followed by the first 16 hexadecimal characters of a SHA-256 over: the matcher's version constant (raised whenever the matching rules above change), then for each pack in a fixed order and each of its rule and phrase files in name order, the file name, a zero byte, the file length as 8 bytes big-endian, and the file's bytes. It is computed once per process. It changes whenever any rule, phrase or matcher rule changes, and only then; a change to a test vector file does not change it.
+- **Pay transparency** stays code in each pack (`CountryPack::pay_transparency`), with the committed list of US subdivisions as data in `us/`. Its findings carry rule IDs from that pack's `job_rules.tsv`, so every finding has a row there and `rules_version` covers them.
+
+### 5. The LLM gateway in the API, and the deterministic answer in end-to-end tests (A5)
+
+- **Construction.** `ats-api` builds one `LlmGateway` at startup and keeps it in the application state: `GatewaySettings` from the environment, `DbCredentialResolver` over the pool (with the configured `LLM_CREDENTIALS_FALLBACK` and the `SECRETS_ENCRYPTION_KEYS` key ring), `PgUsageStore`, and the application's clock. It installs one adapter per real provider kind. Handlers get it from the state; no route builds a gateway.
+- **The fake provider in the API** is installed only when `LLM_PROVIDER=fake`. A stored organization configuration can never name `fake` (the credentials API already refuses it), so a server whose `LLM_PROVIDER` is a real provider has no fake adapter and can never answer from a fixture. Production never sets `LLM_PROVIDER=fake`.
+- **Fixtures.** The deterministic answers live in `crates/ats-core/src/jobs/architect/fixtures/job_architect.<language>.json`, one per supported job language, each a realistic proposal in that language that validates against the Job Architect output schema. When the API installs the fake provider, it registers them on it.
+- **Selecting the language.** The fake provider today answers per purpose only. S4 adds `FakeProvider::respond_for_marker(purpose, marker, response)`: for that purpose, it answers with the response whose marker appears in the request's trusted instructions. The Job Architect's instructions always contain the line `Output language: <language>`, which is the marker. The instructions are server text, never user input, so a brief cannot pick a fixture. Scripted steps and the existing per-purpose responses keep their precedence, so the backend tests still script their own answers.
+- **The end-to-end server** runs with `LLM_PROVIDER=fake` and `LLM_CREDENTIALS_FALLBACK=env`, so an organization without stored credentials uses the fake. The "not configured" scenario of S7 uses an organization whose stored configuration is removed while the fallback is `none`, or a second API server configured that way, whichever the S7 ticket finds simpler; neither needs a real key.
+- **Tests (S4):** a server configured with a real provider kind and no key returns `409 ai-not-configured` and never the fixture; a server with `LLM_PROVIDER=fake` returns the fixture of the job's language for each supported language; a brief that contains the other language's marker line still gets the job language's fixture.
+
+## Considered options
+
+- **Triggers that enforce status transitions.** They would hold even for SQL written outside the module. Rejected: they duplicate the state machine in PL/pgSQL, the two copies would drift, and the property test checks one model. The constraints of section 1 catch the corruptions a trigger would, row by row, and the private writer catches the rest in review.
+- **Optimistic concurrency without row locks** (a `version` column and compare-and-set). It avoids waiting. Rejected: a transition changes the job and its openings and the approval together; locking the job row first makes those multi-row changes simple and race-free, and the waits are milliseconds.
+- **A system-scope function that reads public jobs across tenants** (one `SystemTx` for the whole read). Rejected: row-level security would not apply to the query, and a missing organization filter would leak another tenant's open jobs. The read-only tenant transaction keeps the policy as a backstop.
+- **A `TenantScope` minted for public reads**, as the portal does. Rejected (section 2): it grants every tenant repository function, including writes.
+- **Recording Job Architect calls in the AI audit hash chain.** Rejected: the chain is per candidate evaluation and needs a consent; a job draft has neither. The gateway's usage record and one `audit_logs` row record the call.
+- **Regular expressions for phrase rules.** More expressive. Rejected: patterns are harder to review for over-matching, need a new direct dependency, and the `{number}` token covers the one case the spec's vectors need.
+- **Diacritic folding for `pt-BR` only.** Rejected: one normalization path for every language is simpler, and folding never hides a match in `en-US`.
+- **A hand-maintained `rules_version` string.** Rejected: someone forgets to raise it. A content hash cannot be forgotten.
+- **Per-language gateway purposes** (`job.architect.pt-BR`) to pick a fixture. Rejected: purposes are metering labels, and the fixture choice is a test concern.
+
+## Consequences
+
+- Every later code path that changes a job's status, or accepts an application, goes through `jobs::workflow` or follows the `accepts_applications` contract of section 1. Reviews check this.
+- A public read costs a system-scope slug lookup and a short read-only transaction. There is no throttling of public reads in this epic; responses are cheap, uniform and `no-store`.
+- Adding a language to the guardrail is adding files to the packs; the loader test refuses a language without vectors.
+- A guardrail rule change changes `rules_version`, and the approval of a job submitted under the old rules runs the new ones (spec §7.4).
+- The fake provider grows one selection method; production behaviour is unchanged.
+- ATS-003 S4 does not depend on ATS-002 S5.
