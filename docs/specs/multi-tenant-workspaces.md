@@ -204,7 +204,7 @@ The migration adds a foreign key to `organizations(id)` on `organization_id` in 
 - The `jobs.*`, `candidates.*`, and `interviews.*` rows are reserved here so later epics enforce them without changing roles. A later epic may narrow a grant to "assigned only" (for example interviewers on their own interviews), and may add permissions through a change to this spec.
 - The matrix is code in `ats-core`, exposed read-only by `GET /v1/roles`, and covered by a snapshot test so any change is visible in review.
 - An organization-wide `admin` API key gets the admin row minus `api_keys.manage`, `llm_credentials.manage`, and `privacy.manage`. A business unit key gets exactly its role's grants in its unit and `organization.read`.
-- **An API key manages `member` users only (P16).** An organization-wide `admin` key keeps `users.manage`, but under it the key may only invite `member` users and change, deactivate, or reactivate users whose current organization role is `member`. Each of these gets `403 forbidden` for a key and changes nothing (no invitation stored, no email sent, no role, membership, or session changed): an invitation whose `org_role` is `owner` or `admin`; a resend or revocation of such an invitation; a `PATCH /v1/users/{id}` that sets `org_role` to `owner` or `admin`; and any `PATCH`, `PUT .../memberships`, `deactivate`, or `reactivate` on a user whose current organization role is `owner` or `admin`. The permission matrix and `GET /v1/roles` do not change: this is an operation rule, like the owner rule on `users.manage`. A user (owner or admin) is unaffected.
+- **An API key manages `member` users only (P16).** An organization-wide `admin` key keeps `users.manage`, but under it the key may only invite `member` users and change, deactivate, or reactivate users whose current organization role is `member`. Each of these gets `403 forbidden` for a key and changes nothing (no invitation stored, no email sent, no role, membership, or session changed): an invitation whose `org_role` is `owner` or `admin`; a `member` invitation to an address that has a pending `owner` or `admin` invitation (it would replace that invitation, §7.5); a resend or revocation of such an invitation; a `PATCH /v1/users/{id}` that sets `org_role` to `owner` or `admin`; and any `PATCH`, `PUT .../memberships`, `deactivate`, or `reactivate` on a user whose current organization role is `owner` or `admin`. The permission matrix and `GET /v1/roles` do not change: this is an operation rule, like the owner rule on `users.manage`. A user (owner or admin) is unaffected.
 
 ## 7. Contracts
 
@@ -284,7 +284,7 @@ For an active user with that slug and email, an email goes through the shared `E
 - A re-invitation to an address with a pending invitation replaces the old one.
 - Sending uses the shared `EmailSender` with the invitation's ID as the idempotency key; tests read it from Mailpit (shared core §5.7).
 - Promoting a `member` to `admin` or `owner` removes their memberships in the same transaction; demoting to `member` leaves them with none until memberships are set.
-- An API key acts on `member` users and `member` invitations only; every operation of this table that would create, change, or end an `owner` or `admin` gets `403 forbidden` for a key (§6.2, P16).
+- An API key acts on `member` users and `member` invitations only; every operation of this table that would create, change, or end an `owner` or `admin` gets `403 forbidden` for a key (§6.2, P16). This includes a re-invitation that would replace a pending `owner` or `admin` invitation, whatever role the new invitation carries.
 
 ### 7.6 Organization and business units (CE)
 
@@ -654,11 +654,11 @@ Depends on: S5, and S8a merged (or its OpenAPI operations fixed in the committed
 1. `/settings/api-keys` lists keys, creates one (name, grant, optional expiry) and shows the key once with a copy button, and revokes with confirmation.
 2. Playwright E2E (`frontend/e2e/api-keys.spec.ts`): create a key, use it from the test with a plain HTTP request to `GET /v1/me`, revoke it, and see the next request fail; `en-US` and `pt-BR`, Light and Dark.
 
-### S8c. API keys manage `member` users only (backend only)
+### S8c. API keys manage `member` users only (backend, Full (UI) gate)
 
-Depends on: S6, S8a. Added after S8a's review found that an organization-wide `admin` key kept `users.manage` without limit, so a leaked key could invite an outside address as `admin`, or promote a member to `admin`, and that admin could then create keys (§6.1, P16). No migration and no new error code.
+Depends on: S6, S8a. Added after S8a's review found that an organization-wide `admin` key kept `users.manage` without limit, so a leaked key could invite an outside address as `admin`, or promote a member to `admin`, and that admin could then create keys (§6.1, P16). No migration and no new error code. The gate mode is Full (UI), not Backend only: item 5 regenerates the OpenAPI document, which also changes `frontend/src/lib/api-types.gen.ts`.
 
-1. With an organization-wide `admin` key, each of these returns `403 forbidden` and changes nothing (test, one case each): `POST /v1/invitations` with `org_role` `admin`, and with `owner`; `POST /v1/invitations/{id}/resend` and `DELETE /v1/invitations/{id}` on a pending `admin` invitation created by a user; `PATCH /v1/users/{id}` setting `org_role` to `admin` on a `member`; `PATCH /v1/users/{id}` (display name or `org_role` `member`), `PUT /v1/users/{id}/memberships`, `POST /v1/users/{id}/deactivate`, and `POST /v1/users/{id}/reactivate` on an active or deactivated `admin` user. "Changes nothing" is checked in each case: no invitation row is added or changed, no email reaches Mailpit, the target user's role, memberships, status, and sessions are unchanged.
+1. With an organization-wide `admin` key, each of these returns `403 forbidden` and changes nothing (test, one case each): `POST /v1/invitations` with `org_role` `admin`, and with `owner`; `POST /v1/invitations` with `org_role` `member` to an address that has a pending `admin` invitation created by a user, and to one that has a pending `owner` invitation (the pending invitation stays unchanged and valid, no email is sent); `POST /v1/invitations/{id}/resend` and `DELETE /v1/invitations/{id}` on a pending `admin` invitation created by a user; `PATCH /v1/users/{id}` setting `org_role` to `admin` on a `member`; `PATCH /v1/users/{id}` (display name or `org_role` `member`), `PUT /v1/users/{id}/memberships`, `POST /v1/users/{id}/deactivate`, and `POST /v1/users/{id}/reactivate` on an active or deactivated `admin` user. "Changes nothing" is checked in each case: no invitation row is added or changed, no email reaches Mailpit, the target user's role, memberships, status, and sessions are unchanged.
 2. With the same key, inviting a `member` with business unit memberships, resending and revoking a `member` invitation, and changing, deactivating, and reactivating a `member` user still succeed (test).
 3. An admin user signed in with a session can still do every operation of item 1 (test), and the owner rules of §6.2 are unchanged.
 4. A business unit key gets `403 forbidden` on every §7.5 operation that needs `users.manage`, as before (test).
@@ -756,7 +756,7 @@ Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its
 | S7 | `frontend/e2e/team.spec.ts`, `frontend/e2e/tenant-isolation.spec.ts` | Full (UI) |
 | S8a | `cargo test -p ats-api` (API key auth, cross-tenant proptest) | Backend only |
 | S8b | `frontend/e2e/api-keys.spec.ts` | Full (UI) |
-| S8c | `cargo test -p ats-core -p ats-api` (API keys manage `member` users only) | Backend only |
+| S8c | `cargo test -p ats-core -p ats-api` (API keys manage `member` users only) | Full (UI) |
 | S9a | `cargo test -p ats-core -p ats-api` (credential resolver, encryption, cross-tenant proptest) | Backend only |
 | S9c | `cargo test -p ats-core -p ats-api` (endpoint change re-requires the key) | Backend only |
 | S9b | `frontend/e2e/llm-credentials.spec.ts` | Full (UI) |
