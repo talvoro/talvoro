@@ -500,7 +500,7 @@ pub async fn revoke_api_key(
             event = "api_key.revoked",
             outcome = "success",
             organization_id = %ctx.organization_id,
-            user_id = ?ctx.user_id().map(|id| id.to_string()),
+            user_id = ctx.user_id().map(tracing::field::display),
             api_key_id = %id,
             trace_id = trace_id(&request_id),
             "security event"

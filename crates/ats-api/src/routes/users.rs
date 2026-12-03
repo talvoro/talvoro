@@ -154,12 +154,6 @@ async fn user_body(ctx: &AuthContext, tx: &mut TenantTx, id: UserId) -> Result<U
     Ok(body(user, &memberships, &ctx.visible_business_units()))
 }
 
-/// The user a change is attributed to: the signed-in user, or for an API key the user who
-/// created it.
-fn caller_id(ctx: &AuthContext) -> UserId {
-    ctx.responsible_user()
-}
-
 /// Loads a user of the caller's organization (`404` otherwise), then checks `users.manage`, and
 /// `owners.manage` when the user is an owner (`403`).
 async fn managed_user(
@@ -293,7 +287,8 @@ pub async fn update_user(
             event = "team.user.role_changed",
             outcome = "success",
             organization_id = %ctx.organization_id,
-            user_id = %caller_id(&ctx),
+            user_id = ctx.user_id().map(tracing::field::display),
+            api_key_id = ctx.api_key_id().map(tracing::field::display),
             target_user_id = %user.id,
             from = user.org_role.as_str(),
             to = new_role.as_str(),
@@ -354,7 +349,8 @@ pub async fn replace_user_memberships(
         event = "team.user.memberships_changed",
         outcome = "success",
         organization_id = %ctx.organization_id,
-        user_id = %caller_id(&ctx),
+        user_id = ctx.user_id().map(tracing::field::display),
+        api_key_id = ctx.api_key_id().map(tracing::field::display),
         target_user_id = %user.id,
         memberships = memberships.len(),
         trace_id = trace_id(&request_id),
@@ -404,7 +400,8 @@ pub async fn deactivate_user(
         event = "team.user.deactivated",
         outcome = "success",
         organization_id = %ctx.organization_id,
-        user_id = %caller_id(&ctx),
+        user_id = ctx.user_id().map(tracing::field::display),
+        api_key_id = ctx.api_key_id().map(tracing::field::display),
         target_user_id = %user.id,
         sessions_ended,
         trace_id = trace_id(&request_id),
@@ -444,7 +441,8 @@ pub async fn reactivate_user(
         event = "team.user.reactivated",
         outcome = "success",
         organization_id = %ctx.organization_id,
-        user_id = %caller_id(&ctx),
+        user_id = ctx.user_id().map(tracing::field::display),
+        api_key_id = ctx.api_key_id().map(tracing::field::display),
         target_user_id = %user.id,
         trace_id = trace_id(&request_id),
         "security event"

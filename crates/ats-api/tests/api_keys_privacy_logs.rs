@@ -1,6 +1,7 @@
 //! ATS-001 S8a AC 3, REL-08: creating, using, listing, refusing, and revoking an API key logs
 //! its security events with IDs, and no log line, and no response but the creation, ever
-//! carries the key or its secret (spec §4, §7.7; ADR 0003 §4).
+//! carries the key or its secret (spec §4, §7.7; ADR 0003 §4). A change made with a key is
+//! logged as the key's, not as its creator's: a key outlives its creator (ADR 0003 §4).
 //!
 //! Alone in its binary: `tracing` caches each callsite's interest process-wide, so a capturing
 //! subscriber must not race other tests.
@@ -84,7 +85,50 @@ async fn key_logs_carry_events_and_never_the_key() {
     assert_eq!(refused.status, 401);
     texts.push(refused.text);
 
+    // An organization-wide key changes a member's role: the security event names the key as
+    // the actor, never the owner who created the key.
+    let admin = call(
+        &app.router,
+        "POST",
+        "/v1/api-keys",
+        &token,
+        Some(json!({ "name": "Role probe", "grant": { "role": "admin" } })),
+    )
+    .await;
+    assert_eq!(admin.status, 201, "{}", admin.text);
+    let admin_body = admin.json();
+    let admin_key = admin_body["key"].as_str().unwrap().to_owned();
+    let admin_id = admin_body["api_key"]["id"].as_str().unwrap().to_owned();
+    let member = testing::insert_user(
+        &app.pool,
+        org,
+        "member.keys@example.com",
+        OrgRole::Member,
+        None,
+    )
+    .await;
+    let changed = send(
+        &app.router,
+        key_request(
+            "PATCH",
+            &format!("/v1/users/{member}"),
+            &admin_key,
+            Some(&json!({ "org_role": "admin" })),
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(changed.status, 200, "{}", changed.text);
+    texts.push(changed.text);
+
     let text = logs.contents();
+    let role_changed = text
+        .lines()
+        .find(|line| line.contains("team.user.role_changed"))
+        .unwrap_or_else(|| panic!("missing team.user.role_changed:\n{text}"));
+    assert!(role_changed.contains(&admin_id), "{role_changed}");
+    assert!(role_changed.contains(&member.to_string()), "{role_changed}");
+    assert!(!role_changed.contains(&owner.to_string()), "{role_changed}");
     for line in ["api_key.created", "api_key.revoked", "grant=\"recruiter\""] {
         assert!(text.contains(line), "missing {line}:\n{text}");
     }
@@ -97,5 +141,6 @@ async fn key_logs_carry_events_and_never_the_key() {
         assert!(!text.contains(&key), "{text}");
         assert!(!text.contains(&secret), "{text}");
         assert!(!text.contains(&tampered), "{text}");
+        assert!(!text.contains(&admin_key), "{text}");
     }
 }
