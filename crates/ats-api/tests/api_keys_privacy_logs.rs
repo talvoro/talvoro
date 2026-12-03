@@ -1,14 +1,18 @@
 //! ATS-001 S8a AC 3, REL-08: creating, using, listing, refusing, and revoking an API key logs
 //! its security events with IDs, and no log line, and no response but the creation, ever
 //! carries the key or its secret (spec §4, §7.7; ADR 0003 §4). A change made with a key is
-//! logged as the key's, not as its creator's: a key outlives its creator (ADR 0003 §4).
+//! logged as the key's, not as its creator's: a key outlives its creator (ADR 0003 §4). Every
+//! user and invitation security event is driven with a key and checked for that.
 //!
 //! Alone in its binary: `tracing` caches each callsite's interest process-wide, so a capturing
 //! subscriber must not race other tests.
 
 mod common;
 
+use std::sync::Arc;
+
 use ats_core::auth::OrgRole;
+use ats_core::email::RecordingEmailSender;
 use ats_core::testing;
 use serde_json::json;
 
@@ -19,7 +23,7 @@ use common::{AuthApp, CapturedLogs, call, send, session_for};
 async fn key_logs_carry_events_and_never_the_key() {
     let logs = CapturedLogs::default();
     let _guard = logs.install();
-    let app = AuthApp::new().await;
+    let app = AuthApp::with_email(Arc::new(RecordingEmailSender::new())).await;
     let (org, unit) = testing::create_organization(&app.pool, "key-logs").await;
     let owner = testing::insert_user(
         &app.pool,
@@ -85,14 +89,14 @@ async fn key_logs_carry_events_and_never_the_key() {
     assert_eq!(refused.status, 401);
     texts.push(refused.text);
 
-    // An organization-wide key changes a member's role: the security event names the key as
-    // the actor, never the owner who created the key.
+    // An organization-wide key drives every user and invitation operation: each security
+    // event names the key as the actor, never the owner who created the key.
     let admin = call(
         &app.router,
         "POST",
         "/v1/api-keys",
         &token,
-        Some(json!({ "name": "Role probe", "grant": { "role": "admin" } })),
+        Some(json!({ "name": "Actor probe", "grant": { "role": "admin" } })),
     )
     .await;
     assert_eq!(admin.status, 201, "{}", admin.text);
@@ -107,28 +111,74 @@ async fn key_logs_carry_events_and_never_the_key() {
         None,
     )
     .await;
-    let changed = send(
+
+    let invited = send(
         &app.router,
         key_request(
-            "PATCH",
-            &format!("/v1/users/{member}"),
+            "POST",
+            "/v1/invitations",
             &admin_key,
-            Some(&json!({ "org_role": "admin" })),
+            Some(&json!({ "email": "invitee.keys@example.com", "org_role": "member" })),
             false,
         ),
     )
     .await;
-    assert_eq!(changed.status, 200, "{}", changed.text);
-    texts.push(changed.text);
+    assert_eq!(invited.status, 201, "{}", invited.text);
+    let invitation = invited.json()["id"].as_str().unwrap().to_owned();
+    texts.push(invited.text);
+    for (method, uri, body, status) in [
+        (
+            "POST",
+            format!("/v1/invitations/{invitation}/resend"),
+            None,
+            200,
+        ),
+        ("DELETE", format!("/v1/invitations/{invitation}"), None, 204),
+        (
+            "PUT",
+            format!("/v1/users/{member}/memberships"),
+            Some(json!([{ "business_unit_id": unit, "role": "recruiter" }])),
+            200,
+        ),
+        ("POST", format!("/v1/users/{member}/deactivate"), None, 200),
+        ("POST", format!("/v1/users/{member}/reactivate"), None, 200),
+        (
+            "PATCH",
+            format!("/v1/users/{member}"),
+            Some(json!({ "org_role": "admin" })),
+            200,
+        ),
+    ] {
+        let response = send(
+            &app.router,
+            key_request(method, &uri, &admin_key, body.as_ref(), false),
+        )
+        .await;
+        assert_eq!(response.status, status, "{method} {uri}: {}", response.text);
+        texts.push(response.text);
+    }
 
     let text = logs.contents();
-    let role_changed = text
-        .lines()
-        .find(|line| line.contains("team.user.role_changed"))
-        .unwrap_or_else(|| panic!("missing team.user.role_changed:\n{text}"));
-    assert!(role_changed.contains(&admin_id), "{role_changed}");
-    assert!(role_changed.contains(&member.to_string()), "{role_changed}");
-    assert!(!role_changed.contains(&owner.to_string()), "{role_changed}");
+    for (event, target) in [
+        ("team.invitation.sent", &invitation),
+        ("team.invitation.resent", &invitation),
+        ("team.invitation.revoked", &invitation),
+        ("team.user.memberships_changed", &member.to_string()),
+        ("team.user.deactivated", &member.to_string()),
+        ("team.user.reactivated", &member.to_string()),
+        ("team.user.role_changed", &member.to_string()),
+    ] {
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains(&format!("event=\"{event}\"")))
+            .collect();
+        assert_eq!(lines.len(), 1, "one {event} line expected:\n{text}");
+        let line = lines[0];
+        assert!(line.contains(&format!("api_key_id={admin_id}")), "{line}");
+        assert!(line.contains(target.as_str()), "{line}");
+        assert!(!line.contains(&owner.to_string()), "{line}");
+        assert!(!line.contains(" user_id="), "{line}");
+    }
     for line in ["api_key.created", "api_key.revoked", "grant=\"recruiter\""] {
         assert!(text.contains(line), "missing {line}:\n{text}");
     }
