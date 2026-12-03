@@ -1,0 +1,306 @@
+/**
+ * The AI provider settings page (multi-tenant workspaces spec §7.9, §11 S9b), against the real API
+ * through the one-origin static server. Each project signs in as the owner of its own organization
+ * (`support/global-setup.ts`), and the configuration belongs to the organization, so the scenarios
+ * of this file run one after another and each arranges its own starting state through the API.
+ * Runs in every project: `en-US` and `pt-BR`, Light and Dark.
+ *
+ * The key is write-only (spec §4 "Secrets"): every scenario checks that the key it typed never
+ * comes back in a response, the page, the key field, or a console line.
+ */
+import { type APIRequestContext, type Page, request } from "@playwright/test";
+
+import { type AppDriver, expect, test } from "./support/app-test";
+import { randomUUID } from "node:crypto";
+
+const BASE_URL = "https://llm.example.com/v1";
+const OTHER_BASE_URL = "https://other.example.com/v1";
+const MOVED_BASE_URL = "https://moved.example.com/v1";
+
+/** A made-up provider key, unique per scenario, so a leak is found wherever it lands. */
+function fakeKey(): string {
+  return `sk-e2e-${randomUUID()}`;
+}
+
+function credentialsUrl(app: AppDriver): string {
+  return new URL("v1/llm-credentials", app.monitor.apiBase).toString();
+}
+
+/**
+ * Arranges and reads the configuration through the API, as the owner, in an API context of its
+ * own, so the browser's session is never touched. Every unsafe request carries the app's `Origin`.
+ */
+class CredentialsApi {
+  private constructor(private readonly context: APIRequestContext) {}
+
+  static async signIn(app: AppDriver): Promise<CredentialsApi> {
+    const origin = app.monitor.appOrigin;
+    const context = await request.newContext({ baseURL: origin, extraHTTPHeaders: { Origin: origin } });
+    const { organizationSlug, email, password } = app.account;
+    const response = await context.post("/v1/auth/sessions", {
+      data: { organization_slug: organizationSlug, email, password },
+    });
+    expect(response.status(), "owner sign-in through the API").toBe(200);
+    return new CredentialsApi(context);
+  }
+
+  async dispose(): Promise<void> {
+    await this.context.dispose();
+  }
+
+  /** Removes any configuration (idempotent). */
+  async remove(): Promise<void> {
+    expect((await this.context.delete("/v1/llm-credentials")).status(), "remove the configuration").toBe(204);
+  }
+
+  async save(body: Record<string, unknown>): Promise<void> {
+    expect((await this.context.put("/v1/llm-credentials", { data: body })).status(), "save a configuration").toBe(200);
+  }
+
+  /** The stored configuration, or `null` (`404`). */
+  async read(): Promise<Record<string, unknown> | null> {
+    const response = await this.context.get("/v1/llm-credentials");
+    if (response.status() === 404) {
+      return null;
+    }
+    expect(response.status(), "read the configuration").toBe(200);
+    return (await response.json()) as Record<string, unknown>;
+  }
+}
+
+/** Collects every console line of the page, to prove the key never reaches one. */
+function consoleLines(page: Page): string[] {
+  const lines: string[] = [];
+  page.on("console", (message) => lines.push(message.text()));
+  return lines;
+}
+
+/** Collects the body of every answer of the credentials endpoint, to prove the key is never in one. */
+function credentialsAnswers(page: Page, url: string): Promise<string>[] {
+  const bodies: Promise<string>[] = [];
+  page.on("response", (response) => {
+    if (response.url() === url) {
+      bodies.push(response.text().catch(() => ""));
+    }
+  });
+  return bodies;
+}
+
+/** The key is nowhere: not in the key field, the page, an answer, or a console line. */
+async function expectKeyNowhere(app: AppDriver, key: string, answers: Promise<string>[], lines: string[]) {
+  const { page } = app;
+  await expect(page.getByTestId("field-api-key")).toHaveValue("");
+  expect(await page.content(), "the page").not.toContain(key);
+  for (const body of await Promise.all(answers)) {
+    expect(body, "an answer of the credentials endpoint").not.toContain(key);
+  }
+  expect(
+    lines.filter((line) => line.includes(key)),
+    "console lines with the key",
+  ).toEqual([]);
+}
+
+async function screenshot(page: Page, name: string, outputPath: (name: string) => string): Promise<void> {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.screenshot({ path: outputPath(name), fullPage: true });
+}
+
+/** Submits the form and waits for the API's answer to the `PUT`. */
+async function save(app: AppDriver): Promise<{ status: number; body: Record<string, unknown> }> {
+  const { page } = app;
+  const url = credentialsUrl(app);
+  const answer = page.waitForResponse((response) => response.url() === url && response.request().method() === "PUT");
+  await page.getByTestId("ai-settings-save").click();
+  const response = await answer;
+  return { status: response.status(), body: (response.request().postDataJSON() ?? {}) as Record<string, unknown> };
+}
+
+/** The key status the page shows: "key set" or "no key". */
+async function expectKeyStatus(app: AppDriver, set: boolean): Promise<void> {
+  const badge = app.page.getByTestId("ai-settings-key-status");
+  await expect(badge).toHaveAttribute("data-key-set", String(set));
+  await expect(badge).toHaveText(app.t(set ? "settings.ai.status.keySet" : "settings.ai.status.keyNotSet"));
+}
+
+/** The key field and its label say whether a key must be entered. */
+async function expectKeyRequired(app: AppDriver, required: boolean): Promise<void> {
+  const { page } = app;
+  await expect(page.getByTestId("field-api-key")).toHaveAttribute("data-key-required", String(required));
+  await expect(
+    page.getByTestId("ai-settings-form").getByText(app.t("settings.ai.form.apiKeyRequired"), { exact: true }),
+  ).toHaveCount(required ? 1 : 0);
+}
+
+test.describe("AI provider settings", () => {
+  // One configuration per organization: the scenarios must not change it at the same time.
+  test.describe.configure({ mode: "serial" });
+
+  test("an owner saves a configuration; after a reload the page shows the key set without the key, and a model change keeps it", async ({
+    app,
+    page,
+  }, testInfo) => {
+    const lines = consoleLines(page);
+    const url = credentialsUrl(app);
+    const answers = credentialsAnswers(page, url);
+    const api = await CredentialsApi.signIn(app);
+    const key = fakeKey();
+
+    try {
+      await api.remove();
+      // No configuration yet: the API answers `404`, which the page reads as "not configured".
+      app.monitor.expectErrorResponse({ url, status: 404 });
+      await app.open("/settings/ai");
+      const root = page.getByTestId("page-settings-ai");
+      await expect(root.getByRole("heading", { level: 1 })).toHaveText(app.t("nav.settingsAi"));
+      await expect(page.getByTestId("nav-settings-ai")).toHaveAttribute("aria-current", "page");
+      await expect(page.getByTestId("ai-settings-configured")).toHaveText(app.t("settings.ai.status.notConfigured"));
+      await expect(page.getByTestId("ai-settings-empty")).toHaveText(app.t("settings.ai.status.emptyHint"));
+      await expectKeyStatus(app, false);
+      await expect(page.getByTestId("ai-settings-remove")).toHaveCount(0);
+      await expect(page.getByTestId("field-provider")).toHaveText(app.t("settings.ai.providers.openai-compatible"));
+      await expectKeyRequired(app, true);
+      await app.expectGlobalCriteria("nav.settingsAi", { apiRequests: [url] });
+      await screenshot(page, `ai-settings-empty-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+
+      // A provider that needs a key cannot be saved without one; the page says so on the key field.
+      await page.getByTestId("field-base-url").fill(BASE_URL);
+      await page.getByTestId("field-model").fill("model-e2e-a");
+      await page.getByTestId("field-embedding-model").fill("embed-e2e-a");
+      await page.getByTestId("ai-settings-save").click();
+      await expect(page.getByTestId("field-api-key-error")).toHaveText(app.t("errors.fields.api_key.required"));
+      await expect(page.getByTestId("field-api-key")).toBeFocused();
+
+      // With the key, the save stores it; the field is emptied at once.
+      await page.getByTestId("field-api-key").fill(key);
+      const first = await save(app);
+      expect(first.status).toBe(200);
+      expect(first.body).toEqual({
+        provider: "openai-compatible",
+        base_url: BASE_URL,
+        model: "model-e2e-a",
+        embedding_model: "embed-e2e-a",
+        api_key: key,
+      });
+      await expect(page.getByTestId("ai-settings-outcome")).toHaveText(app.t("settings.ai.status.saved"));
+      await expect(page.getByTestId("ai-settings-configured")).toHaveText(app.t("settings.ai.status.configured"));
+      await expectKeyStatus(app, true);
+      await expect(page.getByTestId("field-api-key")).toHaveValue("");
+      await expectKeyRequired(app, false);
+
+      // After a reload: the stored values and "key set", never the key.
+      await page.reload();
+      await expect(page.getByTestId("ai-settings-form")).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute("lang", app.locale);
+      await expect(page.getByTestId("field-base-url")).toHaveValue(BASE_URL);
+      await expect(page.getByTestId("field-model")).toHaveValue("model-e2e-a");
+      await expect(page.getByTestId("field-embedding-model")).toHaveValue("embed-e2e-a");
+      await expectKeyStatus(app, true);
+      await expect(page.getByTestId("ai-settings-updated-at")).not.toHaveText(app.t("settings.ai.status.never"));
+      await expect(page.getByTestId("field-api-key")).toHaveAttribute("type", "password");
+      await expectKeyRequired(app, false);
+      await expectKeyNowhere(app, key, answers, lines);
+
+      // Changing only the model keeps the stored key, without asking for it.
+      await page.getByTestId("field-model").fill("model-e2e-b");
+      await expect(page.getByTestId("ai-settings-endpoint-notice")).toHaveCount(0);
+      await expectKeyRequired(app, false);
+      const second = await save(app);
+      expect(second.status).toBe(200);
+      expect(second.body).not.toHaveProperty("api_key");
+      await expectKeyStatus(app, true);
+      expect(await api.read()).toMatchObject({ model: "model-e2e-b", base_url: BASE_URL, api_key_set: true });
+
+      await expectKeyNowhere(app, key, answers, lines);
+      await app.expectGlobalCriteria("nav.settingsAi", { apiRequests: [url] });
+      await screenshot(page, `ai-settings-saved-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+    } finally {
+      await api.dispose();
+    }
+  });
+
+  test("changing the base URL without a key requires the key again, also when the API finds it, and the configuration is removed", async ({
+    app,
+    page,
+  }, testInfo) => {
+    const lines = consoleLines(page);
+    const url = credentialsUrl(app);
+    const answers = credentialsAnswers(page, url);
+    const api = await CredentialsApi.signIn(app);
+    const key = fakeKey();
+    const puts: string[] = [];
+    page.on("request", (sent) => {
+      if (sent.url() === url && sent.method() === "PUT") {
+        puts.push(sent.url());
+      }
+    });
+
+    try {
+      await api.save({ provider: "openai-compatible", base_url: BASE_URL, model: "model-e2e-a", api_key: key });
+      await app.open("/settings/ai");
+      await expectKeyStatus(app, true);
+      await expect(page.getByTestId("field-base-url")).toHaveValue(BASE_URL);
+      await expectKeyRequired(app, false);
+      await expect(page.getByTestId("ai-settings-endpoint-notice")).toHaveCount(0);
+
+      // A new base URL: the page says the key must be entered again, and will not save without it.
+      await page.getByTestId("field-base-url").fill(OTHER_BASE_URL);
+      await expect(page.getByTestId("ai-settings-endpoint-notice")).toHaveText(
+        app.t("settings.ai.form.endpointChanged"),
+      );
+      await expectKeyRequired(app, true);
+      await expect(page.getByTestId("field-api-key")).toHaveAttribute("aria-required", "true");
+      await page.getByTestId("ai-settings-save").click();
+      await expect(page.getByTestId("field-api-key-error")).toHaveText(app.t("errors.fields.api_key.required"));
+      expect(puts, "a PUT without the key").toEqual([]);
+      await app.expectGlobalCriteria("nav.settingsAi", { apiRequests: [url] });
+      await screenshot(page, `ai-settings-key-required-${testInfo.project.name}.png`, (name) =>
+        testInfo.outputPath(name),
+      );
+
+      // The same base URL again: the stored key is usable, so the key is optional.
+      await page.getByTestId("field-base-url").fill(`${BASE_URL}/`);
+      await expect(page.getByTestId("ai-settings-endpoint-notice")).toHaveCount(0);
+      await expectKeyRequired(app, false);
+      await expect(page.getByTestId("field-api-key-error")).toHaveCount(0);
+
+      // Someone else moves the stored configuration to another endpoint meanwhile. This page's save
+      // now changes the endpoint without a key: the API refuses it with `api_key.required`, which
+      // shows on the key field, translated, and nothing is stored.
+      await api.save({ provider: "openai-compatible", base_url: MOVED_BASE_URL, model: "model-e2e-a", api_key: key });
+      await page.getByTestId("field-model").fill("model-e2e-c");
+      app.monitor.expectErrorResponse({ url, status: 422 });
+      const refused = await save(app);
+      expect(refused.status).toBe(422);
+      expect(refused.body).not.toHaveProperty("api_key");
+      await expect(page.getByTestId("field-api-key-error")).toHaveText(app.t("errors.fields.api_key.required"));
+      await expect(page.getByTestId("field-api-key")).toHaveAttribute("aria-invalid", "true");
+      await expect(page.getByTestId("ai-settings-form-error")).toHaveCount(0);
+      expect(await api.read()).toMatchObject({ base_url: MOVED_BASE_URL, model: "model-e2e-a", api_key_set: true });
+
+      // Remove the configuration, with a confirmation.
+      const removal = page.waitForResponse(
+        (response) => response.url() === url && response.request().method() === "DELETE",
+      );
+      await page.getByTestId("ai-settings-remove").click();
+      const dialog = page.getByTestId("ai-settings-remove-dialog");
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByRole("heading")).toHaveText(app.t("settings.ai.remove.title"));
+      await page.getByTestId("ai-settings-remove-confirm").click();
+      expect((await removal).status()).toBe(204);
+      await expect(dialog).toBeHidden();
+      await expect(page.getByTestId("ai-settings-outcome")).toHaveText(app.t("settings.ai.status.removed"));
+      await expect(page.getByTestId("ai-settings-configured")).toHaveText(app.t("settings.ai.status.notConfigured"));
+      await expectKeyStatus(app, false);
+      await expect(page.getByTestId("ai-settings-remove")).toHaveCount(0);
+      await expect(page.getByTestId("field-base-url")).toHaveValue("");
+      await expect(page.getByTestId("field-model")).toHaveValue("");
+      expect(await api.read()).toBeNull();
+
+      await expectKeyNowhere(app, key, answers, lines);
+      await app.expectGlobalCriteria("nav.settingsAi", { apiRequests: [url] });
+      await screenshot(page, `ai-settings-removed-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+    } finally {
+      await api.dispose();
+    }
+  });
+});

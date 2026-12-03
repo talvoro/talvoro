@@ -269,7 +269,8 @@
     "settings": "Settings",
     "settingsTeam": "Team",
     "settingsRoles": "Roles",
-    "settingsBusinessUnits": "Business units"
+    "settingsBusinessUnits": "Business units",
+    "settingsAi": "AI provider"
   },
   "shell": {
     "home": "Talvoro home",
@@ -636,6 +637,66 @@
         "confirm": "Unarchive",
         "cancel": "Cancel"
       }
+    },
+    "ai": {
+      "description": "The LLM provider your organization's AI features use, with your own API key. The key is stored encrypted and is never shown again.",
+      "loading": "Loading the AI provider…",
+      "loadFailed": "The AI provider could not be loaded.",
+      "retry": "Try again",
+      "providers": {
+        "openai-compatible": "OpenAI-compatible",
+        "anthropic": "Anthropic",
+        "gemini": "Gemini",
+        "ollama": "Ollama"
+      },
+      "status": {
+        "title": "Current configuration",
+        "configuration": "Configuration",
+        "configured": "Saved",
+        "notConfigured": "Not configured",
+        "apiKey": "API key",
+        "keySet": "Key set",
+        "keyNotSet": "No key",
+        "updatedAt": "Last saved",
+        "never": "Never",
+        "emptyHint": "AI features stay off until a provider is saved.",
+        "saved": "Configuration saved.",
+        "removed": "Configuration removed."
+      },
+      "form": {
+        "title": "Connection",
+        "provider": "Provider",
+        "baseUrl": "Base URL",
+        "baseUrlHint": "Leave empty to use the provider's default endpoint.",
+        "baseUrlPlaceholder": "Provider default",
+        "model": "Model",
+        "embeddingModel": "Embedding model",
+        "embeddingModelHint": "Optional. Leave empty if your organization does not use embeddings.",
+        "apiKey": "API key (optional)",
+        "apiKeyRequired": "API key",
+        "apiKeyHintRequired": "Required for this provider. The key is write-only: it is stored encrypted and never shown again.",
+        "apiKeyHintKeep": "A key is stored. Leave this empty to keep it, or enter a new key to replace it.",
+        "apiKeyHintRemove": "This provider needs no key. The stored key is removed when you save.",
+        "apiKeyHintOptional": "This provider needs no key.",
+        "endpointChanged": "You changed the provider or the base URL. Enter the API key again: a stored key is only sent to the endpoint it was saved for.",
+        "save": "Save configuration",
+        "saving": "Saving…"
+      },
+      "validation": {
+        "modelRequired": "Enter a model name."
+      },
+      "remove": {
+        "action": "Remove configuration",
+        "title": "Remove the AI provider?",
+        "description": "The provider, the models, and the stored API key are deleted. AI features stop working until a new provider is saved.",
+        "cancel": "Cancel",
+        "confirm": "Remove"
+      },
+      "errors": {
+        "failed": "This did not work. Try again in a moment.",
+        "forbidden": "Your role does not allow this change.",
+        "encryptionNotConfigured": "This server cannot store API keys yet: its administrator must set up secret encryption first. Nothing was saved."
+      }
     }
   },
   "auth": {
@@ -758,6 +819,19 @@
         "duplicate_unit": "Give one role per business unit.",
         "archived_unit": "A business unit was archived in the meantime. Reload the page and try again.",
         "client_reviewer_not_external": "Client reviewer is only for external client business units."
+      },
+      "api_key": {
+        "required": "This provider needs an API key. Enter it to save.",
+        "invalid_length": "Enter a key of 1 to 4,096 characters."
+      },
+      "base_url": {
+        "invalid": "Enter an http or https URL without credentials, a query, or a fragment."
+      },
+      "model": {
+        "invalid_length": "Enter a model name of 1 to 200 characters."
+      },
+      "provider": {
+        "unknown": "Choose one of the supported providers."
       }
     }
   },

@@ -82,6 +82,9 @@ function localConfig(): PlaywrightTestConfig<AppOptions> {
           // per-address limits (20 requests per hour, spec §7.4) hold for each scenario and never
           // carry over between scenarios or runs.
           TRUSTED_PROXY_CIDRS: "127.0.0.1/32,::1/128",
+          // A fixed test-only key (version 1, 32 bytes of 0x5a), so the AI provider settings can store
+          // a BYOK key (spec §7.9). It encrypts only the E2E test database's made-up keys.
+          SECRETS_ENCRYPTION_KEYS: `1:${Buffer.alloc(32, 0x5a).toString("base64")}`,
         },
         url: `${apiOrigin}/healthz`,
         timeout: 15 * 60_000,
