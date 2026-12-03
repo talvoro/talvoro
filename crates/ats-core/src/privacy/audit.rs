@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::country_packs::Purpose;
 use crate::ids::{
-    AiAuditEntryId, ApiKeyId, AuditLogId, BusinessUnitId, CandidateId, ConsentId, OrganizationId,
+    AiAuditEntryId, ApiKeyId, AuditLogId, BusinessUnitId, CandidateId, ConsentId, JobId, OrganizationId,
     PortalLinkId, PortalSessionId, UserId,
 };
 
@@ -38,10 +38,11 @@ pub enum AuditAction {
     AiDiscardedConsentChanged,
     AiAuditChainVerified,
     BusinessUnitRetentionChanged,
+    JobCreated,
 }
 
 impl AuditAction {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::CandidateCreated,
         Self::CandidateUpdated,
         Self::ConsentGranted,
@@ -59,6 +60,7 @@ impl AuditAction {
         Self::AiDiscardedConsentChanged,
         Self::AiAuditChainVerified,
         Self::BusinessUnitRetentionChanged,
+        Self::JobCreated,
     ];
 
     /// The stable name, such as `consent.granted`.
@@ -81,6 +83,7 @@ impl AuditAction {
             Self::AiDiscardedConsentChanged => "ai.discarded_consent_changed",
             Self::AiAuditChainVerified => "ai_audit.chain_verified",
             Self::BusinessUnitRetentionChanged => "business_unit.retention_changed",
+            Self::JobCreated => "job.created",
         }
     }
 
@@ -154,6 +157,8 @@ pub enum Subject {
     Candidate(CandidateId),
     /// The organization as a whole, such as its AI audit chain.
     Organization(OrganizationId),
+    /// A job (job requisitions spec §7.4).
+    Job(JobId),
 }
 
 impl Subject {
@@ -161,6 +166,7 @@ impl Subject {
         match self {
             Self::Candidate(_) => "candidate",
             Self::Organization(_) => "organization",
+            Self::Job(_) => "job",
         }
     }
 
@@ -168,6 +174,7 @@ impl Subject {
         match self {
             Self::Candidate(id) => id.as_uuid(),
             Self::Organization(id) => id.as_uuid(),
+            Self::Job(id) => id.as_uuid(),
         }
     }
 
@@ -220,6 +227,9 @@ impl CandidateField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuditEvent {
     CandidateCreated,
+    /// A job was created as a draft. The subject is the job; the details hold nothing more, so
+    /// no job text ever reaches the trail (job requisitions spec §7.4).
+    JobCreated,
     /// The names of the fields that changed, never their values.
     CandidateUpdated {
         fields: Vec<CandidateField>,
@@ -274,6 +284,7 @@ impl AuditEvent {
     pub fn action(&self) -> AuditAction {
         match self {
             Self::CandidateCreated => AuditAction::CandidateCreated,
+            Self::JobCreated => AuditAction::JobCreated,
             Self::CandidateUpdated { .. } => AuditAction::CandidateUpdated,
             Self::ConsentGranted { .. } => AuditAction::ConsentGranted,
             Self::ConsentWithdrawn { .. } => AuditAction::ConsentWithdrawn,
@@ -288,7 +299,7 @@ impl AuditEvent {
     /// The `details` column.
     pub fn details(&self) -> Value {
         match self {
-            Self::CandidateCreated => json!({}),
+            Self::CandidateCreated | Self::JobCreated => json!({}),
             Self::CandidateUpdated { fields } => {
                 json!({ "fields": fields.iter().map(|f| f.as_str()).collect::<Vec<_>>() })
             }
@@ -490,6 +501,7 @@ mod tests {
         ) {
             let events = [
                 AuditEvent::CandidateCreated,
+                AuditEvent::JobCreated,
                 AuditEvent::CandidateUpdated { fields: vec![CandidateField::Email, CandidateField::Phone] },
                 AuditEvent::ConsentGranted { purpose, consent_id: ConsentId::new(), notice_version: version, portal_session_id: PortalSessionId::new() },
                 AuditEvent::ConsentWithdrawn { purpose, consent_id: ConsentId::new(), notice_version: version, portal_session_id: PortalSessionId::new() },
