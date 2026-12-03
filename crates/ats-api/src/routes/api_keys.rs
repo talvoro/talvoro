@@ -524,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn grants_round_trip_through_their_bodies() {
+    fn grant_bodies_keep_the_stored_role_and_unit() {
         let unit = BusinessUnitId::new();
         assert_eq!(
             grant_body(&ApiKeyGrant::OrganizationAdmin).role,
@@ -535,7 +535,7 @@ mod tests {
                 business_unit_id: unit,
                 role,
             });
-            assert_eq!(body.role.unit_role(), Some(role));
+            assert_eq!(serde_json::to_value(body.role).unwrap(), role.as_str());
             assert_eq!(body.business_unit_id, Some(unit.as_uuid()));
         }
     }
