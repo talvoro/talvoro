@@ -137,3 +137,24 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Retention sweeper**: the daily job that expires consents, runs scheduled erasures, and anonymizes candidates past their retention date.
 - **PII canary**: a unique marker string placed in every PII field in tests, to prove that erasure leaves no copy behind.
 - **Compliance export pack**: an Enterprise export for a data protection officer or a regulation (the EU AI Act now; FCRA with the background check epic).
+
+## Jobs and requisitions
+
+- **Job (requisition)**: a role a business unit wants to hire for, with its content, pay, criteria, and openings. It is public only while `open`.
+- **Job opening**: one approved head of a job; `open`, `filled`, or `cancelled`.
+- **Headcount**: the number of a job's openings that are not cancelled.
+- **Job status**: `draft`, `pending_approval`, `open`, `closed`, or `filled`.
+- **Approval gate**: the rule that a job reaches the public, and can accept applications, only after a user with `jobs.approve` approved its latest submission.
+- **Job approval**: one submission of a job and its decision (`approved`, `rejected`, `withdrawn`), with the headcount and pay it covered.
+- **Self-approval**: an owner approving a job they submitted themselves; allowed only for owners and recorded.
+- **Minor units**: an amount in the smallest unit of its currency (cents, or whole yen), per the ISO 4217 exponent. Every salary is stored this way.
+- **Contract type**: a kind of engagement a Country Pack knows (for example `clt` in Brazil or `contractor` in the US).
+- **Criterion**: a weighted requirement of a job; the weights of a job's criteria sum to 100.
+- **Weight normalization**: turning any list of weights into integers of at least 1 that sum to exactly 100, never ranking a smaller weight above a larger one.
+- **Knockout question**: a yes-or-no question about a hard requirement, with the answer that does not meet it. What a failed answer does is decided with applications.
+- **Scorecard template**: the attributes interviewers rate for a job, each optionally linked to a criterion.
+- **Legal guardrail**: the deterministic check of a job against its Country Pack's phrase rules and pay transparency rule.
+- **Compliance finding**: one result of the legal guardrail: a rule, its severity (`block` or `warn`), its legal reference, and where it matched.
+- **Pay transparency rule**: a Country Pack's rule on when a job must state its pay range.
+- **AI Job Architect**: the AI feature that drafts a job's description, weighted criteria, knockout questions, and scorecard template as a proposal a person reviews.
+- **Public job page**: the unauthenticated page of an `open` job at `/careers/{organization_slug}/jobs/{job_id}`.
