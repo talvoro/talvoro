@@ -146,7 +146,7 @@ Primary key (`user_id`, `business_unit_id`): one role per user per unit. Only `m
 | `organization_id` | uuid | Foreign key. |
 | `name` | text | 1 to 80 characters, unique per organization among non-revoked keys. |
 | `display_prefix` | text | `tlv_<key_id>`, shown in lists so a person can recognize the key. The key ID is public by design and cannot authenticate. |
-| `grant` | text + nullable uuid | Either organization-wide `admin`, or one business unit role (`recruiter`, `hiring_manager`, `interviewer`) in one business unit. |
+| `grant` | text + nullable uuid | Either organization-wide `admin`, or one business unit role (`recruiter`, `hiring_manager`, `interviewer`) in one business unit. Never `owner`, never `member`, and never `client_reviewer`, in either build: an external client's reviewers are people with their own sign-in, so a key never needs masking. |
 | `created_by` | uuid | The user who created it. The key keeps working if that user is deactivated. |
 | `created_at`, `last_used_at`, `expires_at`, `revoked_at` | timestamptz | `expires_at` is optional. `last_used_at` is updated at most once per minute per key. |
 
@@ -173,7 +173,7 @@ The migration adds a foreign key to `organizations(id)` on `organization_id` in 
   - `admin`: everything except anything that creates, changes, or removes an owner.
   - `member`: no organization-wide power; access comes only from business unit memberships.
 - **Business unit roles** (one per membership, `member` users only): `recruiter`, `hiring_manager`, `interviewer`, `client_reviewer` (**EE**).
-- **API keys** carry a grant (§5.5): organization-wide `admin`, or one business unit role in one unit. A key can never be an owner, can never manage API keys, can never manage LLM credentials, and can never create, change, or end an owner or an admin (§6.2, P16), so a leaked key cannot create more keys, cannot give any person (an outsider it invites, or an existing member) the power to create them, and cannot read provider settings.
+- **API keys** carry a grant (§5.5): organization-wide `admin`, or one business unit role in one unit. A key can never be an owner, can never manage API keys, can never manage LLM credentials, and can never create, change, or end an owner or an admin (§6.2, P16): granting organization-wide power needs a user session. So a leaked key cannot create more keys, cannot give any person (an outsider it invites, or an existing member) the power to create them, and cannot read provider settings.
 
 ### 6.2 Permissions
 
@@ -204,7 +204,7 @@ The migration adds a foreign key to `organizations(id)` on `organization_id` in 
 - The `jobs.*`, `candidates.*`, and `interviews.*` rows are reserved here so later epics enforce them without changing roles. A later epic may narrow a grant to "assigned only" (for example interviewers on their own interviews), and may add permissions through a change to this spec.
 - The matrix is code in `ats-core`, exposed read-only by `GET /v1/roles`, and covered by a snapshot test so any change is visible in review.
 - An organization-wide `admin` API key gets the admin row minus `api_keys.manage`, `llm_credentials.manage`, and `privacy.manage`. A business unit key gets exactly its role's grants in its unit and `organization.read`.
-- **An API key manages `member` users only (P16).** An organization-wide `admin` key keeps `users.manage`, but under it the key may only invite `member` users and change, deactivate, or reactivate users whose current organization role is `member`. Each of these gets `403 forbidden` for a key and changes nothing (no invitation stored, no email sent, no role, membership, or session changed): an invitation whose `org_role` is `owner` or `admin`; a `member` invitation to an address that has a pending `owner` or `admin` invitation (it would replace that invitation, §7.5); a resend or revocation of such an invitation; a `PATCH /v1/users/{id}` that sets `org_role` to `owner` or `admin`; and any `PATCH`, `PUT .../memberships`, `deactivate`, or `reactivate` on a user whose current organization role is `owner` or `admin`. The permission matrix and `GET /v1/roles` do not change: this is an operation rule, like the owner rule on `users.manage`. A user (owner or admin) is unaffected.
+- **Only a user session creates, changes, or ends an owner or an admin; an API key manages `member` users only (P16).** An organization-wide `admin` key keeps `users.manage`, but under it the key may only invite `member` users and change, deactivate, or reactivate users whose current organization role is `member`. Each of these gets `403 forbidden` for a key and changes nothing (no invitation stored, no email sent, no role, membership, or session changed): an invitation whose `org_role` is `owner` or `admin`; a `member` invitation to an address that has a pending `owner` or `admin` invitation (it would replace that invitation, §7.5); a resend or revocation of such an invitation; a `PATCH /v1/users/{id}` that sets `org_role` to `owner` or `admin` (a promotion); and any `PATCH`, `PUT .../memberships`, `deactivate`, or `reactivate` on a user whose current organization role is `owner` or `admin`. The permission matrix and `GET /v1/roles` do not change: this is an operation rule, like the owner rule on `users.manage`. A user (owner or admin) is unaffected.
 
 ## 7. Contracts
 
@@ -509,7 +509,7 @@ The Board also decided on ADR 0003: **1a**, the API refuses superuser and `BYPAS
 | P13 | SSO signs in only existing, active users of the organization named by the slug, matched by email; it never creates or reactivates a user. An unknown, deactivated, or wrong-domain identity, and an identity whose `email_verified` is `false`, all get the same `no_account` result (§9.2.4). |
 | P14 | The Enterprise sign-in page offers "Sign in with SSO" whenever the build is Enterprise; whether SSO applies is answered when the user starts it with an organization slug and email (`400 sso-not-available`), not by a lookup before. Password sign-in stays available to every user. |
 | P15 | Every URL the API fetches for SSO must be `https` and must not resolve to a loopback, private, link-local, or unspecified address, unless the operator sets `SSO_ALLOW_PRIVATE_ISSUERS=true` (self-hosted internal identity providers, development, and E2E). Otherwise any owner could make a shared server call internal hosts (§9.2.5). |
-| P16 | An API key never creates, changes, or ends an owner or an admin: an organization-wide `admin` key invites and manages `member` users only (§6.2). An admin holds `api_keys.manage`, so a key that could invite an outside address as `admin`, or promote a member, would turn one leaked key into a lasting takeover of the organization. Integrations keep user provisioning for members; giving someone organization-wide power is a person's decision. |
+| P16 | An API key never creates, changes, or ends an owner or an admin: an organization-wide `admin` key invites and manages `member` users only (§6.2). An admin holds `api_keys.manage`, so a key that could invite an outside address as `admin`, or promote a member, would turn one leaked key into a lasting takeover of the organization. Integrations keep user provisioning for members; giving someone organization-wide power is a person's decision. Required before S8a merges (Board change request on the S8a review): S8a items 6 to 9 carry it, and the rule is not a later slice. |
 
 ### 10.3 Architecture (ADR 0003, CTO)
 
@@ -527,7 +527,7 @@ Dependencies cleared by the CTO: `argon2` (RustCrypto), `ring::aead` (already in
 
 ## 11. Slices and acceptance criteria
 
-Each slice is one ticket and one pull request. Order: **S1 → S2** (demoable sign-in in the browser), with S3 alongside S2 → S4 → S5 → S6 → S7 → S8a, S8c, S9a, S9c (backend) → S8b, S9b (frontend) → S10 → S11a (OIDC API) → S11b (OIDC pages). S2s (the Board demo on staging) follows S2 and also waits for the maintainer-applied staging deployment change described in S2s. The backend engineer takes S1, then S3, then S4. Tickets are filed after ADR 0003 is merged.
+Each slice is one ticket and one pull request. Order: **S1 → S2** (demoable sign-in in the browser), with S3 alongside S2 → S4 → S5 → S6 → S7 → S8a, S9a, S9c (backend) → S8b, S9b (frontend) → S10 → S11a (OIDC API) → S11b (OIDC pages). S2s (the Board demo on staging) follows S2 and also waits for the maintainer-applied staging deployment change described in S2s. The backend engineer takes S1, then S3, then S4. Tickets are filed after ADR 0003 is merged.
 
 ### S1. Tenant foundation, sign-in API, and first organization (backend only)
 
@@ -637,15 +637,21 @@ Depends on: S4.
 4. Playwright E2E (`frontend/e2e/team.spec.ts`), using Mailpit for the links: an owner invites a recruiter to one unit; the recruiter accepts, signs in, and sees only that unit in the switcher; a password reset round trip.
 5. Playwright E2E (`frontend/e2e/tenant-isolation.spec.ts`). **403 isolation** (roles and business units within one organization): the recruiter opening the other unit of the same organization sees the `403` page and the API answers `403`, and opening business unit settings shows the `403` page. **404 isolation** (another organization): a user of a second organization opening a unit ID of the first sees the not-found page and the API answers `404`. In `en-US` and `pt-BR`, Light and Dark.
 
-### S8a. API keys API (backend only)
+### S8a. API keys API (backend, Full (UI) gate)
 
-Depends on: S4.
+Depends on: S4, S6. The gate mode is Full (UI): the slice regenerates the OpenAPI document, which also changes `frontend/src/lib/api-types.gen.ts`.
 
 1. Migration adds `api_keys` with row-level security and the policy; endpoints of §7.7; Bearer authentication in `AuthContext`; a revoked or expired key gets `401`; a request with both a key and a cookie gets `401`.
 2. An admin key cannot call `api_keys.manage` or `llm_credentials.manage` operations (`403`); a business unit key sees only its unit and gets `404` for other units.
 3. The key matches `tlv_[a-z2-7]{16}_[a-z2-7]{52}`, is returned only once, its `display_prefix` is `tlv_<key_id>`, and no list or log contains the secret (test).
 4. Bearer requests skip the `Origin` check; cookie requests do not.
 5. **Proptest, zero cross-tenant access** extended to `api_keys`, with key principals as well as user principals, and foreign IDs injected into key grants.
+6. **A key cannot grant organization-wide power (P16).** With an organization-wide `admin` key, each of these returns `403 forbidden` and changes nothing (regression test, one case each): `POST /v1/invitations` with `org_role` `admin`, and with `owner`; `POST /v1/invitations` with `org_role` `member` to an address that has a pending `admin` invitation created by a user, and to one that has a pending `owner` invitation (the pending invitation stays unchanged and valid, no email is sent); `POST /v1/invitations/{id}/resend` and `DELETE /v1/invitations/{id}` on a pending `admin` invitation created by a user; `PATCH /v1/users/{id}` setting `org_role` to `admin`, and to `owner`, on a `member`; `PATCH /v1/users/{id}` (display name, or `org_role` `member`), `PUT /v1/users/{id}/memberships`, `POST /v1/users/{id}/deactivate`, and `POST /v1/users/{id}/reactivate` on an active or deactivated `admin` user and on an `owner`. "Changes nothing" is checked in each case: no invitation row is added or changed, no email reaches Mailpit, and the target user's role, memberships, status, and sessions are unchanged. A test that expects a key to promote a user or invite an admin is a defect, not a fixture.
+7. **The takeover path end to end (regression test).** An `admin` key invites an outside address as `admin` and promotes an existing `member` to `admin`: both get `403`; no user other than the existing owners and admins then holds `api_keys.manage`, `llm_credentials.manage`, or `privacy.manage`; and after the key is revoked, nothing it did gives any session more power than before.
+8. With the same key, inviting a `member` with business unit memberships, resending and revoking a `member` invitation, and changing, deactivating, and reactivating a `member` user still succeed (test). An admin user signed in with a session can still do every operation of item 6 (test), and the owner rules of §6.2 are unchanged. A business unit key gets `403 forbidden` on every §7.5 operation that needs `users.manage` (test).
+9. The permission matrix snapshot and `GET /v1/roles` are unchanged. The OpenAPI descriptions of the affected §7.5 operations state that only a user session creates, changes, or ends an owner or an admin, and that an API key acts on `member` users and invitations only; the committed document is regenerated.
+10. **Grants (§5.5).** `POST /v1/api-keys` with a `client_reviewer`, `owner`, or `member` role, or any role outside §5.5, returns `422 validation-failed` and stores nothing, in both builds (test). Bearer authentication accepts only a stored grant that §5.5 allows: a key row whose grant is outside it (for example a `client_reviewer` grant written by another build or by hand) gets `401` and is never used (test in each build: the test writes such a row directly, then calls `GET /v1/me` with the key).
+11. **`last_used_at` (§5.5).** Concurrent requests with one key write `last_used_at` at most once per minute, and it never moves backwards (concurrent test that checks the number of writes and the order of timestamps).
 
 ### S8b. API keys page (frontend)
 
@@ -654,17 +660,7 @@ Depends on: S5, and S8a merged (or its OpenAPI operations fixed in the committed
 1. `/settings/api-keys` lists keys, creates one (name, grant, optional expiry) and shows the key once with a copy button, and revokes with confirmation.
 2. Playwright E2E (`frontend/e2e/api-keys.spec.ts`): create a key, use it from the test with a plain HTTP request to `GET /v1/me`, revoke it, and see the next request fail; `en-US` and `pt-BR`, Light and Dark.
 
-### S8c. API keys manage `member` users only (backend, Full (UI) gate)
-
-Depends on: S6, S8a. Added after S8a's review found that an organization-wide `admin` key kept `users.manage` without limit, so a leaked key could invite an outside address as `admin`, or promote a member to `admin`, and that admin could then create keys (§6.1, P16). No migration and no new error code. The gate mode is Full (UI), not Backend only: item 5 regenerates the OpenAPI document, which also changes `frontend/src/lib/api-types.gen.ts`.
-
-1. With an organization-wide `admin` key, each of these returns `403 forbidden` and changes nothing (test, one case each): `POST /v1/invitations` with `org_role` `admin`, and with `owner`; `POST /v1/invitations` with `org_role` `member` to an address that has a pending `admin` invitation created by a user, and to one that has a pending `owner` invitation (the pending invitation stays unchanged and valid, no email is sent); `POST /v1/invitations/{id}/resend` and `DELETE /v1/invitations/{id}` on a pending `admin` invitation created by a user; `PATCH /v1/users/{id}` setting `org_role` to `admin` on a `member`; `PATCH /v1/users/{id}` (display name or `org_role` `member`), `PUT /v1/users/{id}/memberships`, `POST /v1/users/{id}/deactivate`, and `POST /v1/users/{id}/reactivate` on an active or deactivated `admin` user. "Changes nothing" is checked in each case: no invitation row is added or changed, no email reaches Mailpit, the target user's role, memberships, status, and sessions are unchanged.
-2. With the same key, inviting a `member` with business unit memberships, resending and revoking a `member` invitation, and changing, deactivating, and reactivating a `member` user still succeed (test).
-3. An admin user signed in with a session can still do every operation of item 1 (test), and the owner rules of §6.2 are unchanged.
-4. A business unit key gets `403 forbidden` on every §7.5 operation that needs `users.manage`, as before (test).
-5. The permission matrix snapshot and `GET /v1/roles` are unchanged. The OpenAPI descriptions of the affected §7.5 operations state that an API key acts on `member` users and invitations only, and the committed document is regenerated.
-
-### S9a. Per-organization LLM credentials API (backend only)
+### S9a. Per-organization LLM credentials API (backend, Full (UI) gate)
 
 Depends on: S4.
 
@@ -675,7 +671,7 @@ Depends on: S4.
 5. Without `SECRETS_ENCRYPTION_KEYS`, `PUT /v1/llm-credentials` with an `api_key` returns `503 encryption-not-configured`, and the table holds no row with the key in any form (test).
 6. **Proptest, zero cross-tenant access** extended to the credentials table.
 
-### S9c. Re-require the API key when the endpoint changes (backend only)
+### S9c. Re-require the API key when the endpoint changes (backend, Full (UI) gate)
 
 Depends on: S9a. Added after S9a's review found that an omitted `api_key` kept the stored key across a `base_url` or `provider` change (§7.9, Changing the endpoint). No migration and no new error code.
 
@@ -754,11 +750,10 @@ Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its
 | S5 | `frontend/e2e/business-units.spec.ts` | Full (UI) |
 | S6 | `cargo test -p ats-core -p ats-api` (invitations and password reset with Mailpit, team rules, member directory, CSRF on public routes, cross-tenant proptest) | Backend only |
 | S7 | `frontend/e2e/team.spec.ts`, `frontend/e2e/tenant-isolation.spec.ts` | Full (UI) |
-| S8a | `cargo test -p ats-api` (API key auth, cross-tenant proptest) | Backend only |
+| S8a | `cargo test -p ats-core -p ats-api` (API key auth, a key cannot grant owner or admin, grants and `last_used_at`, cross-tenant proptest) | Full (UI) |
 | S8b | `frontend/e2e/api-keys.spec.ts` | Full (UI) |
-| S8c | `cargo test -p ats-core -p ats-api` (API keys manage `member` users only) | Full (UI) |
-| S9a | `cargo test -p ats-core -p ats-api` (credential resolver, encryption, cross-tenant proptest) | Backend only |
-| S9c | `cargo test -p ats-core -p ats-api` (endpoint change re-requires the key) | Backend only |
+| S9a | `cargo test -p ats-core -p ats-api` (credential resolver, encryption, cross-tenant proptest) | Full (UI) |
+| S9c | `cargo test -p ats-core -p ats-api` (endpoint change re-requires the key) | Full (UI) |
 | S9b | `frontend/e2e/llm-credentials.spec.ts` | Full (UI) |
 | S10 | Community and Enterprise test runs (PII masking proptest, member directory integration tests, edition parity transcript over `ats-api` and `talvoro-ee`) | Backend only |
 | S11a | `cargo test -p ats-core -p ats-api` and `cargo test -p ats-ee --features enterprise` (SSO configuration, start and callback against the fake identity provider, Community `403 enterprise-feature`, cross-tenant proptest) | Backend only |
