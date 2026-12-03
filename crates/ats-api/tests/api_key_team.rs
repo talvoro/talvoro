@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use ats_core::auth::permissions::BusinessUnitRole;
 use ats_core::auth::{OrgRole, UserStatus};
+use ats_core::ids::{OrganizationId, UserId};
 use ats_core::{repo, testing};
 use axum::body::Body;
 use axum::http::Request;
@@ -30,6 +31,16 @@ async fn create_key(app: &AuthApp, owner: &str, name: &str, grant: Value) -> Str
     .await;
     assert_eq!(response.status, 201, "{}", response.text);
     response.json()["key"].as_str().unwrap().to_owned()
+}
+
+async fn user_with_session(
+    app: &AuthApp,
+    org: OrganizationId,
+    email: &str,
+    role: OrgRole,
+) -> (UserId, String) {
+    let user = testing::insert_user(&app.pool, org, email, role, None).await;
+    (user, session_for(&app.pool, org, user).await)
 }
 
 async fn assert_denied_without_changes(
@@ -79,22 +90,12 @@ async fn api_keys_cannot_grant_or_manage_organization_roles_above_member() {
     let mail = MailpitSender::new();
     let app = AuthApp::with_email(mail.clone()).await;
     let (org, unit) = testing::create_organization(&app.pool, "key-team").await;
-    let mut people = Vec::new();
-    for (email, role) in [
-        ("owner@example.com", OrgRole::Owner),
-        ("admin@example.com", OrgRole::Admin),
-        ("target@example.com", OrgRole::Admin),
-        ("member@example.com", OrgRole::Member),
-    ] {
-        let user = testing::insert_user(&app.pool, org, email, role, None).await;
-        people.push((user, session_for(&app.pool, org, user).await));
-    }
-    let [
-        (owner, owner_session),
-        (_, admin_session),
-        (admin, _),
-        (member, _),
-    ] = people.try_into().ok().expect("four people");
+    let (owner, owner_session) =
+        user_with_session(&app, org, "owner@example.com", OrgRole::Owner).await;
+    let (_, admin_session) =
+        user_with_session(&app, org, "admin@example.com", OrgRole::Admin).await;
+    let (admin, _) = user_with_session(&app, org, "target@example.com", OrgRole::Admin).await;
+    let (member, _) = user_with_session(&app, org, "member@example.com", OrgRole::Member).await;
     let admin_key = create_key(
         &app,
         &owner_session,
