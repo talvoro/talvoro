@@ -3,6 +3,7 @@ import {
   Briefcase,
   Building2,
   CalendarClock,
+  Cpu,
   FileText,
   Inbox,
   KanbanSquare,
@@ -26,7 +27,8 @@ type NavLabelKey = `nav.${
   | "settings"
   | "settingsTeam"
   | "settingsBusinessUnits"
-  | "settingsRoles"}`;
+  | "settingsRoles"
+  | "settingsAi"}`;
 
 export type NavItem = {
   /** Translation key of the label and of the page heading (spec section 4). */
@@ -104,5 +106,12 @@ export const SETTINGS_SUB_NAV: readonly NavItem[] = [
     testId: "nav-settings-roles",
     icon: ShieldCheck,
     access: { org: "roles.read" },
+  },
+  {
+    labelKey: "nav.settingsAi",
+    to: "/settings/ai",
+    testId: "nav-settings-ai",
+    icon: Cpu,
+    access: { org: "llm_credentials.manage" },
   },
 ];

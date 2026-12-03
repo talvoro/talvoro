@@ -28,6 +28,7 @@ import { Route as AuthSignInRouteImport } from './routes/auth/sign-in'
 import { Route as PrivacyOrganizationSlugRouteImport } from './routes/privacy/$organizationSlug'
 import { Route as AppBusinessUnitsBusinessUnitIdRouteImport } from './routes/_app/business-units/$businessUnitId'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
+import { Route as AppSettingsAiRouteImport } from './routes/_app/settings/ai'
 import { Route as AppSettingsBusinessUnitsRouteImport } from './routes/_app/settings/business-units'
 import { Route as AppSettingsRolesRouteImport } from './routes/_app/settings/roles'
 import { Route as AppSettingsTeamRouteImport } from './routes/_app/settings/team'
@@ -130,6 +131,11 @@ const AppSettingsIndexRoute = AppSettingsIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppSettingsRouteRoute,
 } as any)
+const AppSettingsAiRoute = AppSettingsAiRouteImport.update({
+  id: '/ai',
+  path: '/ai',
+  getParentRoute: () => AppSettingsRouteRoute,
+} as any)
 const AppSettingsBusinessUnitsRoute =
   AppSettingsBusinessUnitsRouteImport.update({
     id: '/business-units',
@@ -183,6 +189,7 @@ export interface FileRoutesByFullPath {
   '/privacy/$organizationSlug': typeof PrivacyOrganizationSlugRouteWithChildren
   '/auth/': typeof AuthIndexRoute
   '/business-units/$businessUnitId': typeof AppBusinessUnitsBusinessUnitIdRoute
+  '/settings/ai': typeof AppSettingsAiRoute
   '/settings/business-units': typeof AppSettingsBusinessUnitsRoute
   '/settings/roles': typeof AppSettingsRolesRoute
   '/settings/team': typeof AppSettingsTeamRoute
@@ -206,6 +213,7 @@ export interface FileRoutesByTo {
   '/': typeof AppIndexRoute
   '/auth': typeof AuthIndexRoute
   '/business-units/$businessUnitId': typeof AppBusinessUnitsBusinessUnitIdRoute
+  '/settings/ai': typeof AppSettingsAiRoute
   '/settings/business-units': typeof AppSettingsBusinessUnitsRoute
   '/settings/roles': typeof AppSettingsRolesRoute
   '/settings/team': typeof AppSettingsTeamRoute
@@ -234,6 +242,7 @@ export interface FileRoutesById {
   '/_app/': typeof AppIndexRoute
   '/auth/': typeof AuthIndexRoute
   '/_app/business-units/$businessUnitId': typeof AppBusinessUnitsBusinessUnitIdRoute
+  '/_app/settings/ai': typeof AppSettingsAiRoute
   '/_app/settings/business-units': typeof AppSettingsBusinessUnitsRoute
   '/_app/settings/roles': typeof AppSettingsRolesRoute
   '/_app/settings/team': typeof AppSettingsTeamRoute
@@ -262,6 +271,7 @@ export interface FileRouteTypes {
     | '/privacy/$organizationSlug'
     | '/auth/'
     | '/business-units/$businessUnitId'
+    | '/settings/ai'
     | '/settings/business-units'
     | '/settings/roles'
     | '/settings/team'
@@ -285,6 +295,7 @@ export interface FileRouteTypes {
     | '/'
     | '/auth'
     | '/business-units/$businessUnitId'
+    | '/settings/ai'
     | '/settings/business-units'
     | '/settings/roles'
     | '/settings/team'
@@ -312,6 +323,7 @@ export interface FileRouteTypes {
     | '/_app/'
     | '/auth/'
     | '/_app/business-units/$businessUnitId'
+    | '/_app/settings/ai'
     | '/_app/settings/business-units'
     | '/_app/settings/roles'
     | '/_app/settings/team'
@@ -462,6 +474,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsIndexRouteImport
       parentRoute: typeof AppSettingsRouteRoute
     }
+    '/_app/settings/ai': {
+      id: '/_app/settings/ai'
+      path: '/ai'
+      fullPath: '/settings/ai'
+      preLoaderRoute: typeof AppSettingsAiRouteImport
+      parentRoute: typeof AppSettingsRouteRoute
+    }
     '/_app/settings/business-units': {
       id: '/_app/settings/business-units'
       path: '/business-units'
@@ -508,6 +527,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppSettingsRouteRouteChildren {
+  AppSettingsAiRoute: typeof AppSettingsAiRoute
   AppSettingsBusinessUnitsRoute: typeof AppSettingsBusinessUnitsRoute
   AppSettingsRolesRoute: typeof AppSettingsRolesRoute
   AppSettingsTeamRoute: typeof AppSettingsTeamRoute
@@ -515,6 +535,7 @@ interface AppSettingsRouteRouteChildren {
 }
 
 const AppSettingsRouteRouteChildren: AppSettingsRouteRouteChildren = {
+  AppSettingsAiRoute: AppSettingsAiRoute,
   AppSettingsBusinessUnitsRoute: AppSettingsBusinessUnitsRoute,
   AppSettingsRolesRoute: AppSettingsRolesRoute,
   AppSettingsTeamRoute: AppSettingsTeamRoute,
