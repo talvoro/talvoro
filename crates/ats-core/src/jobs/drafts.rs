@@ -18,9 +18,8 @@ use super::{
     AutopilotMode, Criterion, DisqualifyingAnswer, JobContent, JobLanguage, KnockoutQuestion,
     Location, MAX_CITY_CHARS, MAX_CRITERIA, MAX_DESCRIPTION_CHARS, MAX_ITEM_DESCRIPTION_CHARS,
     MAX_KNOCKOUT_QUESTIONS, MAX_NAME_CHARS, MAX_OPENINGS, MAX_QUESTION_CHARS,
-    MAX_SALARY_MINOR_UNITS, MAX_SCORECARD_ATTRIBUTES, MAX_TITLE_CHARS, MIN_OPENINGS,
-    OpeningStatus, Requirements, Salary, SalaryPeriod, ScorecardAttribute, ScorecardTemplate,
-    WorkplaceType,
+    MAX_SALARY_MINOR_UNITS, MAX_SCORECARD_ATTRIBUTES, MAX_TITLE_CHARS, MIN_OPENINGS, OpeningStatus,
+    Requirements, Salary, SalaryPeriod, ScorecardAttribute, ScorecardTemplate, WorkplaceType,
 };
 use crate::country_packs::{CountryCode, CountryPackRegistry, Currency};
 use crate::ids::{JobId, JobOpeningId};

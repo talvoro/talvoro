@@ -11,6 +11,8 @@
 //! panic message can (spec §4).
 
 pub mod drafts;
+#[cfg(feature = "test-support")]
+pub mod testing;
 pub mod weights;
 
 pub use weights::normalize_weights;
@@ -248,7 +250,10 @@ impl fmt::Debug for JobContent {
             .field("salary", &self.salary)
             .field("criteria", &self.requirements.criteria.len())
             .field("knockout_questions", &self.knockout_questions.len())
-            .field("scorecard_attributes", &self.scorecard_template.attributes.len())
+            .field(
+                "scorecard_attributes",
+                &self.scorecard_template.attributes.len(),
+            )
             .field("autopilot_mode", &self.autopilot_mode)
             .finish_non_exhaustive()
     }
@@ -268,10 +273,16 @@ mod tests {
             );
         }
         assert_eq!(
-            JobStatus::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            JobStatus::ALL
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>(),
             ["draft", "pending_approval", "open", "closed", "filled"]
         );
-        assert_eq!(OpeningStatus::parse("cancelled"), Some(OpeningStatus::Cancelled));
+        assert_eq!(
+            OpeningStatus::parse("cancelled"),
+            Some(OpeningStatus::Cancelled)
+        );
         assert_eq!(JobLanguage::parse("pt-BR"), Some(JobLanguage::PtBr));
         assert_eq!(JobLanguage::parse("pt-br"), None);
         assert_eq!(AutopilotMode::ALL, [AutopilotMode::Off]);

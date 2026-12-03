@@ -15,6 +15,7 @@ use ats_core::country_packs::{CountryCode, Currency};
 use ats_core::db;
 use ats_core::ids::{BusinessUnitId, JobId, JobOpeningId, OrganizationId, UserId};
 use ats_core::jobs::drafts::{self, ContentInput, CriterionInput, ListCursor};
+use ats_core::jobs::testing as jobs_testing;
 use ats_core::jobs::{JobContent, JobStatus, OpeningStatus, SalaryPeriod};
 use ats_core::repo;
 use ats_core::repo::candidates::CreatedBy;
@@ -89,9 +90,9 @@ async fn world(pool: &PgPool) -> World {
     let (b, b1) = testing::create_organization(pool, "org-b").await;
     let a_user = testing::insert_user(pool, a, "ana@example.com", OrgRole::Owner, None).await;
     let b_user = testing::insert_user(pool, b, "bo@example.com", OrgRole::Owner, None).await;
-    let in_a1 = testing::insert_job(pool, a, a1, a_user, "In A1", now()).await;
-    let in_a2 = testing::insert_job(pool, a, a2, a_user, "In A2", now()).await;
-    let in_b1 = testing::insert_job(pool, b, b1, b_user, "In B1", now()).await;
+    let in_a1 = jobs_testing::insert_job(pool, a, a1, a_user, "In A1", now()).await;
+    let in_a2 = jobs_testing::insert_job(pool, a, a2, a_user, "In A2", now()).await;
+    let in_b1 = jobs_testing::insert_job(pool, b, b1, b_user, "In B1", now()).await;
     World {
         a,
         a1,
@@ -135,7 +136,11 @@ async fn every_job_query_filters_on_the_organization_and_the_unit() {
         let got = repo::jobs::get(&mut tx, unit, id).await.unwrap();
         assert_eq!(got.map(|j| j.id), found.then_some(id), "get {unit} {id}");
         let locked = repo::jobs::get_for_update(&mut tx, unit, id).await.unwrap();
-        assert_eq!(locked.map(|j| j.id), found.then_some(id), "lock {unit} {id}");
+        assert_eq!(
+            locked.map(|j| j.id),
+            found.then_some(id),
+            "lock {unit} {id}"
+        );
     }
     tx.commit().await.unwrap();
 
@@ -180,7 +185,11 @@ async fn every_job_query_filters_on_the_organization_and_the_unit() {
                 .unwrap()
                 .is_none()
         );
-        assert!(!repo::jobs::touch(&mut tx, unit, job, later()).await.unwrap());
+        assert!(
+            !repo::jobs::touch(&mut tx, unit, job, later())
+                .await
+                .unwrap()
+        );
         assert!(
             !repo::jobs::set_opening_date(&mut tx, unit, job, opening, None)
                 .await
@@ -226,7 +235,11 @@ async fn every_job_query_filters_on_the_organization_and_the_unit() {
     repo::jobs::add_opening(&mut tx, w.a1, job, added, None, later())
         .await
         .unwrap();
-    assert!(repo::jobs::touch(&mut tx, w.a1, job, later()).await.unwrap());
+    assert!(
+        repo::jobs::touch(&mut tx, w.a1, job, later())
+            .await
+            .unwrap()
+    );
     assert_eq!(
         repo::jobs::remove_openings(&mut tx, w.a1, job, &[w.in_a1.1])
             .await
@@ -270,7 +283,7 @@ async fn every_job_query_filters_on_the_organization_and_the_unit() {
     assert!(row.contains(&w.a.to_string()), "{row}");
 
     // A job that is not a draft keeps its content (the status condition is a backstop).
-    testing::set_job_status(&pool, created.id, JobStatus::Open, later()).await;
+    jobs_testing::set_job_status(&pool, created.id, JobStatus::Open, later()).await;
     let mut tx = open(w.a).await;
     assert!(
         repo::jobs::update_content(&mut tx, w.a2, created.id, &content("Late"), later())
@@ -278,7 +291,11 @@ async fn every_job_query_filters_on_the_organization_and_the_unit() {
             .unwrap()
             .is_none()
     );
-    assert!(!repo::jobs::touch(&mut tx, w.a2, created.id, later()).await.unwrap());
+    assert!(
+        !repo::jobs::touch(&mut tx, w.a2, created.id, later())
+            .await
+            .unwrap()
+    );
     tx.commit().await.unwrap();
 
     // Every query of the module ran above.
@@ -401,7 +418,9 @@ async fn the_unit_and_the_job_are_fixed_and_closed_sets_are_checked() {
         "UPDATE job_openings SET status = 'cancelled' WHERE id = $1 AND $2::uuid IS NOT NULL",
         "UPDATE job_openings SET filled_at = now() WHERE id = $1 AND $2::uuid IS NOT NULL",
     ] {
-        let err = attempt(sql, opening, uuid::Uuid::nil()).await.expect_err(sql);
+        let err = attempt(sql, opening, uuid::Uuid::nil())
+            .await
+            .expect_err(sql);
         assert!(err.starts_with("23514: "), "{sql}: {err}");
     }
     // The same changes with their timestamps are valid.
@@ -434,17 +453,20 @@ async fn pages_follow_each_other_and_filter_on_the_status() {
     let w = world(&pool).await;
     let mut ids = vec![w.in_a1.0];
     for n in 0..6 {
-        let (id, _) = testing::insert_job(&pool, w.a, w.a1, w.a_user, &format!("J{n}"), now()).await;
+        let (id, _) =
+            jobs_testing::insert_job(&pool, w.a, w.a1, w.a_user, &format!("J{n}"), now()).await;
         ids.push(id);
     }
-    let (late, _) = testing::insert_job(&pool, w.a, w.a1, w.a_user, "Late", later()).await;
-    testing::set_job_status(&pool, late, JobStatus::Closed, later()).await;
+    let (late, _) = jobs_testing::insert_job(&pool, w.a, w.a1, w.a_user, "Late", later()).await;
+    jobs_testing::set_job_status(&pool, late, JobStatus::Closed, later()).await;
 
     let mut tx = testing::tenant_tx(&pool, w.a).await;
     let mut seen = Vec::new();
     let mut after: Option<ListCursor> = None;
     loop {
-        let page = repo::jobs::list(&mut tx, w.a1, None, after, 3).await.unwrap();
+        let page = repo::jobs::list(&mut tx, w.a1, None, after, 3)
+            .await
+            .unwrap();
         if page.is_empty() {
             break;
         }

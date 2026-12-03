@@ -23,8 +23,8 @@ use crate::db::DbError;
 use crate::ids::{BusinessUnitId, JobId, JobOpeningId};
 use crate::jobs::drafts::{CurrentOpening, ListCursor};
 use crate::jobs::{
-    AutopilotMode, JobContent, JobLanguage, JobStatus, KnockoutQuestion, Location,
-    OpeningStatus, Requirements, Salary, SalaryPeriod, ScorecardTemplate, WorkplaceType,
+    AutopilotMode, JobContent, JobLanguage, JobStatus, KnockoutQuestion, Location, OpeningStatus,
+    Requirements, Salary, SalaryPeriod, ScorecardTemplate, WorkplaceType,
 };
 use crate::repo::candidates::CreatedBy;
 use crate::repo::{from_micros, micros, record_query, tenant_sql};
@@ -284,7 +284,10 @@ fn read_opening(row: PgRow) -> Result<Opening, DbError> {
         job_id: JobId::from_uuid(row.try_get("job_id")?),
         status: OpeningStatus::parse(&status).ok_or_else(|| unknown("job_openings.status"))?,
         target_start_date: date
-            .map(|date| date.parse().map_err(|_| unknown("job_openings.target_start_date")))
+            .map(|date| {
+                date.parse()
+                    .map_err(|_| unknown("job_openings.target_start_date"))
+            })
             .transpose()?,
         created_at: from_micros(row.try_get("created_at")?),
         filled_at: filled_at.map(from_micros),

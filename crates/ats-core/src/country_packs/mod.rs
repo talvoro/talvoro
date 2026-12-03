@@ -27,11 +27,11 @@ mod tax_id;
 mod test_support;
 mod us;
 
+pub use currencies::Currency;
 pub use privacy::{
     Notice, NoticeKind, NoticeLocale, NoticeValues, Notices, PrivacyProfile, Purpose,
     RetentionRule, RightsDeadlines,
 };
-pub use currencies::Currency;
 pub use tax_id::{TaxId, TaxIdError, TaxIdKind, TaxIdSubject, normalize_tax_id};
 
 use std::collections::BTreeMap;
@@ -508,7 +508,13 @@ mod tests {
         };
         assert_eq!(
             ids("US"),
-            ["full_time", "part_time", "temporary", "contractor", "internship"]
+            [
+                "full_time",
+                "part_time",
+                "temporary",
+                "contractor",
+                "internship"
+            ]
         );
         let eu = [
             "permanent",
@@ -526,7 +532,13 @@ mod tests {
         );
         assert_eq!(
             ids("JP"),
-            ["full_time", "part_time", "temporary", "contractor", "internship"]
+            [
+                "full_time",
+                "part_time",
+                "temporary",
+                "contractor",
+                "internship"
+            ]
         );
         let label = |code: &str, id: &str| {
             CountryPackRegistry::contract_types(CountryCode::parse(code).unwrap())
@@ -534,9 +546,15 @@ mod tests {
                 .find(|kind| kind.id == id)
                 .map(|kind| kind.label)
         };
-        assert_eq!(label("US", "contractor"), Some("Independent contractor (1099)"));
+        assert_eq!(
+            label("US", "contractor"),
+            Some("Independent contractor (1099)")
+        );
         assert_eq!(label("BR", "clt"), Some("CLT employment"));
-        assert_eq!(label("FR", "temporary_agency"), Some("Temporary agency work"));
+        assert_eq!(
+            label("FR", "temporary_agency"),
+            Some("Temporary agency work")
+        );
         assert_eq!(label("GB", "contractor"), Some("Contractor"));
     }
 
@@ -601,7 +619,9 @@ mod tests {
                 }
             }
         }
-        for unknown in ["US-ZZ", "us-co", "US", "", "XX-01", "GB-ENG", "BR-SPX", "US-CO "] {
+        for unknown in [
+            "US-ZZ", "us-co", "US", "", "XX-01", "GB-ENG", "BR-SPX", "US-CO ",
+        ] {
             assert_eq!(
                 CountryPackRegistry::subdivision_country(unknown),
                 None,

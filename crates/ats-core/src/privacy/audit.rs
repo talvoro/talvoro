@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use crate::country_packs::Purpose;
 use crate::ids::{
-    AiAuditEntryId, ApiKeyId, AuditLogId, BusinessUnitId, CandidateId, ConsentId, JobId, OrganizationId,
-    PortalLinkId, PortalSessionId, UserId,
+    AiAuditEntryId, ApiKeyId, AuditLogId, BusinessUnitId, CandidateId, ConsentId, JobId,
+    OrganizationId, PortalLinkId, PortalSessionId, UserId,
 };
 
 /// Every action the trail records (spec §7.7). Later slices write the ones this slice does not.

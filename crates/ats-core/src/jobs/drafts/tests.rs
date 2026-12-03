@@ -91,7 +91,11 @@ fn the_contract_type_belongs_to_the_pack_of_the_country() {
     }
     let mut input = br();
     input.location_country_code = "XX".to_owned();
-    has(input, "/location_country_code", "location_country_code.unknown");
+    has(
+        input,
+        "/location_country_code",
+        "location_country_code.unknown",
+    );
 }
 
 /// S1 AC 5: subdivisions from the committed list of the job's country.
@@ -232,7 +236,11 @@ fn criteria_get_ids_and_weights_that_sum_to_100() {
 
     let mut input = br();
     input.criteria = vec![criterion("A", 50), criterion("B", 30), criterion("C", 30)];
-    has(input, "/requirements_json/criteria", "requirements.weights_sum");
+    has(
+        input,
+        "/requirements_json/criteria",
+        "requirements.weights_sum",
+    );
     for weight in [0, 101, -5] {
         let mut input = br();
         input.criteria = vec![criterion("A", weight), criterion("B", 100 - weight)];
@@ -244,7 +252,11 @@ fn criteria_get_ids_and_weights_that_sum_to_100() {
     }
     let mut input = br();
     input.criteria = (0..21).map(|_| criterion("A", 5)).collect();
-    has(input, "/requirements_json/criteria", "requirements.too_many");
+    has(
+        input,
+        "/requirements_json/criteria",
+        "requirements.too_many",
+    );
     let mut input = br();
     input.criteria = (0..20).map(|_| criterion("A", 5)).collect();
     assert!(validate(input).is_ok());
@@ -325,7 +337,11 @@ fn knockout_questions_and_the_scorecard_follow_their_limits() {
     );
     let mut input = br();
     input.scorecard_attributes = (0..21).map(|_| attribute(None)).collect();
-    has(input, "/scorecard_template/attributes", "scorecard.too_many");
+    has(
+        input,
+        "/scorecard_template/attributes",
+        "scorecard.too_many",
+    );
     let mut input = br();
     let mut unnamed = attribute(None);
     unnamed.name = String::new();
@@ -416,21 +432,32 @@ fn a_replacement_keeps_adds_and_removes_openings() {
         codes(vec![opening(Some(a), None)]),
         [("".to_owned(), "openings.filled_removed")]
     );
-    assert_eq!(codes(vec![]), [
-        ("".to_owned(), "openings.count"),
-        ("".to_owned(), "openings.filled_removed")
-    ]);
+    assert_eq!(
+        codes(vec![]),
+        [
+            ("".to_owned(), "openings.count"),
+            ("".to_owned(), "openings.filled_removed")
+        ]
+    );
     assert!(
-        codes((0..101).map(|_| opening(None, None)).chain([opening(Some(c), None)]).collect())
-            .contains(&("".to_owned(), "openings.count"))
+        codes(
+            (0..101)
+                .map(|_| opening(None, None))
+                .chain([opening(Some(c), None)])
+                .collect()
+        )
+        .contains(&("".to_owned(), "openings.count"))
     );
     assert!(
         codes(vec![opening(Some(c), None), opening(Some(c), None)])
             .contains(&("/1/id".to_owned(), "opening.duplicate_id"))
     );
     assert!(
-        codes(vec![opening(Some(c), None), opening(Some(JobOpeningId::new()), None)])
-            .contains(&("/1/id".to_owned(), "opening.unknown_id"))
+        codes(vec![
+            opening(Some(c), None),
+            opening(Some(JobOpeningId::new()), None)
+        ])
+        .contains(&("/1/id".to_owned(), "opening.unknown_id"))
     );
     for bad in ["2027-2-1", "2027-02-30", "tomorrow", "2027-02-01T00:00:00"] {
         assert!(

@@ -55,8 +55,11 @@ pub fn normalize_weights(weights: &[u32]) -> Vec<u8> {
                 .map(|&w| u64::from(w))
                 .sum();
             let remaining = total - small;
-            (remaining * u64::from(threshold) >= outside_sum)
-                .then_some((threshold, remaining, outside_sum))
+            (remaining * u64::from(threshold) >= outside_sum).then_some((
+                threshold,
+                remaining,
+                outside_sum,
+            ))
         })
         .expect("a threshold exists for at most 100 weights that are not all zero");
     let mut out: Vec<u64> = Vec::with_capacity(weights.len());
