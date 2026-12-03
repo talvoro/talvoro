@@ -93,6 +93,28 @@ jobs:
         ports: ["1025:1025", "8025:8025"]
     steps:
       - uses: actions/checkout@v4
+      # Records which commit and tree this job tested. On a pull request the checkout is GitHub's
+      # test merge of the head with `main`, so the tree equals the head's own tree only while the
+      # PR is up to date with `main`. The PR head SHA arrives through `env:`, never in the script.
+      - name: Record the tested commit and tree
+        env: &tested-tree-env
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: &record-tested-tree |
+          commit="$(git rev-parse HEAD)"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          record="commit=$commit tree=$tree"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            # A whole-value match: `grep -x` matches per line, so it would let a second line through.
+            # The rejected value is never printed, so it cannot run as a workflow command.
+            if ! [[ "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "unexpected pull request head SHA (not 40 lowercase hex characters)"
+              exit 1
+            fi
+            record="$record head=$PR_HEAD_SHA"
+          fi
+          echo "::notice title=tested-tree::$record"
+          echo "::notice title=tested-tree::$record" >> "$GITHUB_STEP_SUMMARY"
       - name: Start test S3 (SeaweedFS) and wait for every service
         run: &start-s3 |
           mkdir -p "$RUNNER_TEMP/s3"
@@ -147,6 +169,9 @@ jobs:
     services: *test-services
     steps:
       - uses: actions/checkout@v4
+      - name: Record the tested commit and tree
+        env: *tested-tree-env
+        run: *record-tested-tree
       - name: Start test S3 (SeaweedFS) and wait for every service
         run: *start-s3
       - name: Create the non-superuser test role (as the service superuser)
