@@ -264,8 +264,8 @@ test.describe("Privacy portal consent", () => {
     await expect(page.getByTestId("consent-receipt-purpose")).toHaveText(app.t("privacy.purposes.ai_scoring.title"));
     await expect(page.getByTestId("consent-receipt-action")).toHaveText(app.t("privacy.receipt.actions.granted"));
     await expect(page.getByTestId("consent-receipt-organization")).toHaveText(account.organizationName ?? "");
-    // The notice version line, worded by the page's own locale bundle (`br · v1 · en-US`,
-    // `br · versão 1 · pt-BR`).
+    // The notice version line (pack, version, language), worded by the page's own locale bundle,
+    // never by a literal.
     await expect(page.getByTestId("consent-receipt-notice-version")).toHaveText(
       app.t("privacy.receipt.noticeVersionValue", {
         pack: receiptNotice.pack,
