@@ -105,8 +105,10 @@ jobs:
           tree="$(git rev-parse 'HEAD^{tree}')"
           record="commit=$commit tree=$tree"
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            if ! printf '%s' "$PR_HEAD_SHA" | grep -Eqx '[0-9a-f]{40}'; then
-              echo "unexpected pull request head SHA: '$PR_HEAD_SHA'"
+            # A whole-value match: `grep -x` matches per line, so it would let a second line through.
+            # The rejected value is never printed, so it cannot run as a workflow command.
+            if ! [[ "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "unexpected pull request head SHA (not 40 lowercase hex characters)"
               exit 1
             fi
             record="$record head=$PR_HEAD_SHA"
