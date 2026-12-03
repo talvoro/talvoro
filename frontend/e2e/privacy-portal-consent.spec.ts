@@ -25,6 +25,7 @@ type PortalMe = {
   controller: { organization_name: string; business_unit_name: string };
   notices: { privacy: Notice; ai_scoring: Notice; interview_recording: Notice; talent_pool: Notice };
 };
+type ConsentReceipt = { notice: { pack: string; version: number; locale: string; sha256: string } };
 
 const PURPOSES = ["ai_scoring", "interview_recording", "talent_pool"] as const;
 
@@ -125,6 +126,19 @@ async function signInToPortal(app: AppDriver, account: E2eAccount): Promise<Port
   expect(sessionResponse.status()).toBe(200);
   await expect(page.getByTestId("privacy-portal")).toBeVisible();
   return (await sessionResponse.json()) as PortalMe;
+}
+
+/**
+ * After a `401` on a consent decision, the page forgets the overview and shows the request form
+ * with the session-ended reason, not a silent click.
+ */
+async function expectSessionEndedPage(app: AppDriver, slug: string, apiRequests: string[]): Promise<void> {
+  const { page } = app;
+  await expect(page.getByTestId("privacy-session-ended")).toHaveText(app.t("privacy.request.sessionEnded"));
+  await expect(page.getByTestId("privacy-request-form")).toBeVisible();
+  await expect(page.getByTestId("privacy-portal")).toHaveCount(0);
+  await expect(page).toHaveURL(new URL(`/privacy/${slug}?notice=session-ended`, app.monitor.appOrigin).toString());
+  await app.expectGlobalCriteria("privacy.home.title", { apiRequests });
 }
 
 test.describe("Privacy portal consent", () => {
@@ -232,12 +246,33 @@ test.describe("Privacy portal consent", () => {
     const consentId = page.url().split("/receipts/")[1] ?? "";
     expect(consentId).toMatch(/^[0-9a-f-]{36}$/);
     const receiptUrl = apiUrl(app, `v1/portal/consents/receipts/${consentId}`);
-    expect(await answerTo(page, "GET", receiptUrl, () => page.reload().then(() => undefined))).toBe(200);
+    const receiptAnswer = page.waitForResponse(
+      (response) => response.url() === receiptUrl && response.request().method() === "GET",
+    );
+    await page.reload();
+    const receiptResponse = await receiptAnswer;
+    expect(receiptResponse.status()).toBe(200);
+    const receiptNotice = ((await receiptResponse.json()) as ConsentReceipt).notice;
+    // The receipt proves the notice the grant named, in the candidate's language.
+    expect(receiptNotice).toMatchObject({
+      version: me.notices.ai_scoring.version,
+      sha256: me.notices.ai_scoring.sha256,
+      locale: app.locale,
+    });
     await expect(receipt).toHaveAttribute("data-action", "granted");
     await expect(receipt.getByRole("heading", { level: 1 })).toHaveText(app.t("privacy.receipt.title"));
     await expect(page.getByTestId("consent-receipt-purpose")).toHaveText(app.t("privacy.purposes.ai_scoring.title"));
     await expect(page.getByTestId("consent-receipt-action")).toHaveText(app.t("privacy.receipt.actions.granted"));
     await expect(page.getByTestId("consent-receipt-organization")).toHaveText(account.organizationName ?? "");
+    // The notice version line, worded by the page's own locale bundle (`br · v1 · en-US`,
+    // `br · versão 1 · pt-BR`).
+    await expect(page.getByTestId("consent-receipt-notice-version")).toHaveText(
+      app.t("privacy.receipt.noticeVersionValue", {
+        pack: receiptNotice.pack,
+        version: String(receiptNotice.version),
+        locale: receiptNotice.locale,
+      }),
+    );
     await expect(page.getByTestId("consent-receipt-notice-hash")).toHaveText(me.notices.ai_scoring.sha256);
     await expect(page.getByTestId("consent-receipt-id")).toHaveText(consentId);
     await expect(page.getByTestId("consent-receipt-notice-text")).toBeVisible();
@@ -323,15 +358,52 @@ test.describe("Privacy portal consent", () => {
       401,
     );
 
-    // The page forgets the overview and shows the request form with the reason, not a silent click.
-    await expect(page.getByTestId("privacy-session-ended")).toHaveText(app.t("privacy.request.sessionEnded"));
-    await expect(page.getByTestId("privacy-request-form")).toBeVisible();
-    await expect(page.getByTestId("privacy-portal")).toHaveCount(0);
-    await expect(page).toHaveURL(new URL(`/privacy/${slug}?notice=session-ended`, app.monitor.appOrigin).toString());
-    await app.expectGlobalCriteria("privacy.home.title", {
-      apiRequests: [meUrl, apiUrl(app, "v1/portal/links"), apiUrl(app, "v1/portal/sessions"), consentUrl],
-    });
+    await expectSessionEndedPage(app, slug, [
+      meUrl,
+      apiUrl(app, "v1/portal/links"),
+      apiUrl(app, "v1/portal/sessions"),
+      consentUrl,
+    ]);
     await screenshot(page, `privacy-session-ended-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
+  });
+
+  test("a withdrawal whose portal session ended shows the request form with the reason", async ({
+    app,
+    page,
+    account,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const slug = account.organizationSlug;
+    const meUrl = apiUrl(app, "v1/portal/me");
+    const consentUrl = apiUrl(app, "v1/portal/consents/ai_scoring");
+    await useOwnClientAddress(page);
+    await signInToPortal(app, account);
+
+    // A grant while the session lives, so the card offers the withdrawal.
+    const card = page.getByTestId("consent-card-ai_scoring");
+    expect(await answerTo(page, "PUT", consentUrl, () => card.getByTestId("consent-grant-ai_scoring").click())).toBe(
+      200,
+    );
+    await expect(card.getByTestId("consent-withdraw-ai_scoring")).toHaveText(app.t("privacy.consents.withdraw"));
+
+    // The session ends while the page is open: the portal cookie is gone, as after it expired.
+    await page.context().clearCookies({ name: "__Host-talvoro_portal" });
+    app.monitor.expectErrorResponse({ url: consentUrl, status: 401 });
+    const withdraw = page.waitForRequest((candidate) => candidate.url() === consentUrl);
+    expect(await answerTo(page, "PUT", consentUrl, () => card.getByTestId("consent-withdraw-ai_scoring").click())).toBe(
+      401,
+    );
+    expect(body(await withdraw)).toMatchObject({ action: "withdraw" });
+
+    await expectSessionEndedPage(app, slug, [
+      meUrl,
+      apiUrl(app, "v1/portal/links"),
+      apiUrl(app, "v1/portal/sessions"),
+      consentUrl,
+    ]);
+    await screenshot(page, `privacy-withdraw-session-ended-${testInfo.project.name}.png`, (name) =>
+      testInfo.outputPath(name),
+    );
   });
 
   test("a grant naming a notice that changed shows the message and reloads the notice", async ({
