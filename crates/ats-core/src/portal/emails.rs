@@ -116,6 +116,55 @@ pub fn build(email: &PortalEmail<'_>) -> Result<OutboundEmail, EmailError> {
     })
 }
 
+/// The two messages in a review request's lifecycle. Both lead to the portal sign-in page.
+#[derive(Clone, Copy)]
+pub enum ReviewNotification {
+    Received,
+    Resolved,
+}
+
+/// A review notification carries the portal URL only. Request and response text stay in the app.
+pub fn review_notification(
+    kind: ReviewNotification,
+    request_id: uuid::Uuid,
+    to: &str,
+    locale: NoticeLocale,
+    origin: &str,
+    organization_slug: &str,
+) -> Result<OutboundEmail, EmailError> {
+    let tag = match kind {
+        ReviewNotification::Received => "privacy_request_received",
+        ReviewNotification::Resolved => "privacy_request_resolved",
+    };
+    let template = split(match (kind, locale) {
+        (ReviewNotification::Received, NoticeLocale::EnUs) => {
+            include_str!("../country_packs/generic/emails/privacy_request_received.en-US.txt")
+        }
+        (ReviewNotification::Received, NoticeLocale::PtBr) => {
+            include_str!("../country_packs/generic/emails/privacy_request_received.pt-BR.txt")
+        }
+        (ReviewNotification::Resolved, NoticeLocale::EnUs) => {
+            include_str!("../country_packs/generic/emails/privacy_request_resolved.en-US.txt")
+        }
+        (ReviewNotification::Resolved, NoticeLocale::PtBr) => {
+            include_str!("../country_packs/generic/emails/privacy_request_resolved.pt-BR.txt")
+        }
+    });
+    let url = format!(
+        "{}{}",
+        origin.trim_end_matches('/'),
+        super::portal_path(organization_slug)
+    );
+    OutboundEmail::new(
+        vec![Mailbox::new(to)?],
+        template.subject,
+        template.body.replace("{link}", &url),
+        IdempotencyKey::new(&format!("{tag}.{request_id}"))?,
+    )?
+    .with_message_id(&super::new_message_id(&super::message_domain(origin)))
+    .map(|email| email.with_tags(vec![EmailTag::new("kind", tag).expect("a valid tag")]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

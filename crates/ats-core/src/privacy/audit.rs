@@ -268,6 +268,15 @@ pub enum AuditEvent {
         broken_reason: Option<&'static str>,
         first_broken_entry_id: Option<AiAuditEntryId>,
     },
+    ExportGenerated {
+        request_id: Uuid,
+    },
+    PrivacyRequestCreated {
+        request_id: Uuid,
+    },
+    PrivacyRequestResolved {
+        request_id: Uuid,
+    },
 }
 
 impl AuditEvent {
@@ -282,6 +291,9 @@ impl AuditEvent {
             Self::AiSkippedNoConsent { .. } => AuditAction::AiSkippedNoConsent,
             Self::AiDiscardedConsentChanged { .. } => AuditAction::AiDiscardedConsentChanged,
             Self::AiAuditChainVerified { .. } => AuditAction::AiAuditChainVerified,
+            Self::ExportGenerated { .. } => AuditAction::ExportGenerated,
+            Self::PrivacyRequestCreated { .. } => AuditAction::PrivacyRequestCreated,
+            Self::PrivacyRequestResolved { .. } => AuditAction::PrivacyRequestResolved,
         }
     }
 
@@ -345,6 +357,9 @@ impl AuditEvent {
                 "broken_reason": broken_reason,
                 "first_broken_entry_id": first_broken_entry_id,
             }),
+            Self::ExportGenerated { request_id } => json!({ "request_id": request_id }),
+            Self::PrivacyRequestCreated { request_id } => json!({ "request_id": request_id }),
+            Self::PrivacyRequestResolved { request_id } => json!({ "request_id": request_id }),
         }
     }
 }
@@ -495,6 +510,9 @@ mod tests {
                 AuditEvent::ConsentWithdrawn { purpose, consent_id: ConsentId::new(), notice_version: version, portal_session_id: PortalSessionId::new() },
                 AuditEvent::PortalLinkSent { link_id: PortalLinkId::new(), reason: LinkReason::SignIn },
                 AuditEvent::PortalSignedIn { portal_session_id: PortalSessionId::new(), link_id: PortalLinkId::new() },
+                AuditEvent::ExportGenerated { request_id: Uuid::new_v4() },
+                AuditEvent::PrivacyRequestCreated { request_id: Uuid::new_v4() },
+                AuditEvent::PrivacyRequestResolved { request_id: Uuid::new_v4() },
             ];
             let allowed = |text: &str| {
                 Uuid::try_parse(text).is_ok()

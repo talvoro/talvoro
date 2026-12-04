@@ -1,0 +1,541 @@
+//! Export and review requests (consent and privacy spec §7.5).
+
+use ats_core::auth::permissions::{OrgPermission, UnitPermission};
+use ats_core::email::OutboundEmail;
+use ats_core::ids::{AiAuditEntryId, BusinessUnitId};
+use ats_core::portal::emails::{self, ReviewNotification};
+use ats_core::privacy::audit::{Actor, AuditEvent, TraceId};
+use ats_core::privacy::requests::{
+    self, PrivacyRequest, RequestKind, RequestStatus, RequestedBy, Resolution,
+};
+use ats_core::repo::candidates::Candidate;
+use ats_core::repo::{self, privacy_requests as store};
+use ats_core::tenancy::TenantTx;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::http::header::CACHE_CONTROL;
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::app::AppState;
+use crate::auth::portal::PortalContext;
+use crate::auth::scope::BusinessUnitScope;
+use crate::auth::{AuthContext, Principal};
+use crate::error::{ApiError, ApiJson, FieldError, ProblemDetails};
+use crate::request_id::RequestId;
+use crate::routes::auth::trace_id;
+use crate::routes::team::path_id;
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewKind {
+    HumanReview,
+    Dispute,
+}
+
+impl From<ReviewKind> for RequestKind {
+    fn from(value: ReviewKind) -> Self {
+        match value {
+            ReviewKind::HumanReview => Self::HumanReview,
+            ReviewKind::Dispute => Self::Dispute,
+        }
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateReviewRequest {
+    kind: ReviewKind,
+    /// Optional for human review. Must identify an evaluation of this candidate.
+    #[schema(value_type = Option<String>, format = "uuid")]
+    ai_audit_entry_id: Option<Uuid>,
+    #[schema(min_length = 1, max_length = 2000)]
+    message: String,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewResolution {
+    Confirmed,
+    Changed,
+    NotApplicable,
+}
+
+impl From<ReviewResolution> for Resolution {
+    fn from(value: ReviewResolution) -> Self {
+        match value {
+            ReviewResolution::Confirmed => Self::Confirmed,
+            ReviewResolution::Changed => Self::Changed,
+            ReviewResolution::NotApplicable => Self::NotApplicable,
+        }
+    }
+}
+
+impl From<Resolution> for ReviewResolution {
+    fn from(value: Resolution) -> Self {
+        match value {
+            Resolution::Confirmed => Self::Confirmed,
+            Resolution::Changed => Self::Changed,
+            Resolution::NotApplicable => Self::NotApplicable,
+        }
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveReview {
+    resolution: ReviewResolution,
+    #[schema(min_length = 1, max_length = 4000)]
+    response: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct RequestEntry {
+    #[schema(value_type = String, format = "uuid")]
+    id: Uuid,
+    #[schema(value_type = String, format = "uuid")]
+    candidate_id: Uuid,
+    #[schema(value_type = String, format = "uuid")]
+    business_unit_id: Uuid,
+    /// Export, erasure, human review, or dispute.
+    kind: &'static str,
+    /// Open, scheduled, completed, or rejected.
+    status: &'static str,
+    #[schema(value_type = Option<String>, format = "uuid")]
+    ai_audit_entry_id: Option<Uuid>,
+    message: Option<String>,
+    resolution: Option<ReviewResolution>,
+    #[schema(value_type = Option<String>, format = "uuid")]
+    resolved_by: Option<Uuid>,
+    /// Candidate or staff.
+    requested_by: &'static str,
+    #[schema(format = "date-time")]
+    created_at: String,
+    #[schema(format = "date-time")]
+    completed_at: Option<String>,
+    #[schema(format = "date-time")]
+    due_at: String,
+    #[schema(format = "date-time")]
+    execute_after: Option<String>,
+    /// An open or scheduled request whose deadline has passed.
+    overdue: bool,
+}
+
+impl RequestEntry {
+    fn new(request: PrivacyRequest, now: Timestamp) -> Self {
+        let overdue = request.overdue(now);
+        Self {
+            id: request.id,
+            candidate_id: request.candidate_id.as_uuid(),
+            business_unit_id: request.business_unit_id.as_uuid(),
+            kind: request.kind.as_str(),
+            status: request.status.as_str(),
+            ai_audit_entry_id: request.ai_audit_entry_id.map(AiAuditEntryId::as_uuid),
+            message: request.message,
+            resolution: request.resolution.map(Into::into),
+            resolved_by: request.resolved_by.map(|id| id.as_uuid()),
+            requested_by: request.requested_by.as_str(),
+            created_at: request.created_at.to_string(),
+            completed_at: request.completed_at.map(|at| at.to_string()),
+            due_at: request.due_at.to_string(),
+            execute_after: request.execute_after.map(|at| at.to_string()),
+            overdue,
+        }
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PortalRequestDetail {
+    #[serde(flatten)]
+    request: RequestEntry,
+    /// The answer, when staff resolved the request. Only the signed-in candidate can read it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct RequestList {
+    items: Vec<RequestEntry>,
+}
+
+#[derive(Deserialize)]
+pub struct UnitFilters {
+    status: Option<String>,
+    kind: Option<String>,
+}
+
+impl UnitFilters {
+    fn filter(self) -> Result<store::Filter, ApiError> {
+        Ok(store::Filter {
+            status: self
+                .status
+                .as_deref()
+                .map(|status| RequestStatus::parse(status).ok_or(ApiError::MalformedRequest))
+                .transpose()?,
+            kind: self
+                .kind
+                .as_deref()
+                .map(|kind| RequestKind::parse(kind).ok_or(ApiError::MalformedRequest))
+                .transpose()?,
+            ..Default::default()
+        })
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RegisterFilters {
+    #[serde(flatten)]
+    filters: UnitFilters,
+    business_unit_id: Option<Uuid>,
+    overdue: Option<bool>,
+}
+
+fn validate_text(text: &str, field: &str, max: usize) -> Result<(), ApiError> {
+    if text.trim().is_empty() || text.contains('\0') || text.chars().count() > max {
+        return Err(ApiError::Validation(vec![FieldError::with_code(
+            format!("/{field}"),
+            format!("{field}.invalid"),
+            format!("Enter 1 to {max} characters."),
+        )]));
+    }
+    Ok(())
+}
+
+fn no_store(body: impl Serialize) -> impl IntoResponse {
+    ([(CACHE_CONTROL, "private, no-store")], Json(body))
+}
+
+async fn prepare_notification(
+    tx: &mut TenantTx,
+    state: &AppState,
+    candidate: &Candidate,
+    kind: ReviewNotification,
+    id: Uuid,
+) -> Result<Option<OutboundEmail>, ApiError> {
+    let (Some(_), Some(origin), Some(to)) =
+        (&state.email, &state.auth.public_origin, &candidate.email)
+    else {
+        return Ok(None);
+    };
+    let organization = repo::organizations::current(tx)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(Some(
+        emails::review_notification(kind, id, to, candidate.locale, origin, &organization.slug)
+            .map_err(ApiError::internal)?,
+    ))
+}
+
+fn notify(state: &AppState, id: Uuid, notification: Option<OutboundEmail>) {
+    if let (Some(sender), Some(email)) = (state.email.clone(), notification) {
+        state.background.spawn(async move {
+            if let Err(error) = sender.send(email).await {
+                tracing::warn!(
+                    request_id = %id,
+                    outcome = error.kind(),
+                    "privacy request email failed"
+                );
+            }
+        });
+    }
+}
+
+/// Open a request for human review or to dispute candidate data.
+#[utoipa::path(
+    post,
+    path = "/v1/portal/requests",
+    tag = "portal",
+    operation_id = "createPortalPrivacyRequest",
+    request_body = CreateReviewRequest,
+    responses(
+        (status = 201, description = "The new request and its deadline.", body = RequestEntry),
+        (status = 401, description = "A valid portal session is required.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "The request must carry the public Origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "The evaluation does not belong to this candidate.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "The request is invalid.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn create_portal_request(
+    State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
+    ctx: PortalContext,
+    ApiJson(input): ApiJson<CreateReviewRequest>,
+) -> Result<Response, ApiError> {
+    let kind = RequestKind::from(input.kind);
+    let unit = ctx.principal.business_unit_id;
+    let candidate_id = ctx.principal.candidate_id;
+    let evaluation = input.ai_audit_entry_id.map(AiAuditEntryId::from_uuid);
+    let mut tx = ctx.tenant_tx().await?;
+    let candidate = repo::candidates::get_for_update(&mut tx, unit, candidate_id)
+        .await?
+        .filter(|candidate| !candidate.is_anonymized())
+        .ok_or(ApiError::Unauthenticated)?;
+    if let Some(evaluation) = evaluation {
+        if kind != RequestKind::HumanReview {
+            return Err(ApiError::Validation(vec![FieldError::new(
+                "/ai_audit_entry_id",
+                "Only a human review can name an AI evaluation.",
+            )]));
+        }
+        if !store::evaluation_exists(&mut tx, unit, candidate_id, evaluation).await? {
+            return Err(ApiError::NotFound);
+        }
+    }
+    validate_text(&input.message, "message", 2000)?;
+    let country = repo::business_units::get(&mut tx, unit)
+        .await?
+        .ok_or(ApiError::Unauthenticated)?
+        .country_code;
+    let now = state.clock.now();
+    let id = Uuid::new_v4();
+    let request = PrivacyRequest {
+        id,
+        business_unit_id: unit,
+        candidate_id,
+        kind,
+        status: RequestStatus::Open,
+        ai_audit_entry_id: evaluation,
+        message: Some(input.message),
+        resolution: None,
+        response: None,
+        resolved_by: None,
+        requested_by: RequestedBy::Candidate,
+        due_at: kind.deadline(now, requests::deadlines(&country, candidate.country)?),
+        execute_after: None,
+        created_at: now,
+        completed_at: None,
+    };
+    store::insert(&mut tx, &request).await?;
+    request
+        .audit(
+            &mut tx,
+            Actor::Candidate(candidate_id),
+            AuditEvent::PrivacyRequestCreated { request_id: id },
+            TraceId::parse(trace_id(&request_id)),
+            now,
+        )
+        .await?;
+    let email = prepare_notification(
+        &mut tx,
+        &state,
+        &candidate,
+        ReviewNotification::Received,
+        id,
+    )
+    .await?;
+    tx.commit().await?;
+    notify(&state, id, email);
+    Ok((
+        StatusCode::CREATED,
+        no_store(RequestEntry::new(request, now)),
+    )
+        .into_response())
+}
+
+/// Read one of the signed-in candidate's own privacy requests.
+#[utoipa::path(
+    get,
+    path = "/v1/portal/requests/{id}",
+    tag = "portal",
+    operation_id = "getPortalPrivacyRequest",
+    params(("id" = String, Path, format = "uuid", description = "The request ID.")),
+    responses(
+        (status = 200, description = "The request, with the answer when resolved.", body = PortalRequestDetail),
+        (status = 401, description = "A valid portal session is required.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "The candidate has no such request.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn get_portal_request(
+    State(state): State<AppState>,
+    ctx: PortalContext,
+    Path(raw_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let mut tx = ctx.tenant_tx().await?;
+    let mut request = store::find(
+        &mut tx,
+        ctx.principal.business_unit_id,
+        path_id(&raw_id)?,
+        Some(ctx.principal.candidate_id),
+    )
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let response = request.response.take();
+    tx.commit().await?;
+    Ok(no_store(PortalRequestDetail {
+        request: RequestEntry::new(request, state.clock.now()),
+        response,
+    }))
+}
+
+async fn list(
+    mut tx: TenantTx,
+    filter: store::Filter,
+    now: Timestamp,
+) -> Result<RequestList, ApiError> {
+    let items = store::list(&mut tx, filter, now)
+        .await?
+        .into_iter()
+        .map(|request| RequestEntry::new(request, now))
+        .collect();
+    tx.commit().await?;
+    Ok(RequestList { items })
+}
+
+/// List a business unit's privacy requests, overdue first.
+#[utoipa::path(
+    get,
+    path = "/v1/business-units/{business_unit_id}/privacy-requests",
+    tag = "privacy",
+    operation_id = "listUnitPrivacyRequests",
+    params(
+        ("business_unit_id" = String, Path, format = "uuid", description = "The business unit's ID."),
+        ("status" = Option<String>, Query, description = "Open, scheduled, completed, or rejected."),
+        ("kind" = Option<String>, Query, description = "Export, erasure, human_review, or dispute."),
+    ),
+    responses(
+        (status = 200, description = "The business unit's requests, overdue first.", body = RequestList),
+        (status = 400, description = "A filter is invalid.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "A staff session is required.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Requires candidates.manage in the unit.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "The business unit was not found.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn list_unit_requests(
+    State(state): State<AppState>,
+    scope: BusinessUnitScope,
+    query: Result<Query<UnitFilters>, QueryRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    scope
+        .ctx
+        .require_in(scope.business_unit.id, UnitPermission::CandidatesManage)?;
+    let Query(query) = query.map_err(|_| ApiError::MalformedRequest)?;
+    let mut filter = query.filter()?;
+    filter.unit = Some(scope.business_unit.id);
+    Ok(no_store(
+        list(scope.ctx.tenant_tx().await?, filter, state.clock.now()).await?,
+    ))
+}
+
+/// Read the organization's privacy request register, overdue first.
+#[utoipa::path(
+    get,
+    path = "/v1/privacy-requests",
+    tag = "privacy",
+    operation_id = "listPrivacyRequests",
+    params(
+        ("business_unit_id" = Option<String>, Query, format = "uuid", description = "Filter by business unit."),
+        ("status" = Option<String>, Query, description = "Open, scheduled, completed, or rejected."),
+        ("kind" = Option<String>, Query, description = "Export, erasure, human_review, or dispute."),
+        ("overdue" = Option<bool>, Query, description = "Filter by whether the request is overdue."),
+    ),
+    responses(
+        (status = 200, description = "The filtered register, overdue first.", body = RequestList),
+        (status = 400, description = "A filter is invalid.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "A staff session is required.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Requires privacy.read.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn list_requests(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    query: Result<Query<RegisterFilters>, QueryRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    ctx.require(OrgPermission::PrivacyRead)?;
+    let Query(query) = query.map_err(|_| ApiError::MalformedRequest)?;
+    let mut filter = query.filters.filter()?;
+    filter.unit = query.business_unit_id.map(BusinessUnitId::from_uuid);
+    filter.overdue = query.overdue;
+    Ok(no_store(
+        list(ctx.tenant_tx().await?, filter, state.clock.now()).await?,
+    ))
+}
+
+/// Resolve an open review request and make the response available in the privacy portal.
+#[utoipa::path(
+    post,
+    path = "/v1/business-units/{business_unit_id}/privacy-requests/{id}/resolve",
+    tag = "privacy",
+    operation_id = "resolvePrivacyRequest",
+    params(
+        ("business_unit_id" = String, Path, format = "uuid", description = "The business unit's ID."),
+        ("id" = String, Path, format = "uuid", description = "The request ID."),
+    ),
+    request_body = ResolveReview,
+    responses(
+        (status = 200, description = "The completed request.", body = RequestEntry),
+        (status = 401, description = "A staff session is required.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Requires candidates.manage in the unit and the public Origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "The unit or request was not found.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "The request is not an open review or dispute.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 410, description = "The candidate's personal data has been erased.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "The response is invalid.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn resolve_request(
+    State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
+    scope: BusinessUnitScope,
+    Path((_, raw_id)): Path<(String, String)>,
+    ApiJson(input): ApiJson<ResolveReview>,
+) -> Result<impl IntoResponse, ApiError> {
+    const NOT_OPEN: ApiError = ApiError::Conflict {
+        detail: "Only open review requests can be resolved.",
+    };
+    let id = path_id(&raw_id)?;
+    let unit = scope.business_unit.id;
+    let mut tx = scope.ctx.tenant_tx().await?;
+    let existing = store::find(&mut tx, unit, id, None)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    scope
+        .ctx
+        .require_in(unit, UnitPermission::CandidatesManage)?;
+    validate_text(&input.response, "response", 4000)?;
+    if existing.status != RequestStatus::Open || !existing.kind.is_review() {
+        return Err(NOT_OPEN);
+    }
+    let candidate = repo::candidates::get_for_update(&mut tx, unit, existing.candidate_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if candidate.is_anonymized() {
+        return Err(ApiError::CandidateAnonymized);
+    }
+    let Principal::User { user_id, .. } = scope.ctx.principal;
+    let now = state.clock.now();
+    let request = store::resolve(
+        &mut tx,
+        unit,
+        id,
+        user_id,
+        input.resolution.into(),
+        &input.response,
+        now,
+    )
+    .await?
+    .ok_or(NOT_OPEN)?;
+    request
+        .audit(
+            &mut tx,
+            Actor::User(user_id),
+            AuditEvent::PrivacyRequestResolved { request_id: id },
+            TraceId::parse(trace_id(&request_id)),
+            now,
+        )
+        .await?;
+    let email = prepare_notification(
+        &mut tx,
+        &state,
+        &candidate,
+        ReviewNotification::Resolved,
+        id,
+    )
+    .await?;
+    tx.commit().await?;
+    notify(&state, id, email);
+    Ok(no_store(RequestEntry::new(request, now)))
+}

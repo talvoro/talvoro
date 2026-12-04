@@ -1689,7 +1689,250 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   "requests": []
 < }
 
-## 51. the candidate grants consent to AI scoring
+## 51. the candidate requests a human review
+
+> POST /v1/portal/requests
+> cookie: portal
+> {
+>   "kind": "human_review",
+>   "message": "Please review my record."
+> }
+< 201 application/json
+< {
+<   "ai_audit_entry_id": null,
+<   "business_unit_id": "<id-9>",
+<   "candidate_id": "<id-31>",
+<   "completed_at": null,
+<   "created_at": "<timestamp>",
+<   "due_at": "<timestamp>",
+<   "execute_after": null,
+<   "id": "<id-32>",
+<   "kind": "human_review",
+<   "message": "Please review my record.",
+<   "overdue": false,
+<   "requested_by": "candidate",
+<   "resolution": null,
+<   "resolved_by": null,
+<   "status": "open"
+< }
+
+## 52. the owner resolves the review
+
+> POST /v1/business-units/<id-9>/privacy-requests/<id-32>/resolve
+> cookie: session
+> {
+>   "resolution": "confirmed",
+>   "response": "We reviewed your record."
+> }
+< 200 application/json
+< {
+<   "ai_audit_entry_id": null,
+<   "business_unit_id": "<id-9>",
+<   "candidate_id": "<id-31>",
+<   "completed_at": "<timestamp>",
+<   "created_at": "<timestamp>",
+<   "due_at": "<timestamp>",
+<   "execute_after": null,
+<   "id": "<id-32>",
+<   "kind": "human_review",
+<   "message": "Please review my record.",
+<   "overdue": false,
+<   "requested_by": "candidate",
+<   "resolution": "confirmed",
+<   "resolved_by": "<id-7>",
+<   "status": "completed"
+< }
+
+## 53. the candidate reads the review response
+
+> GET /v1/portal/requests/<id-32>
+> cookie: portal
+< 200 application/json
+< {
+<   "ai_audit_entry_id": null,
+<   "business_unit_id": "<id-9>",
+<   "candidate_id": "<id-31>",
+<   "completed_at": "<timestamp>",
+<   "created_at": "<timestamp>",
+<   "due_at": "<timestamp>",
+<   "execute_after": null,
+<   "id": "<id-32>",
+<   "kind": "human_review",
+<   "message": "Please review my record.",
+<   "overdue": false,
+<   "requested_by": "candidate",
+<   "resolution": "confirmed",
+<   "resolved_by": "<id-7>",
+<   "response": "We reviewed your record.",
+<   "status": "completed"
+< }
+
+## 54. the owner reads the completed review in the register
+
+> GET /v1/privacy-requests?kind=human_review&status=completed
+> cookie: session
+< 200 application/json
+< {
+<   "items": [
+<     {
+<       "ai_audit_entry_id": null,
+<       "business_unit_id": "<id-9>",
+<       "candidate_id": "<id-31>",
+<       "completed_at": "<timestamp>",
+<       "created_at": "<timestamp>",
+<       "due_at": "<timestamp>",
+<       "execute_after": null,
+<       "id": "<id-32>",
+<       "kind": "human_review",
+<       "message": "Please review my record.",
+<       "overdue": false,
+<       "requested_by": "candidate",
+<       "resolution": "confirmed",
+<       "resolved_by": "<id-7>",
+<       "status": "completed"
+<     }
+<   ]
+< }
+
+## 55. the candidate downloads their export
+
+> GET /v1/portal/export
+> cookie: portal
+< 200 application/json
+< {
+<   "ai_evaluations": [],
+<   "candidate": {
+<     "business_unit_id": "<id-9>",
+<     "country_code": null,
+<     "created_at": "<timestamp>",
+<     "email": "paula@candidates.example",
+<     "full_name": "Paula Portal",
+<     "id": "<id-31>",
+<     "last_activity_at": "<timestamp>",
+<     "locale": "en-US",
+<     "phone": null,
+<     "retention_until": "<timestamp>"
+<   },
+<   "consents": [],
+<   "controller": {
+<     "business_unit_name": "Acme Engineering",
+<     "country_code": "US",
+<     "organization_name": "Acme Recruiting",
+<     "privacy_contact_email": null
+<   },
+<   "files": [],
+<   "format": "talvoro.candidate-export",
+<   "generated_at": "<timestamp>",
+<   "requests": [
+<     {
+<       "ai_audit_entry_id": null,
+<       "completed_at": "<timestamp>",
+<       "created_at": "<timestamp>",
+<       "due_at": "<timestamp>",
+<       "execute_after": null,
+<       "has_response": false,
+<       "id": "<id-33>",
+<       "kind": "export",
+<       "message": null,
+<       "requested_by": "candidate",
+<       "resolution": null,
+<       "status": "completed"
+<     },
+<     {
+<       "ai_audit_entry_id": null,
+<       "completed_at": "<timestamp>",
+<       "created_at": "<timestamp>",
+<       "due_at": "<timestamp>",
+<       "execute_after": null,
+<       "has_response": true,
+<       "id": "<id-32>",
+<       "kind": "human_review",
+<       "message": "Please review my record.",
+<       "requested_by": "candidate",
+<       "resolution": "confirmed",
+<       "status": "completed"
+<     }
+<   ],
+<   "version": 1
+< }
+
+## 56. the owner generates an export for the candidate
+
+> POST /v1/business-units/<id-9>/candidates/<id-31>/export
+> cookie: session
+< 200 application/json
+< {
+<   "ai_evaluations": [],
+<   "candidate": {
+<     "business_unit_id": "<id-9>",
+<     "country_code": null,
+<     "created_at": "<timestamp>",
+<     "email": "paula@candidates.example",
+<     "full_name": "Paula Portal",
+<     "id": "<id-31>",
+<     "last_activity_at": "<timestamp>",
+<     "locale": "en-US",
+<     "phone": null,
+<     "retention_until": "<timestamp>"
+<   },
+<   "consents": [],
+<   "controller": {
+<     "business_unit_name": "Acme Engineering",
+<     "country_code": "US",
+<     "organization_name": "Acme Recruiting",
+<     "privacy_contact_email": null
+<   },
+<   "files": [],
+<   "format": "talvoro.candidate-export",
+<   "generated_at": "<timestamp>",
+<   "requests": [
+<     {
+<       "ai_audit_entry_id": null,
+<       "completed_at": "<timestamp>",
+<       "created_at": "<timestamp>",
+<       "due_at": "<timestamp>",
+<       "execute_after": null,
+<       "has_response": false,
+<       "id": "<id-34>",
+<       "kind": "export",
+<       "message": null,
+<       "requested_by": "staff",
+<       "resolution": null,
+<       "status": "completed"
+<     },
+<     {
+<       "ai_audit_entry_id": null,
+<       "completed_at": "<timestamp>",
+<       "created_at": "<timestamp>",
+<       "due_at": "<timestamp>",
+<       "execute_after": null,
+<       "has_response": false,
+<       "id": "<id-33>",
+<       "kind": "export",
+<       "message": null,
+<       "requested_by": "candidate",
+<       "resolution": null,
+<       "status": "completed"
+<     },
+<     {
+<       "ai_audit_entry_id": null,
+<       "completed_at": "<timestamp>",
+<       "created_at": "<timestamp>",
+<       "due_at": "<timestamp>",
+<       "execute_after": null,
+<       "has_response": true,
+<       "id": "<id-32>",
+<       "kind": "human_review",
+<       "message": "Please review my record.",
+<       "requested_by": "candidate",
+<       "resolution": "confirmed",
+<       "status": "completed"
+<     }
+<   ],
+<   "version": 1
+< }
+
+## 57. the candidate grants consent to AI scoring
 
 > PUT /v1/portal/consents/ai_scoring
 > cookie: portal
@@ -1705,7 +1948,7 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   "receipt": {
 <     "action": "granted",
 <     "business_unit_name": "Acme Engineering",
-<     "consent_id": "<id-32>",
+<     "consent_id": "<id-35>",
 <     "expires_at": null,
 <     "notice": {
 <       "locale": "en-US",
@@ -1722,7 +1965,7 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   "status": "active"
 < }
 
-## 52. the candidate withdraws consent to AI scoring
+## 58. the candidate withdraws consent to AI scoring
 
 > PUT /v1/portal/consents/ai_scoring
 > cookie: portal
@@ -1738,7 +1981,7 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   "receipt": {
 <     "action": "withdrawn",
 <     "business_unit_name": "Acme Engineering",
-<     "consent_id": "<id-33>",
+<     "consent_id": "<id-36>",
 <     "expires_at": null,
 <     "notice": {
 <       "locale": "en-US",
@@ -1755,7 +1998,7 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   "status": "withdrawn"
 < }
 
-## 53. the candidate signs out of the privacy portal
+## 59. the candidate signs out of the privacy portal
 
 > DELETE /v1/portal/sessions/current
 > cookie: portal

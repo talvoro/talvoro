@@ -116,6 +116,7 @@ async fn every_tenant_table_has_forced_row_level_security_and_the_policy() {
             "portal_links",
             "portal_sessions",
             "privacy_consents",
+            "privacy_requests",
             "sessions",
             "users"
         ]

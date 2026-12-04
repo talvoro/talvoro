@@ -1,0 +1,238 @@
+//! The versioned candidate export (consent and privacy spec §7.5).
+
+use ats_core::auth::permissions::OrgPermission;
+use ats_core::ids::CandidateId;
+use ats_core::privacy::audit::{Actor, TraceId};
+use ats_core::privacy::registry::{self, CandidateRef, PrivacyError};
+use ats_core::privacy::requests::RequestedBy;
+use ats_core::repo;
+use axum::extract::{Path, State};
+use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION};
+use axum::response::IntoResponse;
+use axum::{Extension, Json};
+use serde_json::Value;
+use utoipa::ToSchema;
+
+use crate::app::AppState;
+use crate::auth::Principal;
+use crate::auth::portal::PortalContext;
+use crate::auth::scope::BusinessUnitScope;
+use crate::error::{ApiError, ProblemDetails};
+use crate::request_id::RequestId;
+use crate::routes::ai_audit_logs::WeightsBody;
+use crate::routes::auth::trace_id;
+use crate::routes::portal::PortalController;
+use crate::routes::team::path_id;
+
+/// The schema of the document assembled by the registered candidate data providers.
+#[derive(ToSchema)]
+pub struct CandidateExport {
+    /// Always `talvoro.candidate-export`.
+    pub format: String,
+    pub version: u32,
+    #[schema(format = "date-time")]
+    pub generated_at: String,
+    pub controller: PortalController,
+    pub candidate: ExportCandidate,
+    pub consents: Vec<ExportConsent>,
+    pub ai_evaluations: Vec<ExportEvaluation>,
+    pub requests: Vec<ExportRequest>,
+    pub files: Vec<ExportFile>,
+}
+
+#[derive(ToSchema)]
+pub struct ExportCandidate {
+    #[schema(format = "uuid")]
+    pub id: String,
+    #[schema(format = "uuid")]
+    pub business_unit_id: String,
+    pub full_name: String,
+    pub email: String,
+    pub phone: Option<String>,
+    pub country_code: Option<String>,
+    pub locale: String,
+    #[schema(format = "date-time")]
+    pub created_at: String,
+    #[schema(format = "date-time")]
+    pub last_activity_at: String,
+    #[schema(format = "date-time")]
+    pub retention_until: String,
+}
+
+#[derive(ToSchema)]
+pub struct ExportConsent {
+    #[schema(format = "uuid")]
+    pub id: String,
+    pub purpose: String,
+    pub action: String,
+    pub notice: ExportNoticeIdentity,
+    pub source: String,
+    pub evidence_message_id: Option<String>,
+    #[schema(format = "date-time")]
+    pub expires_at: Option<String>,
+    #[schema(format = "date-time")]
+    pub occurred_at: String,
+}
+
+#[derive(ToSchema)]
+pub struct ExportNoticeIdentity {
+    pub pack: String,
+    pub version: u32,
+    pub locale: String,
+    pub sha256: String,
+}
+
+#[derive(ToSchema)]
+pub struct ExportEvaluation {
+    #[schema(format = "uuid")]
+    pub id: String,
+    #[schema(format = "uuid")]
+    pub consent_id: String,
+    pub purpose: String,
+    pub feature: String,
+    pub provider: String,
+    pub model: String,
+    pub prompt_version: String,
+    pub weights: WeightsBody,
+    /// The evaluation payload while it exists. Its shape depends on the feature.
+    pub outcome: Option<Value>,
+    #[schema(format = "date-time")]
+    pub occurred_at: String,
+}
+
+#[derive(ToSchema)]
+pub struct ExportRequest {
+    #[schema(format = "uuid")]
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    #[schema(format = "uuid")]
+    pub ai_audit_entry_id: Option<String>,
+    pub message: Option<String>,
+    pub resolution: Option<String>,
+    pub has_response: bool,
+    pub requested_by: String,
+    #[schema(format = "date-time")]
+    pub created_at: String,
+    #[schema(format = "date-time")]
+    pub due_at: String,
+    #[schema(format = "date-time")]
+    pub completed_at: Option<String>,
+    #[schema(format = "date-time")]
+    pub execute_after: Option<String>,
+}
+
+#[derive(ToSchema)]
+pub struct ExportFile {
+    pub kind: String,
+    pub size_bytes: u64,
+    /// Signed URL valid for one hour.
+    pub url: String,
+    #[schema(format = "date-time")]
+    pub expires_at: String,
+}
+
+fn attachment(document: Value) -> impl IntoResponse {
+    (
+        [
+            (CACHE_CONTROL, "private, no-store"),
+            (
+                CONTENT_DISPOSITION,
+                "attachment; filename=\"talvoro-candidate-export.json\"",
+            ),
+        ],
+        Json(document),
+    )
+}
+
+/// Download the signed-in candidate's own data as JSON.
+#[utoipa::path(
+    get,
+    path = "/v1/portal/export",
+    tag = "portal",
+    operation_id = "downloadPortalExport",
+    responses(
+        (status = 200, description = "The JSON candidate export.", body = CandidateExport,
+            headers(("Content-Disposition" = String, description = "An attachment."))),
+        (status = 401, description = "A valid portal session is required.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn portal_export(
+    State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
+    ctx: PortalContext,
+) -> Result<impl IntoResponse, ApiError> {
+    let mut tx = ctx.tenant_tx().await?;
+    let document = registry::export(
+        &mut tx,
+        &CandidateRef {
+            business_unit_id: ctx.principal.business_unit_id,
+            candidate_id: ctx.principal.candidate_id,
+            at: state.clock.now(),
+        },
+        RequestedBy::Candidate,
+        Actor::Candidate(ctx.principal.candidate_id),
+        TraceId::parse(trace_id(&request_id)),
+    )
+    .await
+    .map_err(|error| match error {
+        PrivacyError::NotFound | PrivacyError::Anonymized => ApiError::Unauthenticated,
+        PrivacyError::Database(error) => error.into(),
+    })?;
+    tx.commit().await?;
+    Ok(attachment(document))
+}
+
+/// Generate the same candidate data export for authorized staff.
+#[utoipa::path(
+    post,
+    path = "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/export",
+    tag = "privacy",
+    operation_id = "exportCandidate",
+    params(
+        ("business_unit_id" = String, Path, format = "uuid", description = "The business unit's ID."),
+        ("candidate_id" = String, Path, format = "uuid", description = "The candidate's ID."),
+    ),
+    responses(
+        (status = 200, description = "The JSON candidate export.", body = CandidateExport,
+            headers(("Content-Disposition" = String, description = "An attachment."))),
+        (status = 401, description = "A staff session is required.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Requires privacy.manage and the public Origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "The unit or candidate was not found.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 410, description = "The candidate's personal data has been erased.", body = ProblemDetails, content_type = "application/problem+json"),
+    ),
+)]
+pub async fn staff_export(
+    State(state): State<AppState>,
+    request_id: Option<Extension<RequestId>>,
+    scope: BusinessUnitScope,
+    Path((_, raw_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, ApiError> {
+    let candidate_id = CandidateId::from_uuid(path_id(&raw_id)?);
+    let unit = scope.business_unit.id;
+    let mut tx = scope.ctx.tenant_tx().await?;
+    repo::candidates::get(&mut tx, unit, candidate_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    scope.ctx.require(OrgPermission::PrivacyManage)?;
+    let Principal::User { user_id, .. } = scope.ctx.principal;
+    let document = registry::export(
+        &mut tx,
+        &CandidateRef {
+            business_unit_id: unit,
+            candidate_id,
+            at: state.clock.now(),
+        },
+        RequestedBy::Staff,
+        Actor::User(user_id),
+        TraceId::parse(trace_id(&request_id)),
+    )
+    .await
+    .map_err(|error| match error {
+        PrivacyError::NotFound => ApiError::NotFound,
+        PrivacyError::Anonymized => ApiError::CandidateAnonymized,
+        PrivacyError::Database(error) => error.into(),
+    })?;
+    tx.commit().await?;
+    Ok(attachment(document))
+}

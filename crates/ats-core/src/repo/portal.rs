@@ -77,3 +77,25 @@ pub async fn delete_session(
         .rows_affected();
     Ok(deleted == 1)
 }
+
+/// Ends all portal sessions and removes the sign-in links of an erased candidate.
+pub(crate) async fn erase_sign_in(
+    tx: &mut TenantTx,
+    unit: BusinessUnitId,
+    candidate: CandidateId,
+) -> Result<(), DbError> {
+    const LINKS: &str = "DELETE FROM portal_links
+        WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND candidate_id = $3";
+    const SESSIONS: &str = "DELETE FROM portal_sessions
+        WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND candidate_id = $3";
+    let organization = tx.organization_id().as_uuid();
+    for query in [LINKS, SESSIONS] {
+        sqlx::query(&tenant_sql(query))
+            .bind(organization)
+            .bind(unit.as_uuid())
+            .bind(candidate.as_uuid())
+            .execute(tx.conn())
+            .await?;
+    }
+    Ok(())
+}

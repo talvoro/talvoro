@@ -343,6 +343,23 @@ export interface paths {
         patch: operations["updateCandidate"];
         trace?: never;
     };
+    "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Generate the same candidate data export for authorized staff. */
+        post: operations["exportCandidate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/business-units/{business_unit_id}/members": {
         parameters: {
             query?: never;
@@ -359,6 +376,40 @@ export interface paths {
         get: operations["listBusinessUnitMembers"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/business-units/{business_unit_id}/privacy-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a business unit's privacy requests, overdue first. */
+        get: operations["listUnitPrivacyRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/business-units/{business_unit_id}/privacy-requests/{id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve an open review request and make the response available in the privacy portal. */
+        post: operations["resolvePrivacyRequest"];
         delete?: never;
         options?: never;
         head?: never;
@@ -712,6 +763,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/portal/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download the signed-in candidate's own data as JSON. */
+        get: operations["downloadPortalExport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/portal/links": {
         parameters: {
             query?: never;
@@ -750,6 +818,40 @@ export interface paths {
          *     notice in their locale, and the state of each consent.
          */
         get: operations["getPortalMe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/portal/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Open a request for human review or to dispute candidate data. */
+        post: operations["createPortalPrivacyRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/portal/requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one of the signed-in candidate's own privacy requests. */
+        get: operations["getPortalPrivacyRequest"];
         put?: never;
         post?: never;
         delete?: never;
@@ -798,6 +900,23 @@ export interface paths {
          *     carry `Origin` equal to the public origin.
          */
         delete: operations["deleteCurrentPortalSession"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/privacy-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the organization's privacy request register, overdue first. */
+        get: operations["listPrivacyRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1187,6 +1306,21 @@ export interface components {
              */
             retention_until: string;
         };
+        /** @description The schema of the document assembled by the registered candidate data providers. */
+        CandidateExport: {
+            ai_evaluations: components["schemas"]["ExportEvaluation"][];
+            candidate: components["schemas"]["ExportCandidate"];
+            consents: components["schemas"]["ExportConsent"][];
+            controller: components["schemas"]["PortalController"];
+            files: components["schemas"]["ExportFile"][];
+            /** @description Always `talvoro.candidate-export`. */
+            format: string;
+            /** Format: date-time */
+            generated_at: string;
+            requests: components["schemas"]["ExportRequest"][];
+            /** Format: int32 */
+            version: number;
+        };
         /** @description A page of a business unit's candidates. */
         CandidateList: {
             /** @description Newest first. */
@@ -1370,6 +1504,15 @@ export interface components {
             /** @description Inviting an owner needs `owners.manage`. */
             org_role: components["schemas"]["OrgRoleName"];
         };
+        CreateReviewRequest: {
+            /**
+             * Format: uuid
+             * @description Optional for human review. Must identify an evaluation of this candidate.
+             */
+            ai_audit_entry_id?: string | null;
+            kind: components["schemas"]["ReviewKind"];
+            message: string;
+        };
         /**
          * @description A distance unit.
          * @enum {string}
@@ -1380,6 +1523,88 @@ export interface components {
          * @enum {string}
          */
         EditionName: "community" | "enterprise";
+        ExportCandidate: {
+            /** Format: uuid */
+            business_unit_id: string;
+            country_code?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            email: string;
+            full_name: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            last_activity_at: string;
+            locale: string;
+            phone?: string | null;
+            /** Format: date-time */
+            retention_until: string;
+        };
+        ExportConsent: {
+            action: string;
+            evidence_message_id?: string | null;
+            /** Format: date-time */
+            expires_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            notice: components["schemas"]["ExportNoticeIdentity"];
+            /** Format: date-time */
+            occurred_at: string;
+            purpose: string;
+            source: string;
+        };
+        ExportEvaluation: {
+            /** Format: uuid */
+            consent_id: string;
+            feature: string;
+            /** Format: uuid */
+            id: string;
+            model: string;
+            /** Format: date-time */
+            occurred_at: string;
+            /** @description The evaluation payload while it exists. Its shape depends on the feature. */
+            outcome?: unknown;
+            prompt_version: string;
+            provider: string;
+            purpose: string;
+            weights: components["schemas"]["WeightsBody"];
+        };
+        ExportFile: {
+            /** Format: date-time */
+            expires_at: string;
+            kind: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @description Signed URL valid for one hour. */
+            url: string;
+        };
+        ExportNoticeIdentity: {
+            locale: string;
+            pack: string;
+            sha256: string;
+            /** Format: int32 */
+            version: number;
+        };
+        ExportRequest: {
+            /** Format: uuid */
+            ai_audit_entry_id?: string | null;
+            /** Format: date-time */
+            completed_at?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            due_at: string;
+            /** Format: date-time */
+            execute_after?: string | null;
+            has_response: boolean;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            message?: string | null;
+            requested_by: string;
+            resolution?: string | null;
+            status: string;
+        };
         /** @description One invalid field in a `validation-failed` response. */
         FieldError: {
             /**
@@ -1723,7 +1948,7 @@ export interface components {
             controller: components["schemas"]["PortalController"];
             notices: components["schemas"]["PortalNotices"];
             profile: components["schemas"]["PortalProfile"];
-            /** @description Empty until privacy requests arrive. */
+            /** @description Privacy requests of the signed-in candidate. */
             requests: components["schemas"]["PortalPrivacyRequest"][];
         };
         /** @description The privacy notice and one notice per purpose. */
@@ -1733,7 +1958,7 @@ export interface components {
             privacy: components["schemas"]["NoticeBody"];
             talent_pool: components["schemas"]["NoticeBody"];
         };
-        /** @description A privacy request of the candidate (filled from ATS-002 S6). */
+        /** @description A privacy request of the candidate. */
         PortalPrivacyRequest: {
             /** Format: date-time */
             completed_at?: string | null;
@@ -1762,6 +1987,10 @@ export interface components {
              * @description When the candidate's data is due for anonymization.
              */
             retention_until: string;
+        };
+        PortalRequestDetail: components["schemas"]["RequestEntry"] & {
+            /** @description The answer, when staff resolved the request. Only the signed-in candidate can read it. */
+            response?: string | null;
         };
         /** @description A magic link to redeem. */
         PortalSessionRequest: {
@@ -1839,6 +2068,43 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        RequestEntry: {
+            /** Format: uuid */
+            ai_audit_entry_id?: string | null;
+            /** Format: uuid */
+            business_unit_id: string;
+            /** Format: uuid */
+            candidate_id: string;
+            /** Format: date-time */
+            completed_at?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            due_at: string;
+            /** Format: date-time */
+            execute_after?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** @description Export, erasure, human review, or dispute. */
+            kind: string;
+            message?: string | null;
+            /** @description An open or scheduled request whose deadline has passed. */
+            overdue: boolean;
+            /** @description Candidate or staff. */
+            requested_by: string;
+            resolution?: null | components["schemas"]["ReviewResolution"];
+            /** Format: uuid */
+            resolved_by?: string | null;
+            /** @description Open, scheduled, completed, or rejected. */
+            status: string;
+        };
+        RequestList: {
+            items: components["schemas"]["RequestEntry"][];
+        };
+        ResolveReview: {
+            resolution: components["schemas"]["ReviewResolution"];
+            response: string;
+        };
         /** @description Response deadlines for each right, in calendar days. */
         ResponseDays: {
             /** Format: int32 */
@@ -1866,6 +2132,10 @@ export interface components {
              */
             min_days: number;
         };
+        /** @enum {string} */
+        ReviewKind: "human_review" | "dispute";
+        /** @enum {string} */
+        ReviewResolution: "confirmed" | "changed" | "not_applicable";
         /** @description Response deadlines per right, in calendar days. */
         RightsResponseDays: {
             /** Format: int32 */
@@ -3151,6 +3421,78 @@ export interface operations {
             };
         };
     };
+    exportCandidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+                /** @description The candidate's ID. */
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The JSON candidate export. */
+            200: {
+                headers: {
+                    /** @description An attachment. */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidateExport"];
+                };
+            };
+            /** @description A staff session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Requires privacy.manage and the public Origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The unit or candidate was not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The candidate's personal data has been erased. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     listBusinessUnitMembers: {
         parameters: {
             query?: never;
@@ -3192,6 +3534,171 @@ export interface operations {
             };
             /** @description Not Found: no such unit in the caller's organization, or it is archived and the caller lacks `business_units.manage`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listUnitPrivacyRequests: {
+        parameters: {
+            query?: {
+                /** @description Open, scheduled, completed, or rejected. */
+                status?: string;
+                /** @description Export, erasure, human_review, or dispute. */
+                kind?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The business unit's requests, overdue first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestList"];
+                };
+            };
+            /** @description A filter is invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description A staff session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Requires candidates.manage in the unit. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The business unit was not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    resolvePrivacyRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+                /** @description The request ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveReview"];
+            };
+        };
+        responses: {
+            /** @description The completed request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestEntry"];
+                };
+            };
+            /** @description A staff session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Requires candidates.manage in the unit and the public Origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The unit or request was not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The request is not an open review or dispute. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The candidate's personal data has been erased. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The response is invalid. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4336,6 +4843,46 @@ export interface operations {
             };
         };
     };
+    downloadPortalExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The JSON candidate export. */
+            200: {
+                headers: {
+                    /** @description An attachment. */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidateExport"];
+                };
+            };
+            /** @description A valid portal session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     requestPortalLink: {
         parameters: {
             query?: never;
@@ -4425,6 +4972,125 @@ export interface operations {
             };
             /** @description Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    createPortalPrivacyRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description The new request and its deadline. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestEntry"];
+                };
+            };
+            /** @description A valid portal session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The request must carry the public Origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The evaluation does not belong to this candidate. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The request is invalid. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getPortalPrivacyRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The request ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The request, with the answer when resolved. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PortalRequestDetail"];
+                };
+            };
+            /** @description A valid portal session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The candidate has no such request. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4542,6 +5208,71 @@ export interface operations {
                 content?: never;
             };
             /** @description CSRF Rejected: `Origin` is missing or not the public origin. The session is kept. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listPrivacyRequests: {
+        parameters: {
+            query?: {
+                /** @description Filter by business unit. */
+                business_unit_id?: string;
+                /** @description Open, scheduled, completed, or rejected. */
+                status?: string;
+                /** @description Export, erasure, human_review, or dispute. */
+                kind?: string;
+                /** @description Filter by whether the request is overdue. */
+                overdue?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The filtered register, overdue first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestList"];
+                };
+            };
+            /** @description A filter is invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description A staff session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Requires privacy.read. */
             403: {
                 headers: {
                     [name: string]: unknown;

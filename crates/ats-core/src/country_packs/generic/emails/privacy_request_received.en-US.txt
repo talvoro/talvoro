@@ -1,0 +1,5 @@
+We received your privacy request
+---
+We received your request and will review it. Sign in to the privacy portal to see its status:
+
+{link}
