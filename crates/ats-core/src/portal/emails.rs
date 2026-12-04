@@ -161,7 +161,7 @@ pub fn review_notification(
         template.body.replace("{link}", &url),
         IdempotencyKey::new(&format!("{tag}.{request_id}"))?,
     )?
-    .with_message_id(&super::new_message_id(&super::message_domain(origin)))
+    .with_message_id(super::new_message_id(&super::message_domain(origin)))
     .map(|email| email.with_tags(vec![EmailTag::new("kind", tag).expect("a valid tag")]))
 }
 
