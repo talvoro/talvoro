@@ -186,12 +186,64 @@ impl JobContent {
     }
 }
 
-/// `value` trimmed, if it has `1..=max` characters.
-fn trimmed(value: &str, max: usize) -> Option<String> {
+const CONTROL_MESSAGE: &str = "Remove control characters.";
+
+/// A bidi embedding, override or isolate control (U+202A to U+202E, U+2066 to U+2069). These are
+/// format characters, so `char::is_control` misses them, yet they make text display in another
+/// order than it is stored (`"evil\u{202E}fdp.exe"` shows as `evilexe.pdf`).
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Whether `value` has a character no job text keeps: a control character, NUL included (Postgres
+/// refuses it in `text` and `jsonb`), or a bidi control. Multiline text keeps its line breaks
+/// and tabs.
+fn has_control_characters(value: &str, multiline: bool) -> bool {
+    value.chars().any(|c| {
+        is_bidi_control(c) || (c.is_control() && !(multiline && matches!(c, '\n' | '\r' | '\t')))
+    })
+}
+
+/// The codes of a single-line field: its length issue, and its control characters issue.
+struct LineCodes {
+    pointer: String,
+    length: &'static str,
+    length_message: &'static str,
+    control: &'static str,
+}
+
+/// `value` trimmed, if it has `1..=max` characters and no control character; otherwise the issue
+/// is pushed.
+fn line(value: &str, max: usize, codes: LineCodes, issues: &mut Vec<JobIssue>) -> Option<String> {
     let value = value.trim();
-    (1..=max)
-        .contains(&value.chars().count())
-        .then(|| value.to_owned())
+    if !(1..=max).contains(&value.chars().count()) {
+        issues.push(issue(codes.pointer, codes.length, codes.length_message));
+        None
+    } else if has_control_characters(value, false) {
+        issues.push(issue(codes.pointer, codes.control, CONTROL_MESSAGE));
+        None
+    } else {
+        Some(value.to_owned())
+    }
+}
+
+/// Pushes the issues of a multiline text: more than `max` characters, or a control character
+/// other than a line break or a tab.
+fn check_text(
+    value: &str,
+    max: usize,
+    pointer: impl Into<String>,
+    too_long: (&'static str, &'static str),
+    control: &'static str,
+    issues: &mut Vec<JobIssue>,
+) {
+    let pointer = pointer.into();
+    if value.chars().count() > max {
+        issues.push(issue(pointer.clone(), too_long.0, too_long.1));
+    }
+    if has_control_characters(value, true) {
+        issues.push(issue(pointer, control, CONTROL_MESSAGE));
+    }
 }
 
 /// Validates every field of `input` and reports every invalid one (spec §5.1 to §5.3, §6.1).
@@ -199,14 +251,17 @@ fn trimmed(value: &str, max: usize) -> Option<String> {
 pub fn validate(input: ContentInput) -> Result<JobContent, Vec<JobIssue>> {
     let mut issues = Vec::new();
 
-    let title = trimmed(&input.title, MAX_TITLE_CHARS);
-    if title.is_none() {
-        issues.push(issue(
-            "/title",
-            "title.invalid_length",
-            "Enter 1 to 200 characters.",
-        ));
-    }
+    let title = line(
+        &input.title,
+        MAX_TITLE_CHARS,
+        LineCodes {
+            pointer: "/title".to_owned(),
+            length: "title.invalid_length",
+            length_message: "Enter 1 to 200 characters.",
+            control: "title.control_characters",
+        },
+        &mut issues,
+    );
 
     let country = CountryCode::parse(&input.location_country_code);
     if country.is_none() {
@@ -244,15 +299,19 @@ pub fn validate(input: ContentInput) -> Result<JobContent, Vec<JobIssue>> {
     }
     let city = match input.location_city.as_deref() {
         None => Some(None),
-        Some(city) => trimmed(city, MAX_CITY_CHARS).map(Some),
+        Some(city) => line(
+            city,
+            MAX_CITY_CHARS,
+            LineCodes {
+                pointer: "/location_city".to_owned(),
+                length: "location_city.invalid_length",
+                length_message: "Enter 1 to 120 characters.",
+                control: "location_city.control_characters",
+            },
+            &mut issues,
+        )
+        .map(Some),
     };
-    if city.is_none() {
-        issues.push(issue(
-            "/location_city",
-            "location_city.invalid_length",
-            "Enter 1 to 120 characters.",
-        ));
-    }
 
     let currency = Currency::parse(&input.currency);
     if currency.is_none() {
@@ -269,13 +328,14 @@ pub fn validate(input: ContentInput) -> Result<JobContent, Vec<JobIssue>> {
         &mut issues,
     );
 
-    if input.description.chars().count() > MAX_DESCRIPTION_CHARS {
-        issues.push(issue(
-            "/description",
-            "description.too_long",
-            "Enter at most 20,000 characters.",
-        ));
-    }
+    check_text(
+        &input.description,
+        MAX_DESCRIPTION_CHARS,
+        "/description",
+        ("description.too_long", "Enter at most 20,000 characters."),
+        "description.control_characters",
+        &mut issues,
+    );
 
     // The criteria an attribute may name: only those that already have an ID.
     let criterion_ids: BTreeSet<Uuid> = input.criteria.iter().filter_map(|c| c.id).collect();
@@ -437,21 +497,28 @@ fn validate_criteria(input: Vec<CriterionInput>, issues: &mut Vec<JobIssue>) -> 
     }
     let mut criteria = Vec::with_capacity(input.len());
     for (index, criterion) in input.into_iter().enumerate() {
-        let name = trimmed(&criterion.name, MAX_NAME_CHARS);
-        if name.is_none() {
-            issues.push(issue(
-                format!("{PREFIX}/{index}/name"),
-                "criterion.name_invalid_length",
-                "Enter 1 to 120 characters.",
-            ));
-        }
-        if criterion.description.chars().count() > MAX_ITEM_DESCRIPTION_CHARS {
-            issues.push(issue(
-                format!("{PREFIX}/{index}/description"),
+        let name = line(
+            &criterion.name,
+            MAX_NAME_CHARS,
+            LineCodes {
+                pointer: format!("{PREFIX}/{index}/name"),
+                length: "criterion.name_invalid_length",
+                length_message: "Enter 1 to 120 characters.",
+                control: "criterion.name_control_characters",
+            },
+            issues,
+        );
+        check_text(
+            &criterion.description,
+            MAX_ITEM_DESCRIPTION_CHARS,
+            format!("{PREFIX}/{index}/description"),
+            (
                 "criterion.description_too_long",
                 "Enter at most 500 characters.",
-            ));
-        }
+            ),
+            "criterion.description_control_characters",
+            issues,
+        );
         let weight = u8::try_from(criterion.weight)
             .ok()
             .filter(|weight| (1..=100).contains(weight));
@@ -496,17 +563,23 @@ fn validate_questions(
     );
     let mut questions = Vec::with_capacity(input.len());
     for (index, question) in input.into_iter().enumerate() {
-        match trimmed(&question.question, MAX_QUESTION_CHARS) {
-            Some(text) => questions.push(KnockoutQuestion {
+        let text = line(
+            &question.question,
+            MAX_QUESTION_CHARS,
+            LineCodes {
+                pointer: format!("{PREFIX}/{index}/question"),
+                length: "knockout_question.invalid_length",
+                length_message: "Enter 1 to 300 characters.",
+                control: "knockout_question.control_characters",
+            },
+            issues,
+        );
+        if let Some(text) = text {
+            questions.push(KnockoutQuestion {
                 id: question.id.unwrap_or_else(Uuid::new_v4),
                 question: text,
                 disqualifying_answer: question.disqualifying_answer,
-            }),
-            None => issues.push(issue(
-                format!("{PREFIX}/{index}/question"),
-                "knockout_question.invalid_length",
-                "Enter 1 to 300 characters.",
-            )),
+            });
         }
     }
     questions
@@ -535,21 +608,28 @@ fn validate_attributes(
     );
     let mut attributes = Vec::with_capacity(input.len());
     for (index, attribute) in input.into_iter().enumerate() {
-        let name = trimmed(&attribute.name, MAX_NAME_CHARS);
-        if name.is_none() {
-            issues.push(issue(
-                format!("{PREFIX}/{index}/name"),
-                "scorecard_attribute.name_invalid_length",
-                "Enter 1 to 120 characters.",
-            ));
-        }
-        if attribute.description.chars().count() > MAX_ITEM_DESCRIPTION_CHARS {
-            issues.push(issue(
-                format!("{PREFIX}/{index}/description"),
+        let name = line(
+            &attribute.name,
+            MAX_NAME_CHARS,
+            LineCodes {
+                pointer: format!("{PREFIX}/{index}/name"),
+                length: "scorecard_attribute.name_invalid_length",
+                length_message: "Enter 1 to 120 characters.",
+                control: "scorecard_attribute.name_control_characters",
+            },
+            issues,
+        );
+        check_text(
+            &attribute.description,
+            MAX_ITEM_DESCRIPTION_CHARS,
+            format!("{PREFIX}/{index}/description"),
+            (
                 "scorecard_attribute.description_too_long",
                 "Enter at most 500 characters.",
-            ));
-        }
+            ),
+            "scorecard_attribute.description_control_characters",
+            issues,
+        );
         if attribute
             .criterion_id
             .is_some_and(|id| !criteria.contains(&id))

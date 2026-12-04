@@ -551,3 +551,121 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_bidi_override_in_a_title_is_refused() {
+    // U+202E makes "evil\u{202E}fdp.exe" display as "evilexe.pdf".
+    for title in ["evil\u{202E}fdp.exe", "a\u{2066}b", "a\u{202A}b"] {
+        let mut input = br();
+        input.title = title.to_owned();
+        has(input, "/title", "title.control_characters");
+    }
+}
+
+#[test]
+fn every_free_text_field_refuses_control_characters() {
+    for bad in [
+        "a\u{0}b",
+        "a\u{7}b",
+        "a\u{1B}[31mb",
+        "a\u{85}b",
+        "a\u{202E}b",
+    ] {
+        let mut input = br();
+        input.title = bad.to_owned();
+        input.location_city = Some(bad.to_owned());
+        input.description = bad.to_owned();
+        input.criteria = vec![CriterionInput {
+            description: bad.to_owned(),
+            ..criterion(bad, 100)
+        }];
+        input.knockout_questions = vec![KnockoutQuestionInput {
+            id: None,
+            question: bad.to_owned(),
+            disqualifying_answer: DisqualifyingAnswer::No,
+        }];
+        input.scorecard_attributes = vec![AttributeInput {
+            id: None,
+            name: bad.to_owned(),
+            description: bad.to_owned(),
+            criterion_id: None,
+        }];
+        let mut found = codes(input);
+        found.sort();
+        assert_eq!(
+            found,
+            vec![
+                ("/description".to_owned(), "description.control_characters"),
+                (
+                    "/knockout_questions/0/question".to_owned(),
+                    "knockout_question.control_characters"
+                ),
+                (
+                    "/location_city".to_owned(),
+                    "location_city.control_characters"
+                ),
+                (
+                    "/requirements_json/criteria/0/description".to_owned(),
+                    "criterion.description_control_characters"
+                ),
+                (
+                    "/requirements_json/criteria/0/name".to_owned(),
+                    "criterion.name_control_characters"
+                ),
+                (
+                    "/scorecard_template/attributes/0/description".to_owned(),
+                    "scorecard_attribute.description_control_characters"
+                ),
+                (
+                    "/scorecard_template/attributes/0/name".to_owned(),
+                    "scorecard_attribute.name_control_characters"
+                ),
+                ("/title".to_owned(), "title.control_characters"),
+            ],
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn single_line_fields_refuse_line_breaks_and_descriptions_keep_them() {
+    for bad in ["a\nb", "a\tb", "a\rb"] {
+        let mut input = br();
+        input.title = bad.to_owned();
+        has(input, "/title", "title.control_characters");
+    }
+    let text = "Line one.\r\n\tLine two.\n";
+    let mut input = br();
+    input.description = text.to_owned();
+    input.criteria = vec![CriterionInput {
+        description: text.to_owned(),
+        ..criterion("Rust", 100)
+    }];
+    input.scorecard_attributes = vec![AttributeInput {
+        id: None,
+        name: "Design".to_owned(),
+        description: text.to_owned(),
+        criterion_id: None,
+    }];
+    let content = validate(input).unwrap();
+    assert_eq!(content.description, text);
+    assert_eq!(content.requirements.criteria[0].description, text);
+    assert_eq!(content.scorecard_template.attributes[0].description, text);
+}
+
+proptest! {
+    /// Whatever text a field gets, validation either refuses it or keeps no character Postgres
+    /// refuses (NUL) and no bidi control.
+    #[test]
+    fn accepted_text_has_no_control_character(title in "\\PC{0,4}[\\x00-\\x1f\\x7f\u{202a}-\u{202e}\u{2066}-\u{2069}]?\\PC{0,4}") {
+        let mut input = br();
+        input.title = title;
+        if let Ok(content) = validate(input) {
+            let refused = |c: char| {
+                c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+            };
+            let kept_refused = content.title.chars().any(refused);
+            prop_assert!(!kept_refused, "{:?}", content.title);
+        }
+    }
+}

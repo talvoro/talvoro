@@ -577,6 +577,98 @@ async fn every_location_and_salary_mistake_has_its_own_code() {
     }
 }
 
+/// A NUL byte would fail the write in Postgres (a `text` column and a `jsonb` cast both refuse
+/// it), so every free-text field refuses control characters with a `422` before any write.
+#[tokio::test]
+async fn a_control_character_in_any_text_field_is_a_validation_issue() {
+    let org = Org::new().await;
+    let nul = "a\u{0}b";
+    let cases = [
+        (
+            json!({ "title": nul }),
+            "/title",
+            "title.control_characters",
+        ),
+        (
+            json!({ "location_city": nul }),
+            "/location_city",
+            "location_city.control_characters",
+        ),
+        (
+            json!({ "description": nul }),
+            "/description",
+            "description.control_characters",
+        ),
+        (
+            json!({ "requirements_json": { "criteria": [{ "name": nul, "weight": 100 }] } }),
+            "/requirements_json/criteria/0/name",
+            "criterion.name_control_characters",
+        ),
+        (
+            json!({ "requirements_json": { "criteria": [{ "name": "A", "description": nul, "weight": 100 }] } }),
+            "/requirements_json/criteria/0/description",
+            "criterion.description_control_characters",
+        ),
+        (
+            json!({ "knockout_questions": [{ "question": nul, "disqualifying_answer": "no" }] }),
+            "/knockout_questions/0/question",
+            "knockout_question.control_characters",
+        ),
+        (
+            json!({ "scorecard_template": { "attributes": [{ "name": nul }] } }),
+            "/scorecard_template/attributes/0/name",
+            "scorecard_attribute.name_control_characters",
+        ),
+        (
+            json!({ "scorecard_template": { "attributes": [{ "name": "A", "description": nul }] } }),
+            "/scorecard_template/attributes/0/description",
+            "scorecard_attribute.description_control_characters",
+        ),
+    ];
+    let job = org
+        .created(org.us_unit, json!({ "title": "Engineer" }))
+        .await;
+    for (fields, pointer, code) in cases {
+        let mut body = json!({ "title": "Engineer" });
+        for (key, value) in fields.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let created = org.create(org.us_unit, body).await;
+        assert_validation(&created, pointer, code);
+        let edited = org.patch(org.us_unit, &job, fields).await;
+        assert_validation(&edited, pointer, code);
+    }
+    // Nothing was written: the job keeps its title, and no other job exists.
+    let stored = org
+        .call(&org.owner, "GET", &job_uri(org.us_unit, &job), None)
+        .await;
+    assert_eq!(stored.json()["title"], "Engineer");
+    let listed = org
+        .call(&org.owner, "GET", &jobs_uri(org.us_unit), None)
+        .await;
+    assert_eq!(
+        listed.json()["items"].as_array().unwrap().len(),
+        1,
+        "{}",
+        listed.text
+    );
+    // Line breaks and tabs stay allowed in the descriptions.
+    let multiline = "Line one.\r\n\tLine two.\n";
+    let ok = org
+        .patch(
+            org.us_unit,
+            &job,
+            json!({
+                "description": multiline,
+                "requirements_json": { "criteria": [{ "name": "A", "description": multiline, "weight": 100 }] },
+                "scorecard_template": { "attributes": [{ "name": "B", "description": multiline }] },
+            }),
+        )
+        .await;
+    assert_eq!(ok.status, 200, "{}", ok.text);
+    assert_eq!(ok.json()["description"], multiline);
+}
+
 #[tokio::test]
 async fn criteria_weights_sum_to_100_and_the_scorecard_rates_the_jobs_criteria() {
     let org = Org::new().await;
