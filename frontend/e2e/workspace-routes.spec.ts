@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 
 import { type AppDriver, expect, test } from "./support/app-test";
 import { focusRingUsesRingToken } from "./support/audits";
+import { candidatesListRequests } from "./support/candidates";
 import { jobsListRequests } from "./support/jobs-list";
 import { type AppLocale, translate } from "./support/locale-bundles";
 
@@ -17,9 +18,10 @@ type RouteCase = {
 };
 
 /**
- * `/jobs` lists the active business unit's jobs (job requisitions spec §9 S5). The owner's units
- * have none, so it shows the same heading and empty state as a route shell, after one request for
- * the list, which every audit below declares.
+ * `/jobs` and `/candidates` list the active business unit's jobs and candidates (job requisitions
+ * spec §9 S5; consent, privacy, and AI audit spec §9 S9). The owner's default unit has none, so
+ * each shows the same heading and empty state as a route shell, after one request for the list,
+ * which every audit below declares.
  */
 const WORKSPACE_ROUTES: readonly RouteCase[] = (
   ["jobs", "candidates", "pipeline", "interviews", "inbox", "documents"] as const
@@ -45,7 +47,16 @@ const SETTINGS_PAGES = [
   { testId: "nav-settings-business-units", labelKey: "nav.settingsBusinessUnits" },
   { testId: "nav-settings-roles", labelKey: "nav.settingsRoles" },
   { testId: "nav-settings-ai", labelKey: "nav.settingsAi" },
+  { testId: "nav-settings-privacy", labelKey: "nav.settingsPrivacy" },
 ] as const;
+
+/**
+ * The list requests the workspace pages send: `/jobs` and `/candidates` list the active unit's jobs
+ * and candidates (none for the owner's default unit), so every audit declares them.
+ */
+function listRequests(monitor: AppDriver["monitor"]): string[] {
+  return [...jobsListRequests(monitor), ...candidatesListRequests(monitor)];
+}
 
 /** `GET /v1/roles`, which the Roles page calls. */
 function rolesUrl(app: AppDriver): string {
@@ -111,7 +122,7 @@ test.describe("Workspace and settings routes", () => {
 
       await expectRouteShell(app, route);
       await expectNoDemoContent(page);
-      await app.expectGlobalCriteria(route.headingKey, { apiRequests: jobsListRequests(app.monitor) });
+      await app.expectGlobalCriteria(route.headingKey, { apiRequests: listRequests(app.monitor) });
       await blurAndScreenshot(page, route.key, testInfo.project.name, (name) => testInfo.outputPath(name));
     });
   }
@@ -125,7 +136,7 @@ test.describe("Workspace and settings routes", () => {
       await expect(page).toHaveURL(route.path);
       await expectRouteShell(app, route);
       await expectNoDemoContent(page);
-      await app.expectGlobalCriteria(route.headingKey, { apiRequests: jobsListRequests(app.monitor) });
+      await app.expectGlobalCriteria(route.headingKey, { apiRequests: listRequests(app.monitor) });
     }
 
     // The Settings link lands on the first settings page.
@@ -133,7 +144,7 @@ test.describe("Workspace and settings routes", () => {
     await expect(page).toHaveURL("/settings/team");
     await expectTeamPage(app);
     await app.expectGlobalCriteria("nav.settingsTeam", {
-      apiRequests: [...teamUrls(app), ...jobsListRequests(app.monitor)],
+      apiRequests: [...teamUrls(app), ...listRequests(app.monitor)],
     });
   });
 
@@ -198,7 +209,7 @@ test.describe("Command palette", () => {
     const items = palette.locator('[data-testid^="command-item-"]');
     // Overview, the other workspace routes, and every settings page.
     await expect(items).toHaveCount(WORKSPACE_ROUTES.length + 1 + SETTINGS_PAGES.length);
-    await app.expectGlobalCriteria("nav.jobs", { apiRequests: jobsListRequests(app.monitor) });
+    await app.expectGlobalCriteria("nav.jobs", { apiRequests: listRequests(app.monitor) });
     await page.screenshot({ path: testInfo.outputPath(`command-palette-${testInfo.project.name}.png`) });
 
     // Part of the route name in the active locale narrows the list to that route.
@@ -244,7 +255,7 @@ test.describe("Command palette", () => {
     await expect(page.getByTestId("command-palette-empty")).toHaveText(app.t("shell.commandPalette.empty"));
     await expect(items).toHaveCount(0);
     await app.expectGlobalCriteria("nav.settingsRoles", {
-      apiRequests: [rolesUrl(app), ...jobsListRequests(app.monitor)],
+      apiRequests: [rolesUrl(app), ...listRequests(app.monitor)],
     });
   });
 

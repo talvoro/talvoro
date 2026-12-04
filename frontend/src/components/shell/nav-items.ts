@@ -8,6 +8,7 @@ import {
   Inbox,
   KanbanSquare,
   LayoutGrid,
+  LockKeyhole,
   Settings,
   ShieldCheck,
   Users,
@@ -28,7 +29,8 @@ type NavLabelKey = `nav.${
   | "settingsTeam"
   | "settingsBusinessUnits"
   | "settingsRoles"
-  | "settingsAi"}`;
+  | "settingsAi"
+  | "settingsPrivacy"}`;
 
 export type NavItem = {
   /** Translation key of the label and of the page heading (spec section 4). */
@@ -113,5 +115,12 @@ export const SETTINGS_SUB_NAV: readonly NavItem[] = [
     testId: "nav-settings-ai",
     icon: Cpu,
     access: { org: "llm_credentials.manage" },
+  },
+  {
+    labelKey: "nav.settingsPrivacy",
+    to: "/settings/privacy",
+    testId: "nav-settings-privacy",
+    icon: LockKeyhole,
+    access: { org: "privacy.read" },
   },
 ];

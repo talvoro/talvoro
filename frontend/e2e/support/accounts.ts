@@ -48,3 +48,20 @@ export function otherAccountFor(projectName: string): BootstrapAccount {
     password: E2E_PASSWORD,
   };
 }
+
+/**
+ * The owner of an organization for the Enterprise Edition scenarios of a project
+ * (`e2e-pt-br-dark-ee`), served by the Enterprise API (`editions.ts`). It lives in the same test
+ * database as the others; only the scenarios that sign in through the Enterprise origin use it.
+ */
+export function enterpriseAccountFor(projectName: string): BootstrapAccount {
+  const account = accountFor(projectName);
+  const slug = `${account.organizationSlug}-ee`;
+  return {
+    organizationSlug: slug,
+    organizationName: `Initech Staffing ${projectName}`,
+    email: `owner@${slug}.example.com`,
+    displayName: "Katherine Johnson",
+    password: E2E_PASSWORD,
+  };
+}
