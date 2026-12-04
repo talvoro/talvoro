@@ -187,7 +187,7 @@ Erasure deletes the candidate's payloads. The chained rows stay unchanged and st
 | `resolution` | text, nullable | `confirmed`, `changed`, or `not_applicable` for review requests. |
 | `response` | text, nullable | Staff's answer to the candidate, 1 to 4,000 characters. Erased by anonymization. |
 | `resolved_by` | uuid, nullable | The user who resolved it. |
-| `requested_by` | text | `candidate` or `staff`. |
+| `requested_by` | text | `candidate`, `staff`, or `system` (the retention sweeper's erasure of a candidate whose retention ended, S7). |
 | `due_at` | timestamptz | Creation time plus the effective profile's deadline for that right (§6.2). |
 | `execute_after` | timestamptz, nullable | For `scheduled` erasures: the end of the legal hold. |
 | `created_at`, `completed_at` | timestamptz | |

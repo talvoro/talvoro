@@ -263,7 +263,9 @@ export interface paths {
         /**
          * Update a business unit.
          * @description Needs `business_units.manage`. Any field may change; missing fields keep their values. A
-         *     country change recomputes the retention date of the unit's candidates.
+         *     change of the country or of `retention_days` recomputes the retention date of the unit's
+         *     candidates; a change of `retention_days` writes `business_unit.retention_changed` to the
+         *     compliance audit trail.
          */
         patch: operations["updateBusinessUnit"];
         trace?: never;
@@ -341,6 +343,30 @@ export interface paths {
          *     (`410`).
          */
         patch: operations["updateCandidate"];
+        trace?: never;
+    };
+    "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/erasure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Erase a candidate's personal data.
+         * @description Needs `privacy.manage`, which only owner and admin users hold: no API key can erase. Without
+         *     a legal hold, the candidate's personal data is erased at once (`completed`); under one, every
+         *     consent is withdrawn at once and the erasure is `scheduled` for the end of the hold. Erasing
+         *     again returns the same receipt. The candidate row stays, without personal data, so counts do
+         *     not change.
+         */
+        post: operations["eraseCandidate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/export": {
@@ -859,6 +885,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/portal/erasure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Erase the signed-in candidate's personal data.
+         * @description Needs a portal session opened in the last 15 minutes (`403 recent-sign-in-required`
+         *     otherwise) and `Origin` equal to the public origin. Without a legal hold, the candidate's
+         *     personal data is erased at once and the receipt says `completed`; the portal session ends with
+         *     it. Under a legal hold (the US one-year record hold), every consent is withdrawn at once and
+         *     the erasure is `scheduled` for the end of the hold. Erasing again returns the same receipt.
+         */
+        post: operations["erasePortalCandidate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/portal/export": {
         parameters: {
             query?: never;
@@ -1329,6 +1379,12 @@ export interface components {
              */
             privacy_contact_email?: string | null;
             /**
+             * Format: int32
+             * @description The unit's retention after a candidate's last activity, in days, or `null` for the
+             *     Country Pack default. Each candidate's effective bounds and legal hold still apply.
+             */
+            retention_days?: number | null;
+            /**
              * @description The organization tax ID for the country (EIN, VAT number, CNPJ, …), normalized, or
              *     `null`.
              */
@@ -1721,6 +1777,35 @@ export interface components {
          * @enum {string}
          */
         EditionName: "community" | "enterprise";
+        /** @description The erasure receipt. Erasing again returns the same receipt. */
+        ErasureBody: {
+            /**
+             * Format: date-time
+             * @description When the personal data was erased; absent while the erasure is scheduled.
+             */
+            erased_at?: string | null;
+            /**
+             * Format: date-time
+             * @description When a scheduled erasure runs: the end of the legal hold. Absent otherwise.
+             */
+            execute_after?: string | null;
+            /**
+             * Format: uuid
+             * @description The erasure request in the privacy request register.
+             */
+            request_id: string;
+            status: components["schemas"]["ErasureStatusBody"];
+        };
+        /** @description The confirmation every erasure needs: erasure cannot be undone. */
+        ErasureRequest: {
+            /** @description Must be `true`. */
+            confirm: boolean;
+        };
+        /**
+         * @description Whether the erasure happened or waits for the end of a legal hold.
+         * @enum {string}
+         */
+        ErasureStatusBody: "completed" | "scheduled";
         ExportCandidate: {
             /** Format: uuid */
             business_unit_id: string;
@@ -2599,6 +2684,14 @@ export interface components {
             name?: string;
             /** @description The controller's privacy contact shown in notices; stored lowercased. `null` removes it. */
             privacy_contact_email?: string | null;
+            /**
+             * Format: int32
+             * @description The unit's retention after a candidate's last activity, in days, inside the retention
+             *     bounds of the unit's Country Pack (`422 retention_days.out_of_range` outside them).
+             *     `null` returns to the pack default. A change recomputes the retention date of the unit's
+             *     candidates and is recorded as `business_unit.retention_changed`.
+             */
+            retention_days?: number | null;
             /** @description `null` removes the tax ID. */
             tax_id?: string | null;
         };
@@ -3477,7 +3570,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Validation Failed, with the codes of `createBusinessUnit` and `privacy_contact_email.invalid`. A country change re-validates the stored tax ID. */
+            /** @description Validation Failed, with the codes of `createBusinessUnit`, `privacy_contact_email.invalid`, and `retention_days.out_of_range` (outside the retention bounds of the unit's Country Pack). A country change re-validates the stored tax ID and the stored retention setting. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3855,6 +3948,89 @@ export interface operations {
                 };
             };
             /** @description Validation Failed, with the codes of `createCandidate`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    eraseCandidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+                /** @description The candidate's ID. */
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ErasureRequest"];
+            };
+        };
+        responses: {
+            /** @description The erasure receipt. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErasureBody"];
+                };
+            };
+            /** @description Unauthenticated: no session, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller lacks `privacy.manage` (every API key does); or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no such unit or candidate in the caller's organization. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Candidate Anonymized: the candidate's personal data was erased without an erasure request. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed: `confirm` is missing or not `true` (`confirm.required`), or a field is unknown. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -5692,6 +5868,66 @@ export interface operations {
                 };
             };
             /** @description Validation Failed: a field is missing, unknown, or of the wrong type. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    erasePortalCandidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ErasureRequest"];
+            };
+        };
+        responses: {
+            /** @description The erasure receipt. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErasureBody"];
+                };
+            };
+            /** @description Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Recent Sign-In Required: the portal session was opened more than 15 minutes ago; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed: `confirm` is missing or not `true` (`confirm.required`), or a field is unknown. */
             422: {
                 headers: {
                     [name: string]: unknown;

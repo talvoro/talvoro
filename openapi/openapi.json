@@ -402,6 +402,15 @@
               "null"
             ]
           },
+          "retention_days": {
+            "description": "The unit's retention after a candidate's last activity, in days, or `null` for the\nCountry Pack default. Each candidate's effective bounds and legal hold still apply.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "tax_id": {
             "description": "The organization tax ID for the country (EIN, VAT number, CNPJ, …), normalized, or\n`null`.",
             "type": [
@@ -1438,6 +1447,62 @@
         "enum": [
           "community",
           "enterprise"
+        ],
+        "type": "string"
+      },
+      "ErasureBody": {
+        "description": "The erasure receipt. Erasing again returns the same receipt.",
+        "properties": {
+          "erased_at": {
+            "description": "When the personal data was erased; absent while the erasure is scheduled.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "execute_after": {
+            "description": "When a scheduled erasure runs: the end of the legal hold. Absent otherwise.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request_id": {
+            "description": "The erasure request in the privacy request register.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ErasureStatusBody"
+          }
+        },
+        "required": [
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ErasureRequest": {
+        "additionalProperties": false,
+        "description": "The confirmation every erasure needs: erasure cannot be undone.",
+        "properties": {
+          "confirm": {
+            "description": "Must be `true`.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "type": "object"
+      },
+      "ErasureStatusBody": {
+        "description": "Whether the erasure happened or waits for the end of a legal hold.",
+        "enum": [
+          "completed",
+          "scheduled"
         ],
         "type": "string"
       },
@@ -3765,6 +3830,15 @@
               "null"
             ]
           },
+          "retention_days": {
+            "description": "The unit's retention after a candidate's last activity, in days, inside the retention\nbounds of the unit's Country Pack (`422 retention_days.out_of_range` outside them).\n`null` returns to the pack default. A change recomputes the retention date of the unit's\ncandidates and is recorded as `business_unit.retention_changed`.",
+            "format": "int32",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "tax_id": {
             "description": "`null` removes the tax ID.",
             "type": [
@@ -4956,7 +5030,7 @@
         ]
       },
       "patch": {
-        "description": "Needs `business_units.manage`. Any field may change; missing fields keep their values. A\ncountry change recomputes the retention date of the unit's candidates.",
+        "description": "Needs `business_units.manage`. Any field may change; missing fields keep their values. A\nchange of the country or of `retention_days` recomputes the retention date of the unit's\ncandidates; a change of `retention_days` writes `business_unit.retention_changed` to the\ncompliance audit trail.",
         "operationId": "updateBusinessUnit",
         "parameters": [
           {
@@ -5039,7 +5113,7 @@
                 }
               }
             },
-            "description": "Validation Failed, with the codes of `createBusinessUnit` and `privacy_contact_email.invalid`. A country change re-validates the stored tax ID."
+            "description": "Validation Failed, with the codes of `createBusinessUnit`, `privacy_contact_email.invalid`, and `retention_days.out_of_range` (outside the retention bounds of the unit's Country Pack). A country change re-validates the stored tax ID and the stored retention setting."
           },
           "500": {
             "content": {
@@ -5561,6 +5635,120 @@
         "summary": "Update a candidate.",
         "tags": [
           "candidates"
+        ]
+      }
+    },
+    "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/erasure": {
+      "post": {
+        "description": "Needs `privacy.manage`, which only owner and admin users hold: no API key can erase. Without\na legal hold, the candidate's personal data is erased at once (`completed`); under one, every\nconsent is withdrawn at once and the erasure is `scheduled` for the end of the hold. Erasing\nagain returns the same receipt. The candidate row stays, without personal data, so counts do\nnot change.",
+        "operationId": "eraseCandidate",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The candidate's ID.",
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ErasureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErasureBody"
+                }
+              }
+            },
+            "description": "The erasure receipt."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no session, or it expired or ended."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller lacks `privacy.manage` (every API key does); or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no such unit or candidate in the caller's organization."
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Candidate Anonymized: the candidate's personal data was erased without an erasure request."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed: `confirm` is missing or not `true` (`confirm.required`), or a field is unknown."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Erase a candidate's personal data.",
+        "tags": [
+          "privacy"
         ]
       }
     },
@@ -7886,6 +8074,78 @@
           }
         },
         "summary": "Grant or withdraw consent.",
+        "tags": [
+          "portal"
+        ]
+      }
+    },
+    "/v1/portal/erasure": {
+      "post": {
+        "description": "Needs a portal session opened in the last 15 minutes (`403 recent-sign-in-required`\notherwise) and `Origin` equal to the public origin. Without a legal hold, the candidate's\npersonal data is erased at once and the receipt says `completed`; the portal session ends with\nit. Under a legal hold (the US one-year record hold), every consent is withdrawn at once and\nthe erasure is `scheduled` for the end of the hold. Erasing again returns the same receipt.",
+        "operationId": "erasePortalCandidate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ErasureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErasureBody"
+                }
+              }
+            },
+            "description": "The erasure receipt."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Recent Sign-In Required: the portal session was opened more than 15 minutes ago; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed: `confirm` is missing or not `true` (`confirm.required`), or a field is unknown."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Erase the signed-in candidate's personal data.",
         "tags": [
           "portal"
         ]
