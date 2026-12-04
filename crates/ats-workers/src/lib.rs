@@ -1,7 +1,8 @@
 //! Durable PostgreSQL background workers for Talvoro, on the Underway job queue.
 //!
-//! Workers share the API's connection pool and the `underway` schema that
-//! [`ats_core::db::migrate`] creates. They wait on PostgreSQL notifications for new tasks and stop
+//! Workers open their own connection pool, with the API pool's connection options, so the
+//! connections the job queue holds while idle never starve the API's requests; they use the
+//! `underway` schema that [`ats_core::db::migrate`] creates. They wait on PostgreSQL notifications for new tasks and stop
 //! when [`Workers::shutdown`] is called (REL-03). Inside Underway, each worker also re-checks the
 //! queue once a minute in case it missed a notification, and a scheduler loop per queue enqueues
 //! cron-scheduled tasks; Talvoro adds no polling loop of its own.
@@ -18,6 +19,7 @@ use ats_core::privacy::jobs::{
 use ats_core::storage::ObjectStore;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use underway::job::JobHandle;
 use underway::{Job, To, ZonedSchedule};
 
@@ -179,8 +181,18 @@ impl Default for WorkerSettings {
     }
 }
 
+/// The connections the started jobs hold while idle: two notification listeners per job's
+/// worker (5 jobs), and an advisory lock and a listener per scheduler of a scheduled job (2).
+pub const IDLE_CONNECTIONS: u32 = 2 * 5 + 2 * 2;
+
+/// The size of the workers' own pool: the idle connections, and as many again as the API's
+/// default pool for the tasks that run.
+pub const POOL_CONNECTIONS: u32 =
+    IDLE_CONNECTIONS + ats_core::config::DatabaseSettings::DEFAULT_MAX_CONNECTIONS;
+
 /// The running workers, one per job.
 pub struct Workers {
+    pool: PgPool,
     noop: NoopJob,
     purge_rate_windows: PurgeRateWindowsJob,
     delete_objects: DeleteObjectsJob,
@@ -229,8 +241,15 @@ impl Workers {
         .await
     }
 
-    /// [`Self::start`] with `settings`.
+    /// [`Self::start`] with `settings`. The workers connect through a pool of their own of
+    /// [`POOL_CONNECTIONS`], with `pool`'s connection options and acquire timeout; it opens
+    /// connections on first use and closes on [`Self::shutdown`].
     pub async fn start_with(pool: PgPool, settings: WorkerSettings) -> Result<Self, WorkerError> {
+        let pool = PgPoolOptions::new()
+            .max_connections(POOL_CONNECTIONS)
+            .acquire_timeout(pool.options().get_acquire_timeout())
+            .connect_lazy_with((*pool.connect_options()).clone());
+        let workers_pool = pool.clone();
         let noop = noop_job(pool.clone()).await?;
         let purge_rate_windows = purge_rate_windows_job(pool.clone(), settings.clock.clone()).await?;
         let schedule: ZonedSchedule = PURGE_RATE_WINDOWS_SCHEDULE
@@ -262,6 +281,7 @@ impl Workers {
             retention_sweep.start(),
         ];
         Ok(Self {
+            pool: workers_pool,
             noop,
             purge_rate_windows,
             delete_objects,
@@ -305,6 +325,7 @@ impl Workers {
                 first_error.get_or_insert(err);
             }
         }
+        self.pool.close().await;
         first_error.map_or(Ok(()), |err| Err(err.into()))
     }
 }

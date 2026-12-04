@@ -157,6 +157,9 @@ fn plans(
     if let Some(plans) = privacy_request_plans(method, path, own, caller, target) {
         return Some(plans);
     }
+    if let Some(plans) = erasure_plans(method, path, own, caller, target) {
+        return Some(plans);
+    }
     let under = |prefix: &str, method: &'static str, suffix: &str, body: Option<Value>| {
         foreign_ids(target)
             .into_iter()
@@ -690,6 +693,9 @@ fn portal_plans(
     if let Some(plans) = portal_privacy_request_plans(method, path, target) {
         return Some(plans);
     }
+    if let Some(plans) = portal_erasure_plans(method, path) {
+        return Some(plans);
+    }
     let email = format!("portal-{n}-{}@example.com", uuid::Uuid::new_v4().simple());
     let plans = match (method, path) {
         // A link for an address the other organization does not have: `202`, nothing changes.
@@ -751,6 +757,57 @@ fn portal_privacy_request_plans(method: &str, path: &str, target: &Tenant) -> Op
             "GET",
             format!("/v1/portal/requests/{}", target.id),
             None,
+        )],
+        _ => return None,
+    })
+}
+
+/// The erasure operations (ATS-002 S7) with a staff session: the other organization's candidate,
+/// under its unit and under a unit the caller can read, is `404` and changes nothing. The portal
+/// erasure needs a portal session (`401`).
+fn erasure_plans(
+    method: &str,
+    path: &str,
+    own: &Tenant,
+    caller: &User,
+    target: &Tenant,
+) -> Option<Vec<Plan>> {
+    let foreign_unit = target.units[0].id;
+    let foreign_id = target
+        .candidates
+        .first()
+        .map_or(target.id.as_uuid(), |candidate| candidate.id.as_uuid());
+    let confirm = Some(json!({ "confirm": true }));
+    Some(match (method, path) {
+        ("post", "/v1/portal/erasure") => vec![Plan::own("POST", path, confirm)],
+        ("post", "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/erasure") => {
+            let mut plans = vec![Plan::foreign(
+                "POST",
+                format!("/v1/business-units/{foreign_unit}/candidates/{foreign_id}/erasure"),
+                confirm.clone(),
+            )];
+            if let Some(unit) = readable_unit(own, caller) {
+                plans.push(Plan::foreign(
+                    "POST",
+                    format!("/v1/business-units/{unit}/candidates/{foreign_id}/erasure"),
+                    confirm,
+                ));
+            }
+            plans
+        }
+        _ => return None,
+    })
+}
+
+/// The portal erasure with a portal session, unconfirmed (`422`): a confirmed one would end the
+/// session that the later portal operations of the case use. Erasure through the portal is
+/// covered by its own tests.
+fn portal_erasure_plans(method: &str, path: &str) -> Option<Vec<Plan>> {
+    Some(match (method, path) {
+        ("post", "/v1/portal/erasure") => vec![Plan::own(
+            "POST",
+            path,
+            Some(json!({ "confirm": false })),
         )],
         _ => return None,
     })
