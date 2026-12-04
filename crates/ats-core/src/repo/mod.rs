@@ -17,6 +17,7 @@ pub mod business_units;
 pub(crate) mod candidate_data;
 pub mod candidates;
 pub mod invitations;
+pub mod jobs;
 pub mod llm_credentials;
 pub mod memberships;
 pub mod organizations;

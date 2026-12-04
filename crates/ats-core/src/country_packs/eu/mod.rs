@@ -19,7 +19,9 @@ mod privacy;
 use std::sync::LazyLock;
 
 use super::privacy::PrivacyProfile;
-use super::{CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject};
+use super::{
+    ContractType, CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject,
+};
 
 impl TaxIdKind {
     /// A European Union VAT identification number.
@@ -68,6 +70,40 @@ fn state(country: CountryCode) -> Option<&'static MemberState> {
     STATES.iter().find(|state| state.country == country)
 }
 
+/// The contract types of a job in a member state (job requisitions spec §6.1). A new type is one more line.
+static CONTRACT_TYPES: [ContractType; 6] = [
+    ContractType {
+        id: "permanent",
+        label: "Permanent contract",
+    },
+    ContractType {
+        id: "fixed_term",
+        label: "Fixed-term contract",
+    },
+    ContractType {
+        id: "part_time",
+        label: "Part-time contract",
+    },
+    ContractType {
+        id: "temporary_agency",
+        label: "Temporary agency work",
+    },
+    ContractType {
+        id: "freelance",
+        label: "Freelance",
+    },
+    ContractType {
+        id: "internship",
+        label: "Internship or traineeship",
+    },
+];
+
+/// The committed ISO 3166-2 subdivision list (job requisitions spec §5.5).
+const SUBDIVISIONS_FILE: &str = include_str!("subdivisions.tsv");
+
+static SUBDIVISIONS: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| super::subdivision_list("eu/subdivisions.tsv", SUBDIVISIONS_FILE, &COUNTRIES));
+
 pub(super) struct EuPack;
 
 impl CountryPack for EuPack {
@@ -81,6 +117,18 @@ impl CountryPack for EuPack {
 
     fn privacy_profile(&self, _country: CountryCode) -> PrivacyProfile {
         privacy::privacy_profile()
+    }
+
+    fn contract_types(&self, country: CountryCode) -> &'static [ContractType] {
+        if state(country).is_some() {
+            &CONTRACT_TYPES
+        } else {
+            &[]
+        }
+    }
+
+    fn subdivisions(&self, country: CountryCode) -> &'static [&'static str] {
+        super::subdivisions_in(&SUBDIVISIONS, country)
     }
 
     fn tax_id_kinds(&self, country: CountryCode) -> &'static [TaxIdKind] {

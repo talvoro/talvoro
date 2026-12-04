@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ats_core::auth::OrgRole;
 use ats_core::auth::permissions::BusinessUnitRole;
-use ats_core::ids::{BusinessUnitId, CandidateId, InvitationId, OrganizationId, UserId};
+use ats_core::ids::{
+    BusinessUnitId, CandidateId, InvitationId, JobId, JobOpeningId, OrganizationId, UserId,
+};
 use ats_core::testing;
 use proptest::prelude::*;
 use sqlx::PgPool;
@@ -40,6 +42,9 @@ pub struct TenantSpec {
     pub reset_token: bool,
     /// Candidates, by unit index (wrapping around the tenant's units), created by the first user.
     pub candidates: Vec<usize>,
+    /// Draft jobs with one opening each, by unit index (wrapping around the tenant's units),
+    /// created by the first user.
+    pub jobs: Vec<usize>,
 }
 
 pub fn org_role() -> impl Strategy<Value = OrgRole> {
@@ -69,9 +74,10 @@ pub fn tenant() -> impl Strategy<Value = TenantSpec> {
         ),
         any::<bool>(),
         prop::collection::vec(0usize..3, 0..=3),
+        prop::collection::vec(0usize..3, 0..=2),
     )
         .prop_map(
-            |(units, users, invitations, reset_token, candidates)| TenantSpec {
+            |(units, users, invitations, reset_token, candidates, jobs)| TenantSpec {
                 units: units
                     .into_iter()
                     .enumerate()
@@ -91,6 +97,7 @@ pub fn tenant() -> impl Strategy<Value = TenantSpec> {
                     .collect(),
                 reset_token,
                 candidates,
+                jobs,
             },
         )
 }
@@ -124,6 +131,13 @@ pub struct Candidate {
 }
 
 #[derive(Debug, Clone)]
+pub struct Job {
+    pub id: JobId,
+    pub unit: BusinessUnitId,
+    pub opening: JobOpeningId,
+}
+
+#[derive(Debug, Clone)]
 pub struct Tenant {
     pub id: OrganizationId,
     pub slug: String,
@@ -131,6 +145,7 @@ pub struct Tenant {
     pub users: Vec<User>,
     pub invitations: Vec<Invitation>,
     pub candidates: Vec<Candidate>,
+    pub jobs: Vec<Job>,
 }
 
 impl Tenant {
@@ -141,6 +156,8 @@ impl Tenant {
         ids.extend(self.users.iter().map(|user| user.id.to_string()));
         ids.extend(self.invitations.iter().map(|i| i.id.to_string()));
         ids.extend(self.candidates.iter().map(|c| c.id.to_string()));
+        ids.extend(self.jobs.iter().map(|j| j.id.to_string()));
+        ids.extend(self.jobs.iter().map(|j| j.opening.to_string()));
         ids
     }
 }
@@ -242,6 +259,24 @@ pub async fn create(pool: &PgPool, spec: &TenantSpec) -> Tenant {
             unit,
         });
     }
+    let mut jobs = Vec::new();
+    for (n, &index) in spec.jobs.iter().enumerate() {
+        let unit = units[index % units.len()].id;
+        let (job, opening) = ats_core::jobs::testing::insert_job(
+            pool,
+            id,
+            unit,
+            users[0].id,
+            &format!("Job {n}"),
+            now,
+        )
+        .await;
+        jobs.push(Job {
+            id: job,
+            unit,
+            opening,
+        });
+    }
     Tenant {
         id,
         slug,
@@ -249,5 +284,6 @@ pub async fn create(pool: &PgPool, spec: &TenantSpec) -> Tenant {
         users,
         invitations,
         candidates,
+        jobs,
     }
 }

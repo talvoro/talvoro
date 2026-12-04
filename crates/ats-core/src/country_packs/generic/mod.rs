@@ -10,7 +10,8 @@ use std::sync::LazyLock;
 
 use super::privacy::PrivacyProfile;
 use super::{
-    CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject, dedicated_packs,
+    ContractType, CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject,
+    dedicated_packs,
 };
 
 impl TaxIdKind {
@@ -34,6 +35,31 @@ static COUNTRIES: LazyLock<Vec<CountryCode>> = LazyLock::new(|| {
         .collect()
 });
 
+/// The contract types of a job in a country without a dedicated pack (job requisitions spec
+/// §6.1). A new type is one more line.
+static CONTRACT_TYPES: [ContractType; 5] = [
+    ContractType {
+        id: "full_time",
+        label: "Full-time",
+    },
+    ContractType {
+        id: "part_time",
+        label: "Part-time",
+    },
+    ContractType {
+        id: "temporary",
+        label: "Temporary",
+    },
+    ContractType {
+        id: "contractor",
+        label: "Contractor",
+    },
+    ContractType {
+        id: "internship",
+        label: "Internship",
+    },
+];
+
 pub(super) struct GenericPack;
 
 impl CountryPack for GenericPack {
@@ -47,6 +73,14 @@ impl CountryPack for GenericPack {
 
     fn privacy_profile(&self, _country: CountryCode) -> PrivacyProfile {
         privacy::privacy_profile()
+    }
+
+    fn contract_types(&self, country: CountryCode) -> &'static [ContractType] {
+        if COUNTRIES.contains(&country) {
+            &CONTRACT_TYPES
+        } else {
+            &[]
+        }
     }
 
     fn tax_id_kinds(&self, country: CountryCode) -> &'static [TaxIdKind] {

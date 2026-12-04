@@ -87,6 +87,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Session**: a server-side sign-in record referenced by the `__Host-talvoro_session` cookie; it ends on sign-out, deactivation, password change or reset, idle timeout, or absolute timeout.
 - **API key**: an organization credential (`tlv_<key_id>_<secret>`) with one grant, used as a Bearer token. Shown once.
 - **Grant**: what an API key may do: organization-wide `admin`, or one business unit role in one unit.
+- **Organization lock**: the row lock on the caller's organization that team writes take so that a role or pending-invitation check and the write it guards are atomic. No email is sent while it is held.
 - **Login throttling**: the per-(slug, email) and per-IP limits on failed sign-in attempts.
 - **Edition**: Community (the `ats-api` binary) or Enterprise (the `talvoro-ee` binary of `crates/ats-ee`), reported as `edition` in `Me` and, before sign-in, by `GET /v1/edition`.
 - **Invitation**: a single-use, 7-day link that lets a person create their account with a preset role and memberships.

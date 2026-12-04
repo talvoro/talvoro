@@ -221,6 +221,74 @@ fn plans(
         }
         plans
     };
+    // Every foreign ID a job route could be given: those of [`foreign_ids`], and the target's
+    // jobs and openings.
+    let foreign_job_ids = || {
+        let mut ids = foreign_ids(target);
+        ids.extend(target.jobs.iter().map(|j| j.id.to_string()));
+        ids.extend(target.jobs.iter().map(|j| j.opening.to_string()));
+        ids
+    };
+    let per_foreign_job_unit = |method: &'static str, suffix: &str, body: Option<Value>| {
+        foreign_job_ids()
+            .into_iter()
+            .map(|id| {
+                Plan::foreign(
+                    method,
+                    format!("/v1/business-units/{id}{suffix}"),
+                    body.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // A job addressed by its ID: under every foreign ID as the unit (with a foreign job, or the
+    // organization's ID in its place); under a unit the caller can read, every foreign ID as the
+    // job (its jobs and openings, its organization and first unit); and a job of another of the
+    // caller's own units under that unit.
+    let per_job = |method: &'static str, suffix: &str, body: Option<Value>| {
+        let job = target
+            .jobs
+            .first()
+            .map(|j| j.id.to_string())
+            .unwrap_or_else(|| target.id.to_string());
+        let mut plans: Vec<Plan> = foreign_job_ids()
+            .into_iter()
+            .map(|unit| {
+                Plan::foreign(
+                    method,
+                    format!("/v1/business-units/{unit}/jobs/{job}{suffix}"),
+                    body.clone(),
+                )
+            })
+            .collect();
+        if let Some(readable) = readable_unit(own, caller) {
+            let mut ids: Vec<String> = target.jobs.iter().map(|j| j.id.to_string()).collect();
+            ids.extend(target.jobs.iter().map(|j| j.opening.to_string()));
+            ids.push(target.id.to_string());
+            ids.push(target.units[0].id.to_string());
+            plans.extend(ids.into_iter().map(|id| {
+                Plan::foreign(
+                    method,
+                    format!("/v1/business-units/{readable}/jobs/{id}{suffix}"),
+                    body.clone(),
+                )
+            }));
+            plans.extend(
+                own.jobs
+                    .iter()
+                    .filter(|j| j.unit != readable)
+                    .take(1)
+                    .map(|j| {
+                        Plan::foreign(
+                            method,
+                            format!("/v1/business-units/{readable}/jobs/{}{suffix}", j.id),
+                            body.clone(),
+                        )
+                    }),
+            );
+        }
+        plans
+    };
     let plans = match (method, path) {
         ("get", "/healthz") => vec![Plan::own("GET", "/healthz", None)],
         ("get", "/readyz") => vec![Plan::own("GET", "/readyz", None)],
@@ -228,6 +296,9 @@ fn plans(
         ("get", "/v1/countries") => vec![Plan::own("GET", "/v1/countries", None)],
         ("get", "/v1/countries/{country_code}/privacy-profile") => {
             vec![Plan::own("GET", "/v1/countries/DE/privacy-profile", None)]
+        }
+        ("get", "/v1/countries/{country_code}/job-profile") => {
+            vec![Plan::own("GET", "/v1/countries/DE/job-profile", None)]
         }
         ("get", "/v1/files/{token}") => {
             vec![Plan::own("GET", format!("/v1/files/{}", target.id), None)]
@@ -303,6 +374,60 @@ fn plans(
                 "PATCH",
                 Some(json!({ "full_name": "Taken Over", "country_code": "US" })),
             )
+        }
+        // Jobs (job requisitions spec §7.1, ATS-003 S1 AC 10): every foreign ID, a foreign job
+        // and opening among them, as the unit; and under a unit the caller can read, every
+        // foreign ID as the job.
+        ("get", "/v1/business-units/{business_unit_id}/jobs") => {
+            let mut plans = per_foreign_job_unit("GET", "/jobs", None);
+            plans.push(Plan::foreign(
+                "GET",
+                format!(
+                    "/v1/business-units/{}/jobs?status=draft&limit=100",
+                    target.units[0].id
+                ),
+                None,
+            ));
+            plans
+        }
+        ("post", "/v1/business-units/{business_unit_id}/jobs") => {
+            let body = json!({ "title": "Taken Over", "location_country_code": "BR" });
+            let mut plans = per_foreign_job_unit("POST", "/jobs", Some(body));
+            // A foreign opening named in the body of a creation in a readable unit: it is no
+            // opening of the new job, so nothing of the other organization changes.
+            if let Some(readable) = readable_unit(own, caller) {
+                plans.extend(target.jobs.iter().take(1).map(|job| {
+                    Plan::own(
+                        "POST",
+                        format!("/v1/business-units/{readable}/jobs"),
+                        Some(json!({ "title": "Mine", "openings": [{ "id": job.opening }] })),
+                    )
+                }));
+            }
+            plans
+        }
+        ("get", "/v1/business-units/{business_unit_id}/jobs/{job_id}") => per_job("GET", "", None),
+        ("patch", "/v1/business-units/{business_unit_id}/jobs/{job_id}") => per_job(
+            "PATCH",
+            "",
+            Some(json!({ "title": "Taken Over", "location_country_code": "US" })),
+        ),
+        ("put", "/v1/business-units/{business_unit_id}/jobs/{job_id}/openings") => {
+            let mut plans = per_job("PUT", "/openings", Some(json!([{}])));
+            // The caller's own job with the other organization's opening in the body: that
+            // opening is not the job's, so nothing of the other organization changes.
+            if let Some(readable) = readable_unit(own, caller) {
+                for mine in own.jobs.iter().filter(|j| j.unit == readable).take(1) {
+                    plans.extend(target.jobs.iter().take(1).map(|theirs| {
+                        Plan::own(
+                            "PUT",
+                            format!("/v1/business-units/{readable}/jobs/{}/openings", mine.id),
+                            Some(json!([{ "id": mine.opening }, { "id": theirs.opening }])),
+                        )
+                    }));
+                }
+            }
+            plans
         }
         // A wrong current password: `401`; only the login throttle (no tenant table) changes.
         ("post", "/v1/me/password") => vec![Plan::own(
@@ -980,6 +1105,8 @@ pub fn check(cases: u32) {
         "candidates",
         "invitations",
         "invitation_memberships",
+        "jobs",
+        "job_openings",
         "password_reset_tokens",
         "business_unit_memberships",
         "portal_links",
@@ -1028,6 +1155,7 @@ fn every_documented_operation_has_a_request_builder() {
             token: UNKNOWN_TOKEN.to_owned(),
         }],
         candidates: Vec::new(),
+        jobs: Vec::new(),
     };
     let (own, target) = (tenant("own"), tenant("target"));
     let missing: Vec<_> = documented_operations()
