@@ -13,9 +13,12 @@
 //! Security events (spec §4) are logged at `info` with the event name, IDs, outcome, and
 //! `trace_id`; never the key, its secret, or its name.
 
+use std::collections::BTreeMap;
+
+use ats_core::auth::UserStatus;
 use ats_core::auth::api_keys::ApiKeyToken;
 use ats_core::auth::permissions::{
-    ApiKeyGrant, AuthError, BusinessUnitRole, OrgPermission, UnitPermission,
+    ApiKeyGrant, AuthError, BusinessUnitRole, OrgPermission, Permissions, UnitPermission,
 };
 use ats_core::ids::{ApiKeyId, BusinessUnitId};
 use ats_core::repo;
@@ -337,8 +340,19 @@ pub async fn create_api_key(
     ApiJson(request): ApiJson<CreateApiKey>,
 ) -> Result<Response, ApiError> {
     let mut tx = ctx.tenant_tx().await?;
-    let requested = RequestedGrant::resolve(&ctx, &mut tx, &request.grant).await?;
+    // Preserve tenant-scoped 404s without taking the write lock for denied callers.
+    RequestedGrant::resolve(&ctx, &mut tx, &request.grant).await?;
     ctx.require(OrgPermission::ApiKeysManage)?;
+    let created_by = ctx.user_id().ok_or(ApiError::Forbidden)?;
+
+    repo::organizations::lock(&mut tx).await?;
+    let issuer = repo::users::get(&mut tx, created_by)
+        .await?
+        .filter(|issuer| issuer.status == UserStatus::Active)
+        .ok_or(ApiError::Forbidden)?;
+    Permissions::for_user(issuer.org_role, &BTreeMap::new())
+        .require(OrgPermission::ApiKeysManage)?;
+    let requested = RequestedGrant::resolve(&ctx, &mut tx, &request.grant).await?;
 
     let now = state.clock.now();
     let mut errors = Vec::new();
@@ -350,10 +364,6 @@ pub async fn create_api_key(
     let (Some(name), Some(grant), Some(expires_at)) = (name, grant, expires_at) else {
         return Err(ApiError::Validation(errors));
     };
-    // Keys never hold `api_keys.manage`, so the creator is always a signed-in user.
-    let created_by = ctx.user_id().ok_or(ApiError::Forbidden)?;
-
-    repo::organizations::lock(&mut tx).await?;
     if repo::api_keys::name_taken(&mut tx, &name).await? {
         return Err(ApiError::Conflict { detail: NAME_TAKEN });
     }
@@ -456,18 +466,13 @@ pub async fn revoke_api_key(
 ) -> Result<StatusCode, ApiError> {
     let id = ApiKeyId::from_uuid(path_id(&raw_id)?);
     let mut tx = ctx.tenant_tx().await?;
-    let key = repo::api_keys::get(&mut tx, id)
+    repo::api_keys::get(&mut tx, id)
         .await?
         .ok_or(ApiError::NotFound)?;
     ctx.require(OrgPermission::ApiKeysManage)?;
-    let already = key.revoked_at.is_some();
-    if !already {
-        repo::api_keys::revoke(&mut tx, id, state.clock.now())
-            .await?
-            .ok_or(ApiError::NotFound)?;
-    }
+    let revoked = repo::api_keys::revoke(&mut tx, id, state.clock.now()).await?;
     tx.commit().await?;
-    if !already {
+    if revoked {
         tracing::info!(
             event = "api_key.revoked",
             outcome = "success",

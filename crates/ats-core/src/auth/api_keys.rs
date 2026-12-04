@@ -26,7 +26,7 @@ use crate::auth::permissions::{ApiKeyGrant, BusinessUnitRole};
 use crate::db::DbError;
 use crate::ids::{ApiKeyId, BusinessUnitId, OrganizationId, UserId};
 use crate::repo::{from_micros, micros};
-use crate::tenancy::{SystemTx, TenantScope};
+use crate::tenancy::{SystemTx, TenantScope, TenantTx};
 
 /// The fixed prefix of every key, so secret scanners and log redaction recognize one.
 pub const PREFIX: &str = "tlv_";
@@ -213,9 +213,9 @@ WHERE organization_id = $1 AND id = $2 AND revoked_at IS NULL
 /// System scope: the principal of `presented`, the value of an `Authorization: Bearer` header,
 /// if it is a well-formed key whose row exists, whose secret matches, and that is neither
 /// revoked nor expired at `now` and holds a supported grant. Every
-/// other case is `None` so invalid and unsupported keys get the same `401`. `last_used_at` moves
-/// to `now` when it is unset or at least a minute old, including under concurrent use.
-pub async fn authenticate(
+/// other case is `None` so invalid and unsupported keys get the same `401`. This lookup
+/// writes nothing: usage is recorded only after the request accepts the principal.
+pub async fn resolve(
     pool: &PgPool,
     presented: &str,
     now: Timestamp,
@@ -258,14 +258,6 @@ pub async fn authenticate(
     }
     let api_key_id = ApiKeyId::from_uuid(row.try_get("id")?);
     let organization_id = OrganizationId::from_uuid(row.try_get("organization_id")?);
-    // PostgreSQL rechecks the predicate after a concurrent update to the key row.
-    sqlx::query(TOUCH)
-        .bind(organization_id.as_uuid())
-        .bind(api_key_id.as_uuid())
-        .bind(micros(now))
-        .bind(LAST_USED_INTERVAL.as_secs() as f64)
-        .execute(tx.conn())
-        .await?;
     tx.commit().await?;
     Ok(Some(ApiKeyPrincipal {
         scope: TenantScope::new(organization_id),
@@ -273,6 +265,38 @@ pub async fn authenticate(
         grant,
         created_by: UserId::from_uuid(row.try_get("created_by")?),
     }))
+}
+
+/// Records a use of an accepted key, at most once per minute. PostgreSQL rechecks the
+/// predicate after a concurrent update to the key row.
+pub async fn record_use(
+    pool: &PgPool,
+    key: &ApiKeyPrincipal,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    let mut tx = TenantTx::begin(pool, &key.scope).await?;
+    sqlx::query(TOUCH)
+        .bind(key.organization_id().as_uuid())
+        .bind(key.api_key_id.as_uuid())
+        .bind(micros(now))
+        .bind(LAST_USED_INTERVAL.as_secs() as f64)
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Authenticates a request where the key can be accepted immediately and records its use.
+pub async fn authenticate(
+    pool: &PgPool,
+    presented: &str,
+    now: Timestamp,
+) -> Result<Option<ApiKeyPrincipal>, DbError> {
+    let key = resolve(pool, presented, now).await?;
+    if let Some(key) = &key {
+        record_use(pool, key, now).await?;
+    }
+    Ok(key)
 }
 
 #[cfg(test)]

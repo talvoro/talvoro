@@ -4,7 +4,8 @@
 //! some external clients), users of every role, and memberships. A random principal of one
 //! organization then calls **every operation of the OpenAPI document** with IDs of another:
 //!
-//! - an operation whose path or body carries a foreign ID answers `404 not-found` and changes
+//! - an operation whose path or body carries a foreign ID answers `404 not-found` (or
+//!   `403 forbidden` when a team write fails its initial permission check) and changes
 //!   no row of any organization;
 //! - every other operation changes no row of another organization;
 //! - no response ever contains an ID of another organization (outside the `instance` member of
@@ -150,6 +151,24 @@ fn readable_unit(own: &Tenant, caller: &User) -> Option<ats_core::ids::BusinessU
 
 /// A token that names nothing.
 const UNKNOWN_TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+fn foreign_problem(method: &str, path: &str, caller: &User) -> (u16, &'static str) {
+    let team_write = matches!(
+        (method, path),
+        ("post", "/v1/invitations")
+            | ("post", "/v1/invitations/{invitation_id}/resend")
+            | ("delete", "/v1/invitations/{invitation_id}")
+            | ("patch", "/v1/users/{user_id}")
+            | ("put", "/v1/users/{user_id}/memberships")
+            | ("post", "/v1/users/{user_id}/deactivate")
+            | ("post", "/v1/users/{user_id}/reactivate")
+    );
+    if team_write && caller.role == ats_core::auth::OrgRole::Member {
+        (403, "urn:talvoro:problem:forbidden")
+    } else {
+        (404, "urn:talvoro:problem:not-found")
+    }
+}
 
 /// The requests for one documented operation, or `None` when it has no builder. `own` is the
 /// caller's organization, for operations that take a foreign ID in the body or a deeper path
@@ -679,12 +698,9 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
                 "{what}"
             );
             if plan.foreign {
-                assert_eq!(response.status, 404, "{what}");
-                assert_eq!(
-                    response.json()["type"],
-                    "urn:talvoro:problem:not-found",
-                    "{what}"
-                );
+                let (status, problem) = foreign_problem(method, &path, caller);
+                assert_eq!(response.status, status, "{what}");
+                assert_eq!(response.json()["type"], problem, "{what}");
                 assert_eq!(after, before, "a row changed: {what}");
             } else {
                 for (key, digest) in &before {
@@ -851,7 +867,7 @@ async fn run_key_case(app: &AuthApp, case: &Case, n: u32, kinds: &[usize]) {
                         &plan.uri,
                         bearer,
                         plan.body.as_ref(),
-                        false,
+                        true,
                     ),
                     &next_peer(),
                 );
@@ -868,12 +884,9 @@ async fn run_key_case(app: &AuthApp, case: &Case, n: u32, kinds: &[usize]) {
                     "{what}"
                 );
                 if plan.foreign {
-                    assert_eq!(response.status, 404, "{what}");
-                    assert_eq!(
-                        response.json()["type"],
-                        "urn:talvoro:problem:not-found",
-                        "{what}"
-                    );
+                    let (status, problem) = foreign_problem(method, &path, &caller);
+                    assert_eq!(response.status, status, "{what}");
+                    assert_eq!(response.json()["type"], problem, "{what}");
                     assert_eq!(after, before, "a row changed: {what}");
                 } else {
                     for (key, digest) in &before {

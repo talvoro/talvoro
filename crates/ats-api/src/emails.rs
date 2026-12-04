@@ -6,6 +6,7 @@
 use ats_core::email::{EmailError, EmailTag, IdempotencyKey, Mailbox, OutboundEmail};
 use ats_core::ids::{InvitationId, UserId};
 use jiff::Timestamp;
+use uuid::Uuid;
 
 use crate::error::ApiError;
 
@@ -14,7 +15,7 @@ pub struct Invitation<'a> {
     pub id: InvitationId,
     pub to: &'a str,
     pub organization_name: &'a str,
-    pub inviter_name: &'a str,
+    pub inviter_name: Option<&'a str>,
     /// `{PUBLIC_ORIGIN}/auth/accept-invitation#token=…`.
     pub link: &'a str,
     pub sent_at: Timestamp,
@@ -24,20 +25,30 @@ pub struct Invitation<'a> {
 /// The invitation email. The idempotency key is the invitation's ID with the time this link was
 /// sent: a resend is a new message with a new link.
 pub fn invitation(invitation: &Invitation<'_>) -> Result<OutboundEmail, EmailError> {
+    let organization = invitation.organization_name;
+    let (subject, introduction) = match invitation.inviter_name {
+        Some(inviter) => (
+            format!("Join {organization} on Talvoro"),
+            format!("{inviter} invited you to join {organization} on Talvoro."),
+        ),
+        None => {
+            let subject = format!("You are invited to join {organization} on Talvoro");
+            let introduction = format!("{subject}.");
+            (subject, introduction)
+        }
+    };
     let text = format!(
         "Hello,\n\n\
-         {inviter} invited you to join {organization} on Talvoro.\n\n\
+         {introduction}\n\n\
          Accept the invitation and choose your password here:\n{link}\n\n\
          This link works once and expires on {expires} (UTC). If you did not expect this \
          invitation, you can ignore this email.\n",
-        inviter = invitation.inviter_name,
-        organization = invitation.organization_name,
         link = invitation.link,
         expires = invitation.expires_at.strftime("%Y-%m-%d %H:%M"),
     );
     OutboundEmail::new(
         vec![Mailbox::new(invitation.to)?],
-        format!("Join {} on Talvoro", invitation.organization_name),
+        subject,
         text,
         IdempotencyKey::new(&format!(
             "invitation.{}.{}",
@@ -55,6 +66,7 @@ pub fn invitation(invitation: &Invitation<'_>) -> Result<OutboundEmail, EmailErr
 /// A password reset link.
 pub struct PasswordReset<'a> {
     pub user_id: UserId,
+    pub issuance_id: Uuid,
     pub to: &'a str,
     pub display_name: &'a str,
     pub organization_name: &'a str,
@@ -81,9 +93,10 @@ pub fn password_reset(reset: &PasswordReset<'_>) -> Result<OutboundEmail, EmailE
         "Reset your Talvoro password",
         text,
         IdempotencyKey::new(&format!(
-            "password-reset.{}.{}",
+            "password-reset.{}.{}.{}",
             reset.user_id,
-            reset.sent_at.as_microsecond()
+            reset.sent_at.as_microsecond(),
+            reset.issuance_id
         ))?,
     )
     .map(|email| {
@@ -114,16 +127,21 @@ mod tests {
     fn the_invitation_names_the_organization_and_carries_the_link() {
         let id = InvitationId::new();
         let sent_at: Timestamp = "2026-12-01T10:00:00Z".parse().unwrap();
-        let email = invitation(&Invitation {
+        let issuance = Invitation {
             id,
             to: "ana@example.com",
             organization_name: "Acme",
-            inviter_name: "Owner Name",
+            inviter_name: Some("Owner Name"),
             link: LINK,
             sent_at,
             expires_at: "2026-12-08T10:00:00Z".parse().unwrap(),
-        })
-        .unwrap();
+        };
+        let email = invitation(&issuance).unwrap();
+        let retry = invitation(&issuance).unwrap();
+        assert_eq!(
+            email.idempotency_key().as_str(),
+            retry.idempotency_key().as_str()
+        );
         assert_eq!(email.subject(), "Join Acme on Talvoro");
         assert!(email.text_body().contains(LINK));
         assert!(
@@ -146,6 +164,7 @@ mod tests {
         let user_id = UserId::new();
         let email = password_reset(&PasswordReset {
             user_id,
+            issuance_id: Uuid::new_v4(),
             to: "ana@example.com",
             display_name: "Ana",
             organization_name: "Acme",

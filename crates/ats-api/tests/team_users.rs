@@ -371,6 +371,15 @@ async fn memberships_are_replaced_as_a_set_with_their_rules() {
             set(json!([{ "business_unit_id": other.unit, "role": "recruiter" }])),
         )
         .await;
+    assert_problem(&foreign, 403, "forbidden");
+    let foreign = t
+        .call(
+            "PUT",
+            &uri(t.member),
+            &t.admin_token,
+            set(json!([{ "business_unit_id": other.unit, "role": "recruiter" }])),
+        )
+        .await;
     assert_problem(&foreign, 404, "not-found");
     assert_problem(
         &t.call("PUT", &uri(other.owner), &t.admin_token, set(json!([])))

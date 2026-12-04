@@ -155,12 +155,16 @@ async fn user_body(ctx: &AuthContext, tx: &mut TenantTx, id: UserId) -> Result<U
     Ok(body(user, &memberships, &ctx.visible_business_units()))
 }
 
-/// Reads the target after locking the organization, so its role cannot change between the
-/// authorization check and the write. Every team mutation uses this lock.
-async fn locked_user(tx: &mut TenantTx, raw_id: &str) -> Result<User, ApiError> {
-    let id = UserId::from_uuid(path_id(raw_id)?);
-    repo::organizations::lock(tx).await?;
+/// Finds the target in the caller's organization before taking its write lock.
+async fn find_user(tx: &mut TenantTx, id: UserId) -> Result<User, ApiError> {
     repo::users::get(tx, id).await?.ok_or(ApiError::NotFound)
+}
+
+/// Reads the target again under the organization lock, so its role cannot change between
+/// authorization and the write.
+async fn locked_user(tx: &mut TenantTx, id: UserId) -> Result<User, ApiError> {
+    repo::organizations::lock(tx).await?;
+    find_user(tx, id).await
 }
 
 /// `409` when `user` is an active owner and the organization has no other.
@@ -221,8 +225,9 @@ pub async fn list_users(
 ///
 /// The display name and the organization role. Needs `users.manage`, and `owners.manage` when
 /// the user is or becomes an owner. Promoting a member to `admin` or `owner` removes their
-/// memberships; demoting to `member` leaves them with none until they are set. An API key can
-/// change only a member user and cannot change their organization role to admin or owner.
+/// memberships; demoting to `member` leaves them with none until they are set. Only a user
+/// session can change an owner or admin, or promote a user to either role. An API key can edit
+/// a member user who remains a member.
 #[utoipa::path(
     patch,
     path = "/v1/users/{user_id}",
@@ -245,9 +250,11 @@ pub async fn update_user(
     Path(raw_id): Path<String>,
     ApiJson(request): ApiJson<UpdateUser>,
 ) -> Result<Json<UserBody>, ApiError> {
-    let mut tx = ctx.tenant_tx().await?;
-    let user = locked_user(&mut tx, &raw_id).await?;
     ctx.require(OrgPermission::UsersManage)?;
+    let id = UserId::from_uuid(path_id(&raw_id)?);
+    let mut tx = ctx.tenant_tx().await?;
+    find_user(&mut tx, id).await?;
+    let user = locked_user(&mut tx, id).await?;
     require_manage_role(&ctx, user.org_role)?;
     let new_role = request.org_role.map(org_role).unwrap_or(user.org_role);
     require_manage_role(&ctx, new_role)?;
@@ -302,9 +309,10 @@ pub async fn update_user(
 /// Replace a user's memberships.
 ///
 /// The body is the complete new set: one role per business unit. Only `member` users have
-/// memberships. Needs `users.manage`. Every business unit is looked up in the caller's
-/// organization first: a unit of another organization is `404`. An API key can change only a
-/// member user's memberships.
+/// memberships. Needs `users.manage`, and `owners.manage` for an owner. A unit outside the
+/// caller's organization returns `404` after the caller's team permission is checked. A user
+/// session must have permission to manage the target's role. An API key can change a member
+/// user's memberships.
 #[utoipa::path(
     put,
     path = "/v1/users/{user_id}/memberships",
@@ -315,7 +323,7 @@ pub async fn update_user(
     responses(
         (status = 200, description = "The user with the new memberships.", body = UserBody),
         (status = 401, description = "Unauthenticated: no session, or it expired or ended.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Forbidden: the role lacks `users.manage` or an API key attempts to manage a non-member role; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner, or an API key attempts to manage a non-member role; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not Found: the user or a business unit is not in the caller's organization.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation Failed. Codes: `memberships.not_member` (an owner or admin), `memberships.duplicate_unit`, `memberships.archived_unit`, `memberships.client_reviewer_not_external`; or the body is not an array of memberships.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
@@ -327,17 +335,17 @@ pub async fn replace_user_memberships(
     Path(raw_id): Path<String>,
     ApiJson(request): ApiJson<Vec<MembershipBody>>,
 ) -> Result<Json<UserBody>, ApiError> {
-    let mut tx = ctx.tenant_tx().await?;
-    let user = locked_user(&mut tx, &raw_id).await?;
-    let memberships = resolve_memberships(&mut tx, &request).await?;
     ctx.require(OrgPermission::UsersManage)?;
+    let id = UserId::from_uuid(path_id(&raw_id)?);
+    let mut tx = ctx.tenant_tx().await?;
+    find_user(&mut tx, id).await?;
+    resolve_memberships(&mut tx, &request).await?;
+    let user = locked_user(&mut tx, id).await?;
+    require_manage_role(&ctx, user.org_role)?;
     if user.org_role != OrgRole::Member {
-        return if ctx.api_key_id().is_some() {
-            Err(ApiError::Forbidden)
-        } else {
-            Err(ApiError::Validation(vec![non_member_memberships("")]))
-        };
+        return Err(ApiError::Validation(vec![non_member_memberships("")]));
     }
+    let memberships = resolve_memberships(&mut tx, &request).await?;
     memberships.check_edition(state.extensions.edition)?;
     let memberships = memberships
         .validate(user.org_role, state.extensions.edition, "")
@@ -363,7 +371,8 @@ pub async fn replace_user_memberships(
 ///
 /// The user can no longer sign in, and every session of theirs ends before the response is
 /// sent. Needs `users.manage`, and `owners.manage` for an owner. Nobody deactivates themselves,
-/// and the last active owner stays. An API key can deactivate only a member user.
+/// and the last active owner stays. Only a user session can deactivate an owner or admin.
+/// An API key can deactivate a member user.
 #[utoipa::path(
     post,
     path = "/v1/users/{user_id}/deactivate",
@@ -383,9 +392,11 @@ pub async fn deactivate_user(
     ctx: AuthContext,
     Path(raw_id): Path<String>,
 ) -> Result<Json<UserBody>, ApiError> {
-    let mut tx = ctx.tenant_tx().await?;
-    let user = locked_user(&mut tx, &raw_id).await?;
     ctx.require(OrgPermission::UsersManage)?;
+    let id = UserId::from_uuid(path_id(&raw_id)?);
+    let mut tx = ctx.tenant_tx().await?;
+    find_user(&mut tx, id).await?;
+    let user = locked_user(&mut tx, id).await?;
     require_manage_role(&ctx, user.org_role)?;
     if ctx.user_id() == Some(user.id) {
         return Err(ApiError::Conflict {
@@ -414,7 +425,8 @@ pub async fn deactivate_user(
 /// Reactivate a user.
 ///
 /// The user can sign in again with their password. Needs `users.manage`, and `owners.manage`
-/// for an owner. An API key can reactivate only a member user.
+/// for an owner. Only a user session can reactivate an owner or admin. An API key can
+/// reactivate a member user.
 #[utoipa::path(
     post,
     path = "/v1/users/{user_id}/reactivate",
@@ -433,9 +445,11 @@ pub async fn reactivate_user(
     ctx: AuthContext,
     Path(raw_id): Path<String>,
 ) -> Result<Json<UserBody>, ApiError> {
-    let mut tx = ctx.tenant_tx().await?;
-    let user = locked_user(&mut tx, &raw_id).await?;
     ctx.require(OrgPermission::UsersManage)?;
+    let id = UserId::from_uuid(path_id(&raw_id)?);
+    let mut tx = ctx.tenant_tx().await?;
+    find_user(&mut tx, id).await?;
+    let user = locked_user(&mut tx, id).await?;
     require_manage_role(&ctx, user.org_role)?;
     repo::users::set_status(&mut tx, user.id, UserStatus::Active).await?;
     let updated = user_body(&ctx, &mut tx, user.id).await?;

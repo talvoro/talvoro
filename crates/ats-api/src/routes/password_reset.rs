@@ -169,6 +169,7 @@ pub async fn request_password_reset(
         let url = link.token.link(&origin, RESET_PATH);
         let sent = match emails::password_reset(&emails::PasswordReset {
             user_id: link.user_id,
+            issuance_id: link.issuance_id,
             to: &link.email,
             display_name: &link.display_name,
             organization_name: &link.organization_name,
@@ -258,7 +259,7 @@ pub async fn confirm_password_reset(
 ///
 /// Needs the current password; a wrong one counts toward the sign-in limits of the user's
 /// organization and email, and of the client address. Every other session of the user ends;
-/// this one stays.
+/// this one stays. Only a user session can change its account password.
 #[utoipa::path(
     post,
     path = "/v1/me/password",
@@ -268,7 +269,7 @@ pub async fn confirm_password_reset(
     responses(
         (status = 204, description = "The password is changed; every other session of the user has ended."),
         (status = 401, description = "Unauthenticated: no session, or it expired or ended; or Invalid Credentials: the current password is wrong.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the caller is an API key. CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation Failed. Codes: `new_password.too_short`, `new_password.too_long`, `new_password.equals_email`; or a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
         (
             status = 429,

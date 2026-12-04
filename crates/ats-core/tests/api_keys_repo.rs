@@ -114,24 +114,28 @@ async fn every_key_query_filters_on_the_transactions_organization() {
             .await
             .unwrap()
     );
-    // Revoking another organization's key changes nothing and finds nothing.
+    // Revoking another organization's key changes nothing.
     assert!(
-        repo::api_keys::revoke(&mut tx, b_key.id, later(1))
+        !repo::api_keys::revoke(&mut tx, b_key.id, later(1))
             .await
             .unwrap()
-            .is_none()
     );
-    let revoked = repo::api_keys::revoke(&mut tx, a_key.id, later(1))
+    assert!(
+        repo::api_keys::revoke(&mut tx, a_key.id, later(1))
+            .await
+            .unwrap()
+    );
+    // A second revocation keeps the first time.
+    assert!(
+        !repo::api_keys::revoke(&mut tx, a_key.id, later(2))
+            .await
+            .unwrap()
+    );
+    let revoked = repo::api_keys::get(&mut tx, a_key.id)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(revoked.revoked_at, Some(later(1)));
-    // A second revocation keeps the first time.
-    let again = repo::api_keys::revoke(&mut tx, a_key.id, later(2))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(again.revoked_at, Some(later(1)));
     tx.commit().await.unwrap();
 
     let mut tx = testing::tenant_tx(&pool, b).await;

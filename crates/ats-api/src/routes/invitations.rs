@@ -24,7 +24,7 @@ use axum::http::header::{CACHE_CONTROL, SET_COOKIE};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -196,15 +196,21 @@ async fn send_invitation(
     let organization = repo::organizations::current(tx)
         .await?
         .ok_or(ApiError::Unauthenticated)?;
-    let inviter = repo::users::get(tx, caller_id(ctx))
-        .await?
-        .ok_or(ApiError::Unauthenticated)?;
+    let inviter = match ctx.user_id() {
+        Some(id) => Some(
+            repo::users::get(tx, id)
+                .await?
+                .ok_or(ApiError::Unauthenticated)?
+                .display_name,
+        ),
+        None => None,
+    };
     let link = token.link(origin, ACCEPT_PATH);
     let email = emails::invitation(&emails::Invitation {
         id: invitation.id,
         to: &invitation.email,
         organization_name: &organization.name,
-        inviter_name: &inviter.display_name,
+        inviter_name: inviter.as_deref(),
         link: &link,
         sent_at: invitation.sent_at,
         expires_at: invitation.expires_at,
@@ -214,19 +220,18 @@ async fn send_invitation(
     Ok(())
 }
 
-/// Loads a pending invitation of the caller's organization (`404` otherwise), then checks
-/// `users.manage`, and `owners.manage` for an owner invitation (`403`).
+/// Checks team permissions and resolves a pending invitation of the caller's organization.
 async fn managed_invitation(
     ctx: &AuthContext,
     tx: &mut TenantTx,
     raw_id: &str,
 ) -> Result<Invitation, ApiError> {
+    ctx.require(OrgPermission::UsersManage)?;
     let id = InvitationId::from_uuid(path_id(raw_id)?);
     let invitation = repo::invitations::get(tx, id)
         .await?
         .filter(Invitation::is_pending)
         .ok_or(ApiError::NotFound)?;
-    ctx.require(OrgPermission::UsersManage)?;
     require_manage_role(ctx, invitation.org_role)?;
     Ok(invitation)
 }
@@ -235,8 +240,9 @@ async fn managed_invitation(
 ///
 /// Sends an email with a link that is valid for 7 days. A pending invitation to the same address
 /// is replaced. Needs `users.manage`, and `owners.manage` to invite an owner or to replace an
-/// owner's invitation. An API key can create or replace only member invitations. Every business
-/// unit is looked up in the caller's organization first: a unit of another organization is `404`.
+/// owner's invitation. Only a user session can issue or replace an owner or admin invitation.
+/// API keys can issue or replace member invitations. A unit outside the caller's organization
+/// returns `404` after the caller's team permission is checked.
 #[utoipa::path(
     post,
     path = "/v1/invitations",
@@ -260,10 +266,10 @@ pub async fn create_invitation(
     ctx: AuthContext,
     ApiJson(request): ApiJson<CreateInvitation>,
 ) -> Result<(StatusCode, Json<InvitationBody>), ApiError> {
+    ctx.require(OrgPermission::UsersManage)?;
     let mut tx = ctx.tenant_tx().await?;
     let memberships = resolve_memberships(&mut tx, &request.memberships).await?;
     let role = org_role(request.org_role);
-    ctx.require(OrgPermission::UsersManage)?;
     require_manage_role(&ctx, role)?;
     memberships.check_edition(state.extensions.edition)?;
     let mut errors = Vec::new();
@@ -285,13 +291,10 @@ pub async fn create_invitation(
         return Err(ApiError::Validation(errors));
     };
     repo::organizations::lock(&mut tx).await?;
-    // Replacing a pending invitation revokes it, so both roles must be manageable.
-    if let Some(pending) = repo::invitations::list_pending(&mut tx)
-        .await?
-        .into_iter()
-        .find(|pending| pending.email == email)
-    {
-        require_manage_role(&ctx, pending.org_role)?;
+    // The same pending row is used for authorization, replacement, and audit attribution.
+    let pending = repo::invitations::pending_for_email(&mut tx, &email).await?;
+    if let Some((_, role)) = pending {
+        require_manage_role(&ctx, role)?;
     }
     mail_setup(&state)?;
     if repo::users::email_taken(&mut tx, &email).await? {
@@ -300,6 +303,12 @@ pub async fn create_invitation(
         });
     }
     let now = state.clock.now();
+    let replaced_id = match pending {
+        Some((id, _)) => repo::invitations::revoke(&mut tx, id, now)
+            .await?
+            .then_some(id),
+        None => None,
+    };
     let token = LinkToken::generate();
     let invitation = repo::invitations::create(
         &mut tx,
@@ -324,6 +333,7 @@ pub async fn create_invitation(
         user_id = ctx.user_id().map(tracing::field::display),
         api_key_id = ctx.api_key_id().map(tracing::field::display),
         invitation_id = %invitation.id,
+        replaced_invitation_id = replaced_id.map(tracing::field::display),
         org_role = role.as_str(),
         trace_id = trace_id(&request_id),
         "security event"
@@ -363,8 +373,8 @@ pub async fn list_invitations(
 /// Resend an invitation.
 ///
 /// Sends a new link, valid for 7 days from now; the previous link stops working. Needs
-/// `users.manage`, and `owners.manage` for an owner invitation. An API key can resend only a
-/// member invitation.
+/// `users.manage`, and `owners.manage` for an owner invitation. Only a user session can
+/// resend an owner or admin invitation. An API key can resend a member invitation.
 #[utoipa::path(
     post,
     path = "/v1/invitations/{invitation_id}/resend",
@@ -387,16 +397,24 @@ pub async fn resend_invitation(
     Path(raw_id): Path<String>,
 ) -> Result<Json<InvitationBody>, ApiError> {
     let mut tx = ctx.tenant_tx().await?;
-    let current = managed_invitation(&ctx, &mut tx, &raw_id).await?;
+    managed_invitation(&ctx, &mut tx, &raw_id).await?;
     mail_setup(&state)?;
+    repo::organizations::lock(&mut tx).await?;
+    let current = managed_invitation(&ctx, &mut tx, &raw_id).await?;
     let now = state.clock.now();
+    // Every resend needs its own delivery identity even when the clock has not moved.
+    let sent_at = now.max(
+        current
+            .sent_at
+            .saturating_add(SignedDuration::from_micros(1)),
+    );
     let token = LinkToken::generate();
     let invitation = repo::invitations::resend(
         &mut tx,
         current.id,
         token.hash(),
-        now,
-        invitations::expiry(now),
+        sent_at,
+        invitations::expiry(sent_at),
     )
     .await?
     .ok_or(ApiError::NotFound)?;
@@ -418,7 +436,8 @@ pub async fn resend_invitation(
 /// Revoke an invitation.
 ///
 /// Its link stops working at once. Needs `users.manage`, and `owners.manage` for an owner
-/// invitation. An API key can revoke only a member invitation.
+/// invitation. Only a user session can revoke an owner or admin invitation. An API key can
+/// revoke a member invitation.
 #[utoipa::path(
     delete,
     path = "/v1/invitations/{invitation_id}",

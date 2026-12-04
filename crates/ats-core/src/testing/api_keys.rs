@@ -4,8 +4,8 @@ use jiff::Timestamp;
 use sqlx::PgPool;
 
 use crate::auth::api_keys::ApiKeyToken;
-use crate::auth::permissions::ApiKeyGrant;
-use crate::ids::{ApiKeyId, OrganizationId, UserId};
+use crate::auth::permissions::{ApiKeyGrant, BusinessUnitRole};
+use crate::ids::{ApiKeyId, BusinessUnitId, OrganizationId, UserId};
 use crate::repo;
 use crate::repo::api_keys::NewApiKey;
 use crate::tenancy::{TenantScope, TenantTx};
@@ -69,4 +69,60 @@ pub async fn stored_columns(tx: &mut TenantTx) -> Vec<(String, Vec<u8>, String)>
     .fetch_all(tx.conn())
     .await
     .expect("read api_keys")
+}
+
+/// Stores a unit-scoped admin and an unscoped recruiter in an isolated test database. This
+/// deliberately removes the database pairing constraint to exercise the authenticator's
+/// independent checks on rows left by an incompatible schema.
+pub async fn keys_with_inconsistent_grants(
+    pool: &PgPool,
+    organization_id: OrganizationId,
+    owner: UserId,
+    unit: BusinessUnitId,
+    now: Timestamp,
+) -> [StoredKey; 2] {
+    let admin = insert_api_key(
+        pool,
+        organization_id,
+        owner,
+        "Inconsistent admin",
+        ApiKeyGrant::OrganizationAdmin,
+        now,
+        None,
+    )
+    .await;
+    let recruiter = insert_api_key(
+        pool,
+        organization_id,
+        owner,
+        "Inconsistent recruiter",
+        ApiKeyGrant::BusinessUnit {
+            business_unit_id: unit,
+            role: BusinessUnitRole::Recruiter,
+        },
+        now,
+        None,
+    )
+    .await;
+    let mut tx = TenantTx::begin(pool, &TenantScope::new(organization_id))
+        .await
+        .expect("begin");
+    sqlx::query("ALTER TABLE api_keys DROP CONSTRAINT api_keys_check")
+        .execute(tx.conn())
+        .await
+        .expect("allow inconsistent grants in this test database");
+    let result = sqlx::query(
+        "UPDATE api_keys SET business_unit_id = CASE WHEN id = $2 THEN $4 ELSE NULL END
+         WHERE organization_id = $1 AND id IN ($2, $3)",
+    )
+    .bind(organization_id.as_uuid())
+    .bind(admin.id.as_uuid())
+    .bind(recruiter.id.as_uuid())
+    .bind(unit.as_uuid())
+    .execute(tx.conn())
+    .await
+    .expect("store inconsistent grants");
+    assert_eq!(result.rows_affected(), 2);
+    tx.commit().await.expect("commit");
+    [admin, recruiter]
 }

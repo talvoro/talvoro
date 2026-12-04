@@ -451,8 +451,11 @@ async fn inviting_follows_the_role_rules_and_reports_every_error() {
         403,
         "forbidden",
     );
-    // A unit of another organization is not found, whoever asks.
-    for token in [&acme.owner_token, &recruiter_token] {
+    // Resolve units only after the caller passes the team permission check.
+    for (token, status, problem) in [
+        (&acme.owner_token, 404, "not-found"),
+        (&recruiter_token, 403, "forbidden"),
+    ] {
         assert_problem(
             &invite(
                 &app,
@@ -462,8 +465,8 @@ async fn inviting_follows_the_role_rules_and_reports_every_error() {
                 json!([{ "business_unit_id": other.unit, "role": "recruiter" }]),
             )
             .await,
-            404,
-            "not-found",
+            status,
+            problem,
         );
     }
     // An address of an existing user, in any case, is a conflict.

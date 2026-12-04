@@ -173,3 +173,61 @@ pub fn error_codes(response: &TestResponse) -> Vec<String> {
         .map(|error| error["code"].as_str().unwrap_or("-").to_owned())
         .collect()
 }
+
+/// A provider that accepts a delivery key once and returns the original receipt on a retry.
+#[derive(Default)]
+pub struct IdempotentEmailSender {
+    deliveries: Mutex<Vec<(OutboundEmail, SentEmail)>>,
+}
+
+impl IdempotentEmailSender {
+    pub fn deliveries(&self) -> Vec<OutboundEmail> {
+        self.deliveries
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(email, _)| email.clone())
+            .collect()
+    }
+}
+
+impl EmailSender for IdempotentEmailSender {
+    fn send(&self, email: OutboundEmail) -> BoxFuture<'_, Result<SentEmail, EmailError>> {
+        Box::pin(async move {
+            let mut deliveries = self.deliveries.lock().unwrap();
+            if let Some((_, receipt)) = deliveries.iter().find(|(prior, _)| {
+                prior.idempotency_key().as_str() == email.idempotency_key().as_str()
+            }) {
+                return Ok(receipt.clone());
+            }
+            let receipt = SentEmail {
+                message_id: format!("delivery-{}@example.com", deliveries.len()),
+            };
+            deliveries.push((email, receipt.clone()));
+            Ok(receipt)
+        })
+    }
+}
+
+/// Observes the organization lock proper, so waiting on a user row or a unique index is
+/// insufficient for tests of authorization performed in the organization write transaction.
+pub async fn until_organization_lock_waiter(pool: &sqlx::PgPool, blocker: i32) {
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM pg_stat_activity
+                WHERE $1 = ANY(pg_blocking_pids(pid))
+                  AND query LIKE 'SELECT id FROM organizations%'
+                  AND query LIKE '%FOR UPDATE%'
+            )",
+        )
+        .bind(blocker)
+        .fetch_one(pool)
+        .await
+        .expect("read organization lock waits");
+        if waiting {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}

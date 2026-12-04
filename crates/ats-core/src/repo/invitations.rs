@@ -106,8 +106,8 @@ SELECT invitation_id, business_unit_id, role
 FROM invitation_memberships
 WHERE /*tenant*/organization_id = $1 AND invitation_id = ANY($2)";
 
-const REVOKE_PENDING_FOR_EMAIL: &str = "\
-UPDATE invitations SET revoked_at = to_timestamp($3::float8 / 1000000)
+const PENDING_FOR_EMAIL: &str = "\
+SELECT id, org_role FROM invitations
 WHERE /*tenant*/organization_id = $1 AND email = $2
   AND accepted_at IS NULL AND revoked_at IS NULL";
 
@@ -212,16 +212,28 @@ pub async fn list_pending(tx: &mut TenantTx) -> Result<Vec<Invitation>, DbError>
     with_memberships(tx, invitations).await
 }
 
-/// Stores a new pending invitation, after revoking the pending invitation to the same address,
-/// if any (a re-invitation replaces it, spec §7.5).
+/// The pending invitation to a normalized address, including an expired one. Callers that
+/// want to replace it hold the organization lock across this lookup and the write.
+pub async fn pending_for_email(
+    tx: &mut TenantTx,
+    email: &str,
+) -> Result<Option<(InvitationId, OrgRole)>, DbError> {
+    let row: Option<(Uuid, String)> = sqlx::query_as(&tenant_sql(PENDING_FOR_EMAIL))
+        .bind(tx.organization_id().as_uuid())
+        .bind(email)
+        .fetch_optional(tx.conn())
+        .await?;
+    row.map(|(id, role)| {
+        let role = OrgRole::parse(&role).ok_or_else(|| unknown("org_role"))?;
+        Ok((InvitationId::from_uuid(id), role))
+    })
+    .transpose()
+}
+
+/// Stores a new invitation. For a replacement, the caller first revokes the authorized
+/// pending invitation in the same transaction.
 pub async fn create(tx: &mut TenantTx, new: &NewInvitation<'_>) -> Result<Invitation, DbError> {
     let organization_id = tx.organization_id();
-    sqlx::query(&tenant_sql(REVOKE_PENDING_FOR_EMAIL))
-        .bind(organization_id.as_uuid())
-        .bind(new.email)
-        .bind(micros(new.now))
-        .execute(tx.conn())
-        .await?;
     sqlx::query(INSERT)
         .bind(organization_id.as_uuid())
         .bind(new.id.as_uuid())

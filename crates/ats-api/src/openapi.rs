@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 use axum::Router;
 use axum::http::HeaderValue;
 use axum::http::header::CONTENT_TYPE;
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 use utoipa::OpenApi;
@@ -61,20 +62,34 @@ use crate::routes::{
 struct ApiDoc;
 
 /// Every route the API serves, each with its operation in the document.
-fn documented_routes() -> OpenApiRouter<AppState> {
-    OpenApiRouter::with_openapi(ApiDoc::openapi())
+fn documented_routes(origin_state: Option<&AppState>) -> OpenApiRouter<AppState> {
+    // These routes are public or resolve a different kind of credential, such as a
+    // privacy portal session. Their unsafe methods always need the public origin.
+    let other_routes = OpenApiRouter::new()
         .routes(routes!(health::healthz))
         .routes(routes!(health::readyz))
         .routes(routes!(openapi_json))
         .routes(routes!(files::download_file))
         .routes(routes!(auth::create_session))
         .routes(routes!(auth::delete_current_session))
-        .routes(routes!(auth::get_me))
-        .routes(routes!(password_reset::change_password))
         .routes(routes!(password_reset::request_password_reset))
         .routes(routes!(password_reset::confirm_password_reset))
         .routes(routes!(countries::list_countries))
         .routes(routes!(countries::get_country_privacy_profile))
+        .routes(routes!(invitations::look_up_invitation))
+        .routes(routes!(invitations::accept_invitation))
+        .routes(routes!(portal::request_portal_link))
+        .routes(routes!(portal::create_portal_session))
+        .routes(routes!(portal::delete_current_portal_session))
+        .routes(routes!(portal::get_portal_me))
+        .routes(routes!(portal::put_portal_consent))
+        .routes(routes!(portal::get_portal_consent_receipt));
+
+    // Every route in this group resolves an AuthContext and can accept a Bearer
+    // principal. The handler still checks the limits of that principal's grant.
+    let key_routes = OpenApiRouter::new()
+        .routes(routes!(auth::get_me))
+        .routes(routes!(password_reset::change_password))
         .routes(routes!(
             organization::get_organization,
             organization::update_organization
@@ -105,19 +120,11 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         ))
         .routes(routes!(invitations::resend_invitation))
         .routes(routes!(invitations::revoke_invitation))
-        .routes(routes!(invitations::look_up_invitation))
-        .routes(routes!(invitations::accept_invitation))
         .routes(routes!(users::list_users))
         .routes(routes!(users::update_user))
         .routes(routes!(users::replace_user_memberships))
         .routes(routes!(users::deactivate_user))
         .routes(routes!(users::reactivate_user))
-        .routes(routes!(portal::request_portal_link))
-        .routes(routes!(portal::create_portal_session))
-        .routes(routes!(portal::delete_current_portal_session))
-        .routes(routes!(portal::get_portal_me))
-        .routes(routes!(portal::put_portal_consent))
-        .routes(routes!(portal::get_portal_consent_receipt))
         .routes(routes!(audit_logs::list_audit_logs))
         .routes(routes!(ai_audit_logs::list_ai_audit_logs))
         .routes(routes!(ai_audit_logs::verify_ai_audit_logs))
@@ -127,17 +134,33 @@ fn documented_routes() -> OpenApiRouter<AppState> {
             llm_credentials::delete_llm_credentials
         ))
         .routes(routes!(api_keys::list_api_keys, api_keys::create_api_key))
-        .routes(routes!(api_keys::revoke_api_key))
+        .routes(routes!(api_keys::revoke_api_key));
+
+    let with_origin = |routes: OpenApiRouter<AppState>, accepts_key| match origin_state {
+        Some(state) => routes.route_layer(middleware::from_fn_with_state(
+            (state.clone(), accepts_key),
+            crate::auth::csrf::require_origin,
+        )),
+        None => routes,
+    };
+    OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .merge(with_origin(other_routes, false))
+        .merge(with_origin(key_routes, true))
 }
 
 /// The API's routes, before state and the cross-cutting layers.
 pub fn routes() -> Router<AppState> {
-    documented_routes().split_for_parts().0
+    documented_routes(None).split_for_parts().0
+}
+
+/// The API's routes with the origin check appropriate to each credential group.
+pub(crate) fn routes_with_origin(state: &AppState) -> Router<AppState> {
+    documented_routes(Some(state)).split_for_parts().0
 }
 
 /// The OpenAPI document of [`routes`].
 pub fn document() -> utoipa::openapi::OpenApi {
-    let (_, mut document) = documented_routes().split_for_parts();
+    let (_, mut document) = documented_routes(None).split_for_parts();
     for item in document.paths.paths.values_mut() {
         for operation in [
             &mut item.get,

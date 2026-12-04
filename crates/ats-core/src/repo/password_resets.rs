@@ -24,15 +24,19 @@ WHERE /*tenant*/organization_id = $1 AND id = $2 AND token_hash = $3 AND used_at
   AND expires_at > to_timestamp($4::float8 / 1000000)";
 
 /// Stores a new reset token for one user of the transaction's organization, valid until
-/// `expires_at`, and deletes the user's unused ones: only the newest link works.
+/// `expires_at`, and deletes the user's unused ones: only the newest link works. Returns the
+/// issuance ID, which can identify delivery independently of the link's token.
 pub async fn replace(
     tx: &mut TenantTx,
     user_id: UserId,
     token_hash: [u8; 32],
     now: Timestamp,
     expires_at: Timestamp,
-) -> Result<(), DbError> {
+) -> Result<Uuid, DbError> {
+    // Serialize replacement even when there are no earlier tokens to lock.
+    crate::repo::organizations::lock(tx).await?;
     let organization_id = tx.organization_id();
+    let id = Uuid::new_v4();
     sqlx::query(&tenant_sql(DELETE_UNUSED_FOR_USER))
         .bind(organization_id.as_uuid())
         .bind(user_id.as_uuid())
@@ -40,14 +44,14 @@ pub async fn replace(
         .await?;
     sqlx::query(INSERT)
         .bind(organization_id.as_uuid())
-        .bind(Uuid::new_v4())
+        .bind(id)
         .bind(user_id.as_uuid())
         .bind(&token_hash[..])
         .bind(micros(now))
         .bind(micros(expires_at))
         .execute(tx.conn())
         .await?;
-    Ok(())
+    Ok(id)
 }
 
 /// Marks an unused, unexpired token of the transaction's organization used at `now`. Returns

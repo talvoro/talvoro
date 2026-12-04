@@ -55,8 +55,24 @@ async fn enterprise_rejects_unsupported_key_grants_at_creation_and_authenticatio
         None,
     )
     .await;
+    let control = testing::api_keys::insert_api_key(
+        &app.pool,
+        app.organization,
+        app.owner,
+        "Organization control",
+        ApiKeyGrant::OrganizationAdmin,
+        now(),
+        None,
+    )
+    .await;
+    assert_eq!(
+        with_key(&app, "/v1/users", &control.token).await.status,
+        200
+    );
+
     let unknown = ApiKeyToken::generate();
     for uri in [
+        "/v1/users".to_owned(),
         "/v1/me".to_owned(),
         format!("/v1/business-units/{}/members", app.unit),
     ] {
@@ -65,6 +81,18 @@ async fn enterprise_rejects_unsupported_key_grants_at_creation_and_authenticatio
         assert_eq!(refused.status, 401);
         assert_problem(&refused, 401, "unauthenticated");
         assert_eq!(refused.json["detail"], unknown.json["detail"]);
+    }
+    for key in testing::api_keys::keys_with_inconsistent_grants(
+        &app.pool,
+        app.organization,
+        app.owner,
+        app.unit,
+        now(),
+    )
+    .await
+    {
+        let response = with_key(&app, "/v1/users", &key.token).await;
+        assert_problem(&response, 401, "unauthenticated");
     }
     let mut tx = testing::tenant_tx(&app.pool, app.organization).await;
     assert_eq!(

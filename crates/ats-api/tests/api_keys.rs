@@ -648,26 +648,121 @@ async fn requests_a_key_authenticates_skip_the_origin_check_and_no_others_do() {
     assert_eq!(units.json()["business_units"].as_array().unwrap().len(), 3);
 }
 
-/// S1 review: with a Bearer header, sign-in, sign-out, and accepting an invitation answer `401`
-/// before they touch a session, and set or clear no cookie.
-#[tokio::test]
-async fn a_bearer_request_never_sets_or_clears_a_session() {
-    let app = AuthApp::new().await;
-    let acme = org(&app, "acme-no-cookie").await;
-    let (_, key) = created(
-        &app,
-        &acme.owner_token,
-        json!({ "name": "Cookie-free", "grant": { "role": "admin" } }),
+struct OriginKeys {
+    live: String,
+    unknown: String,
+    wrong_secret: String,
+    revoked: String,
+    expired: String,
+}
+
+impl OriginKeys {
+    fn invalid(&self) -> [&str; 4] {
+        [
+            &self.unknown,
+            &self.wrong_secret,
+            &self.revoked,
+            &self.expired,
+        ]
+    }
+}
+
+async fn origin_keys(app: &AuthApp, owner_token: &str) -> OriginKeys {
+    use ats_core::auth::api_keys::ApiKeyToken;
+
+    let (_, live) = created(
+        app,
+        owner_token,
+        json!({"name": "Live", "grant": {"role": "admin"}}),
     )
     .await;
+    let (revoked_id, revoked) = created(
+        app,
+        owner_token,
+        json!({"name": "Revoked", "grant": {"role": "admin"}}),
+    )
+    .await;
+    assert_eq!(
+        call(
+            &app.router,
+            "DELETE",
+            &format!("/v1/api-keys/{revoked_id}"),
+            owner_token,
+            None,
+        )
+        .await
+        .status,
+        204,
+    );
+    let (_, expired) = created(
+        app,
+        owner_token,
+        json!({
+            "name": "Expired", "grant": {"role": "admin"},
+            "expires_at": "2026-11-30T10:00:01Z",
+        }),
+    )
+    .await;
+    assert_eq!(
+        with_key(app, "GET", "/v1/me", &live, None).await.status,
+        200
+    );
+    app.clock.advance(Duration::from_secs(61));
+    let unknown = ApiKeyToken::generate();
+    let wrong_secret = format!("{}{}", &live[..21], &unknown.expose()[21..]);
+    OriginKeys {
+        live,
+        unknown: unknown.expose().to_owned(),
+        wrong_secret,
+        revoked,
+        expired,
+    }
+}
+
+/// Session routes check Origin before refusing any Authorization header.
+#[tokio::test]
+async fn a_bearer_request_never_sets_or_clears_a_session() {
+    use ats_core::email::RecordingEmailSender;
+    use common::team::{
+        OWNER_EMAIL, OWNER_PASSWORD, accept, assert_problem, invite, recorded_token,
+    };
+    use std::sync::Arc;
+
+    let mail = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(mail.clone()).await;
+    let acme = common::team::org(&app, "acme-no-cookie").await;
+    let keys = origin_keys(&app, &acme.owner_token).await;
+    let authorization: Vec<_> = std::iter::once(keys.live.as_str())
+        .chain(keys.invalid())
+        .map(|key| format!("Bearer {key}"))
+        .chain(std::iter::once("Basic Zml4dHVyZQ==".to_owned()))
+        .collect();
+    assert_eq!(
+        invite(
+            &app,
+            &acme.owner_token,
+            "invitee@example.com",
+            "member",
+            json!([])
+        )
+        .await
+        .status,
+        201,
+    );
+    let invitation_token = recorded_token(&mail, "/auth/accept-invitation");
+    let sessions = testing::snapshot(&app.pool, "sessions").await;
+    let users = testing::snapshot(&app.pool, "users").await;
+    let invitations = testing::snapshot(&app.pool, "invitations").await;
+    let keys = testing::snapshot(&app.pool, "api_keys").await;
+
     for (method, uri, body) in [
         (
             "POST",
             "/v1/auth/sessions",
             Some(json!({
-                "organization_slug": "acme-no-cookie",
-                "email": "owner@acme-no-cookie.example",
-                "password": "whatever password",
+                "organization_slug": acme.slug,
+                "email": OWNER_EMAIL,
+                "password": OWNER_PASSWORD,
             })),
         ),
         ("DELETE", "/v1/auth/sessions/current", None),
@@ -675,42 +770,56 @@ async fn a_bearer_request_never_sets_or_clears_a_session() {
             "POST",
             "/v1/invitations/accept",
             Some(json!({
-                "token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-                "display_name": "Someone",
+                "token": invitation_token,
+                "display_name": "Invitee",
                 "password": "a long new password",
             })),
         ),
     ] {
-        for origin in [false, true] {
-            let mut request = key_request(method, uri, &key, body.as_ref(), origin);
-            request.headers_mut().insert(
-                "cookie",
-                format!("__Host-talvoro_session={}", acme.owner_token)
-                    .parse()
-                    .unwrap(),
-            );
-            let response = send(&app.router, request).await;
-            assert!(
-                matches!(response.status.as_u16(), 401 | 403),
-                "{method} {uri}: {}",
-                response.text
-            );
-            assert!(
-                response.headers.get("set-cookie").is_none(),
-                "{method} {uri}"
-            );
-            // Without the cookie too.
-            let response = send(
-                &app.router,
-                key_request(method, uri, &key, body.as_ref(), origin),
-            )
-            .await;
-            assert_eq!(response.status, 401, "{method} {uri}: {}", response.text);
-            assert!(response.headers.get("set-cookie").is_none());
+        for authorization in &authorization {
+            for (origin, status, problem) in [
+                (Some(common::ORIGIN), 401, "unauthenticated"),
+                (Some("https://foreign.example"), 403, "csrf-rejected"),
+                (None, 403, "csrf-rejected"),
+            ] {
+                for cookie in [None, Some(acme.owner_token.as_str())] {
+                    let mut request = session_request(method, uri, cookie, body.as_ref());
+                    request.headers_mut().remove("origin");
+                    if let Some(origin) = origin {
+                        request
+                            .headers_mut()
+                            .insert("origin", origin.parse().unwrap());
+                    }
+                    request
+                        .headers_mut()
+                        .insert("authorization", authorization.parse().unwrap());
+                    let response = send(&app.router, request).await;
+                    assert_problem(&response, status, problem);
+                    assert!(!response.headers.contains_key("set-cookie"));
+                }
+            }
         }
     }
-    // The session is still there.
+    assert_eq!(testing::snapshot(&app.pool, "sessions").await, sessions);
+    assert_eq!(testing::snapshot(&app.pool, "users").await, users);
+    assert_eq!(
+        testing::snapshot(&app.pool, "invitations").await,
+        invitations
+    );
+    assert_eq!(testing::snapshot(&app.pool, "api_keys").await, keys);
     assert_eq!(common::me(&app.router, &acme.owner_token).await.status, 200);
+    assert_eq!(
+        common::sign_in(&app.router, &acme.slug, OWNER_EMAIL, OWNER_PASSWORD)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        accept(&app, &invitation_token, "Invitee", "a long new password")
+            .await
+            .status,
+        200
+    );
 }
 
 #[tokio::test]
@@ -939,28 +1048,74 @@ async fn an_admin_key_invites_in_the_name_of_its_creator() {
 }
 
 #[tokio::test]
-async fn a_key_has_no_password_to_change() {
+async fn a_key_cannot_change_its_creators_password_and_can_edit_a_demoted_creator() {
+    use common::team::{OWNER_EMAIL, OWNER_PASSWORD, assert_problem};
+
     let app = AuthApp::new().await;
-    let acme = org(&app, "acme-password").await;
-    let key = testing::api_keys::insert_api_key(
-        &app.pool,
-        acme.id,
-        acme.owner,
-        "Inserted",
-        ApiKeyGrant::OrganizationAdmin,
-        common::start_time(),
-        None,
+    let acme = common::team::org(&app, "acme-password").await;
+    let second_session = session_for(&app.pool, acme.id, acme.owner).await;
+    let (_, key) = created(
+        &app,
+        &acme.owner_token,
+        json!({"name": "Team automation", "grant": {"role": "admin"}}),
     )
     .await;
+    let new_password = "a different password";
     let response = with_key(
         &app,
         "POST",
         "/v1/me/password",
-        key.token.expose(),
-        Some(json!({ "current_password": "x".repeat(12), "new_password": "y".repeat(12) })),
+        &key,
+        Some(json!({"current_password": OWNER_PASSWORD, "new_password": new_password})),
     )
     .await;
-    assert_eq!(response.status, 403, "{}", response.text);
+    assert_problem(&response, 403, "forbidden");
+    for session in [&acme.owner_token, &second_session] {
+        assert_eq!(common::me(&app.router, session).await.status, 200);
+    }
+    assert_eq!(
+        common::sign_in(&app.router, &acme.slug, OWNER_EMAIL, new_password)
+            .await
+            .status,
+        401,
+    );
+    assert_eq!(
+        common::sign_in(&app.router, &acme.slug, OWNER_EMAIL, OWNER_PASSWORD)
+            .await
+            .status,
+        200,
+    );
+
+    let second_owner = testing::insert_user(
+        &app.pool,
+        acme.id,
+        "second-owner@example.com",
+        OrgRole::Owner,
+        None,
+    )
+    .await;
+    let owner_session = session_for(&app.pool, acme.id, second_owner).await;
+    let uri = format!("/v1/users/{}", acme.owner);
+    let demoted = call(
+        &app.router,
+        "PATCH",
+        &uri,
+        &owner_session,
+        Some(json!({"org_role": "member"})),
+    )
+    .await;
+    assert_eq!(demoted.status, 200);
+    let renamed = with_key(
+        &app,
+        "PATCH",
+        &uri,
+        &key,
+        Some(json!({"display_name": "Renamed member"})),
+    )
+    .await;
+    assert_eq!(renamed.status, 200);
+    assert_eq!(renamed.json()["display_name"], "Renamed member");
+    assert_eq!(renamed.json()["org_role"], "member");
 }
 
 #[tokio::test]
@@ -992,8 +1147,21 @@ async fn community_rejects_unsupported_key_grants_at_creation_and_authentication
         None,
     )
     .await;
+    let (_, control) = created(
+        &app,
+        &acme.owner_token,
+        json!({"name": "Control", "grant": {"role": "admin"}}),
+    )
+    .await;
+    assert_eq!(
+        with_key(&app, "GET", "/v1/users", &control, None)
+            .await
+            .status,
+        200
+    );
     let unknown = ats_core::auth::api_keys::ApiKeyToken::generate();
     for uri in [
+        "/v1/users".to_owned(),
         "/v1/me".to_owned(),
         format!("/v1/business-units/{}/members", acme.unit),
     ] {
@@ -1002,6 +1170,18 @@ async fn community_rejects_unsupported_key_grants_at_creation_and_authentication
         assert_eq!(refused.status, 401);
         common::team::assert_problem(&refused, 401, "unauthenticated");
         assert_eq!(refused.json()["detail"], unknown.json()["detail"]);
+    }
+    for key in testing::api_keys::keys_with_inconsistent_grants(
+        &app.pool,
+        acme.id,
+        acme.owner,
+        acme.unit,
+        common::start_time(),
+    )
+    .await
+    {
+        let response = with_key(&app, "GET", "/v1/users", key.token.expose(), None).await;
+        common::team::assert_problem(&response, 401, "unauthenticated");
     }
     let mut tx = testing::tenant_tx(&app.pool, acme.id).await;
     assert_eq!(
@@ -1012,4 +1192,275 @@ async fn community_rejects_unsupported_key_grants_at_creation_and_authentication
             .last_used_at,
         None
     );
+}
+
+#[tokio::test]
+async fn key_issuance_uses_the_issuer_and_unit_state_committed_under_the_lock() {
+    use ats_core::repo;
+
+    let app = AuthApp::new().await;
+    let acme = org(&app, "key-issuance-state").await;
+    let admin = testing::insert_user(
+        &app.pool,
+        acme.id,
+        "admin@example.com",
+        OrgRole::Admin,
+        None,
+    )
+    .await;
+    let admin_token = session_for(&app.pool, acme.id, admin).await;
+
+    for (name, issuer, expected) in [
+        ("Demoted issuer", &admin_token, 403),
+        ("Archived unit", &acme.owner_token, 422),
+    ] {
+        let mut blocker = testing::tenant_tx(&app.pool, acme.id).await;
+        repo::organizations::lock(&mut blocker).await.unwrap();
+        let pid = testing::backend_pid(&mut blocker).await;
+        if expected == 403 {
+            repo::users::update(&mut blocker, admin, "Former admin", OrgRole::Member)
+                .await
+                .unwrap()
+                .unwrap();
+        } else {
+            assert!(
+                repo::business_units::archive(&mut blocker, acme.unit, common::start_time())
+                    .await
+                    .unwrap()
+            );
+        }
+        let issue = create(
+            &app,
+            issuer,
+            json!({"name": name, "grant": {"role": "recruiter", "business_unit_id": acme.unit}}),
+        );
+        let commit = async {
+            common::team::until_organization_lock_waiter(&app.pool, pid).await;
+            blocker.commit().await.unwrap();
+        };
+        let (response, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(issue, commit)
+        })
+        .await
+        .expect("issuance waited for the organization lock");
+        assert_eq!(response.status, expected, "{name}");
+        let mut tx = testing::tenant_tx(&app.pool, acme.id).await;
+        assert!(!repo::api_keys::name_taken(&mut tx, name).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn public_routes_apply_origin_and_ignore_authorization_where_they_accept_no_key() {
+    use common::team::{
+        MailpitSender, OWNER_EMAIL, OWNER_PASSWORD, accept, assert_problem, invite, link_token,
+        public_post,
+    };
+
+    let mail = MailpitSender::new();
+    let app = AuthApp::with_email(mail.clone()).await;
+    let acme = common::team::org(&app, "public-origin").await;
+    let keys = origin_keys(&app, &acme.owner_token).await;
+    let before = testing::snapshot(&app.pool, "api_keys").await;
+    let invitation_email = "member@example.com";
+    assert_eq!(
+        invite(
+            &app,
+            &acme.owner_token,
+            invitation_email,
+            "member",
+            json!([])
+        )
+        .await
+        .status,
+        201
+    );
+    let invitation = link_token(&mail.last().await.text, "/auth/accept-invitation");
+    let lookup = json!({"token": invitation});
+    let accept_path = "/v1/invitations/accept";
+    let accept_body =
+        json!({"token": invitation, "display_name": "Invitee", "password": "a long new password"});
+    let reset_path = "/v1/auth/password-reset";
+    let confirm_path = "/v1/auth/password-reset/confirm";
+    let reset_body = json!({"organization_slug": acme.slug, "email": OWNER_EMAIL});
+    let no_header = public_post(&app, "/v1/invitations/lookup", lookup.clone()).await;
+    assert_eq!(no_header.status, 200);
+
+    let authorization = [
+        Some(format!("Bearer {}", keys.live)),
+        Some(format!("Bearer {}", keys.live)),
+        Some(format!("Bearer {}", keys.unknown)),
+        Some(format!("Bearer {}", keys.revoked)),
+        Some("Basic Zml4dHVyZQ==".to_owned()),
+        None,
+    ];
+    for (index, header) in authorization.into_iter().enumerate() {
+        let request = |path, body: &Value, origin: Option<&str>, header: Option<&str>| {
+            let mut request = session_request("POST", path, None, Some(body));
+            request.headers_mut().remove("origin");
+            if let Some(origin) = origin {
+                request
+                    .headers_mut()
+                    .insert("origin", origin.parse().unwrap());
+            }
+            if let Some(header) = header {
+                request
+                    .headers_mut()
+                    .insert("authorization", header.parse().unwrap());
+            }
+            request
+        };
+        let preview = send(
+            &app.router,
+            request(
+                "/v1/invitations/lookup",
+                &lookup,
+                Some(common::ORIGIN),
+                header.as_deref(),
+            ),
+        )
+        .await;
+        assert_eq!(preview.status, no_header.status);
+        assert_eq!(preview.json(), no_header.json());
+
+        let deliveries = mail.sent().len();
+        let reset = send(
+            &app.router,
+            request(
+                reset_path,
+                &reset_body,
+                Some(common::ORIGIN),
+                header.as_deref(),
+            ),
+        )
+        .await;
+        assert_eq!(reset.status, 202);
+        app.background.idle().await;
+        assert_eq!(mail.sent().len(), deliveries + 1);
+        let reset_token = link_token(&mail.last().await.text, "/auth/reset-password");
+        let new_password = format!("new owner password {index}");
+        let confirm_body = json!({"token": reset_token, "new_password": new_password});
+
+        if index == 0 {
+            let digest = testing::tenant_digest(&app.pool).await;
+            for origin in [None, Some("https://foreign.example")] {
+                for (path, body) in [(accept_path, &accept_body), (confirm_path, &confirm_body)] {
+                    let response =
+                        send(&app.router, request(path, body, origin, header.as_deref())).await;
+                    assert_problem(&response, 403, "csrf-rejected");
+                    assert!(!response.headers.contains_key("set-cookie"));
+                }
+            }
+            let unknown = format!("Bearer {}", keys.unknown);
+            let response = send(
+                &app.router,
+                request(
+                    accept_path,
+                    &accept_body,
+                    Some("https://foreign.example"),
+                    Some(&unknown),
+                ),
+            )
+            .await;
+            assert_problem(&response, 403, "csrf-rejected");
+            assert_eq!(testing::tenant_digest(&app.pool).await, digest);
+        }
+
+        let session = session_for(&app.pool, acme.id, acme.owner).await;
+        let confirm_header = if index == 0 { None } else { header.as_deref() };
+        let confirmation = send(
+            &app.router,
+            request(
+                confirm_path,
+                &confirm_body,
+                Some(common::ORIGIN),
+                confirm_header,
+            ),
+        )
+        .await;
+        assert_eq!(confirmation.status, 204);
+        assert!(!confirmation.headers.contains_key("set-cookie"));
+        assert_eq!(common::me(&app.router, &session).await.status, 401);
+        assert_eq!(
+            common::sign_in(&app.router, &acme.slug, OWNER_EMAIL, &new_password)
+                .await
+                .status,
+            200
+        );
+        if index == 0 {
+            assert_eq!(
+                common::sign_in(&app.router, &acme.slug, OWNER_EMAIL, OWNER_PASSWORD)
+                    .await
+                    .status,
+                401
+            );
+        }
+        app.clock.advance(Duration::from_secs(3600));
+    }
+    assert_eq!(
+        accept(&app, &invitation, "Invitee", "a long new password")
+            .await
+            .status,
+        200
+    );
+    assert_eq!(testing::snapshot(&app.pool, "api_keys").await, before);
+}
+
+#[tokio::test]
+async fn invitation_origin_check_accepts_only_an_authenticated_key_as_the_principal() {
+    use common::team::{MailpitSender, assert_problem};
+
+    let mail = MailpitSender::new();
+    let app = AuthApp::with_email(mail.clone()).await;
+    let acme = org(&app, "key-invitation-origin").await;
+    let keys = origin_keys(&app, &acme.owner_token).await;
+    let body = json!({"email": "invitee@example.com", "org_role": "member"});
+    let before = testing::snapshot(&app.pool, "api_keys").await;
+    let path = "/v1/invitations";
+    for key in keys.invalid() {
+        for origin in [None, Some("https://foreign.example")] {
+            let mut request = key_request("POST", path, key, Some(&body), false);
+            if let Some(origin) = origin {
+                request
+                    .headers_mut()
+                    .insert("origin", origin.parse().unwrap());
+            }
+            assert_problem(&send(&app.router, request).await, 403, "csrf-rejected");
+        }
+    }
+    let response = send(
+        &app.router,
+        key_request("POST", path, &keys.expired, Some(&body), true),
+    )
+    .await;
+    assert_problem(&response, 401, "unauthenticated");
+    for cookie in [
+        format!("__Host-talvoro_session={}", acme.owner_token),
+        "__Host-talvoro_portal=portal-session".to_owned(),
+    ] {
+        for (origin, status, problem) in [
+            ("https://foreign.example", 403, "csrf-rejected"),
+            (common::ORIGIN, 401, "unauthenticated"),
+        ] {
+            let mut request = key_request("POST", path, &keys.live, Some(&body), false);
+            request
+                .headers_mut()
+                .insert("origin", origin.parse().unwrap());
+            request
+                .headers_mut()
+                .insert("cookie", cookie.parse().unwrap());
+            let response = send(&app.router, request).await;
+            assert_problem(&response, status, problem);
+            assert!(!response.headers.contains_key("set-cookie"));
+        }
+    }
+    assert!(testing::snapshot(&app.pool, "invitations").await.is_empty());
+    assert!(mail.sent().is_empty());
+    assert_eq!(testing::snapshot(&app.pool, "api_keys").await, before);
+    assert_eq!(
+        with_key(&app, "POST", path, &keys.live, Some(body))
+            .await
+            .status,
+        201
+    );
+    assert_eq!(mail.sent().len(), 1);
 }

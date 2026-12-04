@@ -92,29 +92,24 @@ pub fn bearer_key(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
     }
 }
 
-/// An API key that authenticated this request, found by the `Origin` check (spec §7.1), which
-/// exempts only such a request. [`AuthContext`] uses it instead of looking the key up again.
+/// The Bearer resolution used for the Origin check. AuthContext uses the same result for
+/// authentication so a request cannot be accepted on a different lookup.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct AuthenticatedKey(pub ApiKeyPrincipal);
+pub(crate) struct ResolvedBearer(pub Option<ApiKeyPrincipal>);
 
-/// The principal of the request's Bearer key, if it carries exactly one valid key and no
-/// session cookie: `Ok(None)` for a request without any `Authorization` header; `Err(401)` for
-/// a key that is malformed, unknown, revoked, expired, mismatched, or has an unsupported
-/// grant, or is sent with a session cookie (ADR 0003 §1, §4).
-pub(crate) async fn authenticate_bearer(
+/// Resolves the Bearer principal without recording usage. A request without exactly one
+/// valid key, or with any Talvoro cookie, has no Bearer principal.
+pub(crate) async fn resolve_bearer(
     headers: &HeaderMap,
     state: &AppState,
 ) -> Result<Option<ApiKeyPrincipal>, ApiError> {
-    let Some(key) = bearer_key(headers)? else {
+    let Ok(Some(key)) = bearer_key(headers) else {
         return Ok(None);
     };
-    if has_session_cookie(headers) {
-        return Err(ApiError::Unauthenticated);
+    if has_session_cookie(headers) || cookie_named(headers, portal::PORTAL_COOKIE) {
+        return Ok(None);
     }
-    let principal = api_keys::authenticate(&state.pool, key, state.clock.now())
-        .await?
-        .ok_or(ApiError::Unauthenticated)?;
-    Ok(Some(principal))
+    Ok(api_keys::resolve(&state.pool, key, state.clock.now()).await?)
 }
 
 /// Refuses a request with an `Authorization` header: `401 unauthenticated` before the body is
@@ -406,16 +401,12 @@ impl FromRequestParts<AppState> for AuthContext {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         if parts.headers.contains_key(AUTHORIZATION) {
-            // Exactly one credential: a key sent with a session cookie is `401`.
-            if has_session_cookie(&parts.headers) {
-                return Err(ApiError::Unauthenticated);
+            let key = match parts.extensions.get::<ResolvedBearer>() {
+                Some(ResolvedBearer(key)) => *key,
+                None => resolve_bearer(&parts.headers, state).await?,
             }
-            let key = match parts.extensions.get::<AuthenticatedKey>() {
-                Some(AuthenticatedKey(key)) => *key,
-                None => authenticate_bearer(&parts.headers, state)
-                    .await?
-                    .ok_or(ApiError::Unauthenticated)?,
-            };
+            .ok_or(ApiError::Unauthenticated)?;
+            api_keys::record_use(&state.pool, &key, state.clock.now()).await?;
             return Ok(Self::for_api_key(key, state.pool.clone()));
         }
         let Some(token) = session_token(&parts.headers) else {

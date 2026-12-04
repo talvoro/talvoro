@@ -441,3 +441,28 @@ async fn a_wrong_current_password_counts_toward_the_sign_in_limit() {
         204
     );
 }
+
+#[tokio::test]
+async fn both_reset_issuances_are_delivered_with_the_clock_held_fixed() {
+    let mail = Arc::new(common::team::IdempotentEmailSender::default());
+    let app = AuthApp::with_email(mail.clone()).await;
+    let acme = org(&app, "reset-delivery").await;
+    for _ in 0..2 {
+        assert_eq!(
+            request_reset(&app, "192.0.2.20", &acme.slug, OWNER_EMAIL)
+                .await
+                .status,
+            202
+        );
+    }
+    let deliveries = mail.deliveries();
+    assert_eq!(deliveries.len(), 2);
+    let first = link_token(deliveries[0].text_body(), RESET_PATH);
+    let latest = link_token(deliveries[1].text_body(), RESET_PATH);
+    assert_problem(
+        &confirm(&app, &first, NEW_PASSWORD).await,
+        400,
+        "invalid-token",
+    );
+    assert_eq!(confirm(&app, &latest, NEW_PASSWORD).await.status, 204);
+}

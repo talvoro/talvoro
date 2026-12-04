@@ -514,8 +514,9 @@ export interface paths {
          * Invite a person.
          * @description Sends an email with a link that is valid for 7 days. A pending invitation to the same address
          *     is replaced. Needs `users.manage`, and `owners.manage` to invite an owner or to replace an
-         *     owner's invitation. An API key can create or replace only member invitations. Every business
-         *     unit is looked up in the caller's organization first: a unit of another organization is `404`.
+         *     owner's invitation. Only a user session can issue or replace an owner or admin invitation.
+         *     API keys can issue or replace member invitations. A unit outside the caller's organization
+         *     returns `404` after the caller's team permission is checked.
          */
         post: operations["createInvitation"];
         delete?: never;
@@ -581,7 +582,8 @@ export interface paths {
         /**
          * Revoke an invitation.
          * @description Its link stops working at once. Needs `users.manage`, and `owners.manage` for an owner
-         *     invitation. An API key can revoke only a member invitation.
+         *     invitation. Only a user session can revoke an owner or admin invitation. An API key can
+         *     revoke a member invitation.
          */
         delete: operations["revokeInvitation"];
         options?: never;
@@ -601,8 +603,8 @@ export interface paths {
         /**
          * Resend an invitation.
          * @description Sends a new link, valid for 7 days from now; the previous link stops working. Needs
-         *     `users.manage`, and `owners.manage` for an owner invitation. An API key can resend only a
-         *     member invitation.
+         *     `users.manage`, and `owners.manage` for an owner invitation. Only a user session can
+         *     resend an owner or admin invitation. An API key can resend a member invitation.
          */
         post: operations["resendInvitation"];
         delete?: never;
@@ -683,7 +685,7 @@ export interface paths {
          * Change the password.
          * @description Needs the current password; a wrong one counts toward the sign-in limits of the user's
          *     organization and email, and of the client address. Every other session of the user ends;
-         *     this one stays.
+         *     this one stays. Only a user session can change its account password.
          */
         post: operations["changePassword"];
         delete?: never;
@@ -912,8 +914,9 @@ export interface paths {
          * Change a user.
          * @description The display name and the organization role. Needs `users.manage`, and `owners.manage` when
          *     the user is or becomes an owner. Promoting a member to `admin` or `owner` removes their
-         *     memberships; demoting to `member` leaves them with none until they are set. An API key can
-         *     change only a member user and cannot change their organization role to admin or owner.
+         *     memberships; demoting to `member` leaves them with none until they are set. Only a user
+         *     session can change an owner or admin, or promote a user to either role. An API key can edit
+         *     a member user who remains a member.
          */
         patch: operations["updateUser"];
         trace?: never;
@@ -931,7 +934,8 @@ export interface paths {
          * Deactivate a user.
          * @description The user can no longer sign in, and every session of theirs ends before the response is
          *     sent. Needs `users.manage`, and `owners.manage` for an owner. Nobody deactivates themselves,
-         *     and the last active owner stays. An API key can deactivate only a member user.
+         *     and the last active owner stays. Only a user session can deactivate an owner or admin.
+         *     An API key can deactivate a member user.
          */
         post: operations["deactivateUser"];
         delete?: never;
@@ -951,9 +955,10 @@ export interface paths {
         /**
          * Replace a user's memberships.
          * @description The body is the complete new set: one role per business unit. Only `member` users have
-         *     memberships. Needs `users.manage`. Every business unit is looked up in the caller's
-         *     organization first: a unit of another organization is `404`. An API key can change only a
-         *     member user's memberships.
+         *     memberships. Needs `users.manage`, and `owners.manage` for an owner. A unit outside the
+         *     caller's organization returns `404` after the caller's team permission is checked. A user
+         *     session must have permission to manage the target's role. An API key can change a member
+         *     user's memberships.
          */
         put: operations["replaceUserMemberships"];
         post?: never;
@@ -975,7 +980,8 @@ export interface paths {
         /**
          * Reactivate a user.
          * @description The user can sign in again with their password. Needs `users.manage`, and `owners.manage`
-         *     for an owner. An API key can reactivate only a member user.
+         *     for an owner. Only a user session can reactivate an owner or admin. An API key can
+         *     reactivate a member user.
          */
         post: operations["reactivateUser"];
         delete?: never;
@@ -4398,7 +4404,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the caller is an API key. CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5199,7 +5205,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Forbidden: the role lacks `users.manage` or an API key attempts to manage a non-member role; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner, or an API key attempts to manage a non-member role; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;

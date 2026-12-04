@@ -4943,7 +4943,7 @@
         ]
       },
       "post": {
-        "description": "Sends an email with a link that is valid for 7 days. A pending invitation to the same address\nis replaced. Needs `users.manage`, and `owners.manage` to invite an owner or to replace an\nowner's invitation. An API key can create or replace only member invitations. Every business\nunit is looked up in the caller's organization first: a unit of another organization is `404`.",
+        "description": "Sends an email with a link that is valid for 7 days. A pending invitation to the same address\nis replaced. Needs `users.manage`, and `owners.manage` to invite an owner or to replace an\nowner's invitation. Only a user session can issue or replace an owner or admin invitation.\nAPI keys can issue or replace member invitations. A unit outside the caller's organization\nreturns `404` after the caller's team permission is checked.",
         "operationId": "createInvitation",
         "requestBody": {
           "content": {
@@ -5227,7 +5227,7 @@
     },
     "/v1/invitations/{invitation_id}": {
       "delete": {
-        "description": "Its link stops working at once. Needs `users.manage`, and `owners.manage` for an owner\ninvitation. An API key can revoke only a member invitation.",
+        "description": "Its link stops working at once. Needs `users.manage`, and `owners.manage` for an owner\ninvitation. Only a user session can revoke an owner or admin invitation. An API key can\nrevoke a member invitation.",
         "operationId": "revokeInvitation",
         "parameters": [
           {
@@ -5294,7 +5294,7 @@
     },
     "/v1/invitations/{invitation_id}/resend": {
       "post": {
-        "description": "Sends a new link, valid for 7 days from now; the previous link stops working. Needs\n`users.manage`, and `owners.manage` for an owner invitation. An API key can resend only a\nmember invitation.",
+        "description": "Sends a new link, valid for 7 days from now; the previous link stops working. Needs\n`users.manage`, and `owners.manage` for an owner invitation. Only a user session can\nresend an owner or admin invitation. An API key can resend a member invitation.",
         "operationId": "resendInvitation",
         "parameters": [
           {
@@ -5615,7 +5615,7 @@
     },
     "/v1/me/password": {
       "post": {
-        "description": "Needs the current password; a wrong one counts toward the sign-in limits of the user's\norganization and email, and of the client address. Every other session of the user ends;\nthis one stays.",
+        "description": "Needs the current password; a wrong one counts toward the sign-in limits of the user's\norganization and email, and of the client address. Every other session of the user ends;\nthis one stays. Only a user session can change its account password.",
         "operationId": "changePassword",
         "requestBody": {
           "content": {
@@ -5649,7 +5649,7 @@
                 }
               }
             },
-            "description": "CSRF Rejected: `Origin` is missing or not the public origin."
+            "description": "Forbidden: the caller is an API key. CSRF Rejected: `Origin` is missing or not the public origin."
           },
           "422": {
             "content": {
@@ -6394,7 +6394,7 @@
     },
     "/v1/users/{user_id}": {
       "patch": {
-        "description": "The display name and the organization role. Needs `users.manage`, and `owners.manage` when\nthe user is or becomes an owner. Promoting a member to `admin` or `owner` removes their\nmemberships; demoting to `member` leaves them with none until they are set. An API key can\nchange only a member user and cannot change their organization role to admin or owner.",
+        "description": "The display name and the organization role. Needs `users.manage`, and `owners.manage` when\nthe user is or becomes an owner. Promoting a member to `admin` or `owner` removes their\nmemberships; demoting to `member` leaves them with none until they are set. Only a user\nsession can change an owner or admin, or promote a user to either role. An API key can edit\na member user who remains a member.",
         "operationId": "updateUser",
         "parameters": [
           {
@@ -6498,7 +6498,7 @@
     },
     "/v1/users/{user_id}/deactivate": {
       "post": {
-        "description": "The user can no longer sign in, and every session of theirs ends before the response is\nsent. Needs `users.manage`, and `owners.manage` for an owner. Nobody deactivates themselves,\nand the last active owner stays. An API key can deactivate only a member user.",
+        "description": "The user can no longer sign in, and every session of theirs ends before the response is\nsent. Needs `users.manage`, and `owners.manage` for an owner. Nobody deactivates themselves,\nand the last active owner stays. Only a user session can deactivate an owner or admin.\nAn API key can deactivate a member user.",
         "operationId": "deactivateUser",
         "parameters": [
           {
@@ -6582,7 +6582,7 @@
     },
     "/v1/users/{user_id}/memberships": {
       "put": {
-        "description": "The body is the complete new set: one role per business unit. Only `member` users have\nmemberships. Needs `users.manage`. Every business unit is looked up in the caller's\norganization first: a unit of another organization is `404`. An API key can change only a\nmember user's memberships.",
+        "description": "The body is the complete new set: one role per business unit. Only `member` users have\nmemberships. Needs `users.manage`, and `owners.manage` for an owner. A unit outside the\ncaller's organization returns `404` after the caller's team permission is checked. A user\nsession must have permission to manage the target's role. An API key can change a member\nuser's memberships.",
         "operationId": "replaceUserMemberships",
         "parameters": [
           {
@@ -6638,7 +6638,7 @@
                 }
               }
             },
-            "description": "Forbidden: the role lacks `users.manage` or an API key attempts to manage a non-member role; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin."
+            "description": "Forbidden: the role lacks `users.manage`, or `owners.manage` for an owner, or an API key attempts to manage a non-member role; Enterprise Feature: `client_reviewer` in the Community Edition; or CSRF Rejected: `Origin` is missing or not the public origin."
           },
           "404": {
             "content": {
@@ -6679,7 +6679,7 @@
     },
     "/v1/users/{user_id}/reactivate": {
       "post": {
-        "description": "The user can sign in again with their password. Needs `users.manage`, and `owners.manage`\nfor an owner. An API key can reactivate only a member user.",
+        "description": "The user can sign in again with their password. Needs `users.manage`, and `owners.manage`\nfor an owner. Only a user session can reactivate an owner or admin. An API key can\nreactivate a member user.",
         "operationId": "reactivateUser",
         "parameters": [
           {

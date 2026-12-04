@@ -1,6 +1,6 @@
 //! `api_keys`, read and changed through the caller's own tenant transaction (spec §7.7). Looking
 //! a key up by its key ID happens before the tenant is known, in system scope
-//! ([`crate::auth::api_keys::authenticate`]).
+//! ([`crate::auth::api_keys::resolve`]).
 //!
 //! Only the SHA-256 of a key's secret is stored, and no function here returns it.
 
@@ -169,19 +169,14 @@ pub async fn create(tx: &mut TenantTx, new: &NewApiKey<'_>) -> Result<ApiKey, Db
     get(tx, new.id).await?.ok_or_else(|| unknown("id"))
 }
 
-/// Revokes a key of the transaction's organization at `now`, unless it already is. Returns the
-/// key after the change, or `None` when the organization has no such key.
-pub async fn revoke(
-    tx: &mut TenantTx,
-    id: ApiKeyId,
-    now: Timestamp,
-) -> Result<Option<ApiKey>, DbError> {
+/// Revokes a key of the transaction's organization at `now`. Returns whether it changed.
+pub async fn revoke(tx: &mut TenantTx, id: ApiKeyId, now: Timestamp) -> Result<bool, DbError> {
     let organization_id = tx.organization_id();
-    sqlx::query(&tenant_sql(REVOKE))
+    let result = sqlx::query(&tenant_sql(REVOKE))
         .bind(organization_id.as_uuid())
         .bind(id.as_uuid())
         .bind(micros(now))
         .execute(tx.conn())
         .await?;
-    get(tx, id).await
+    Ok(result.rows_affected() == 1)
 }

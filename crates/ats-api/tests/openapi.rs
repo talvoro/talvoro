@@ -320,3 +320,26 @@ fn no_operation_takes_a_token_in_a_query_string() {
         );
     }
 }
+
+#[test]
+fn team_and_password_routes_document_forbidden_problem_details() {
+    let doc = document();
+    for (path, method) in [
+        ("/v1/invitations/{invitation_id}/resend", "post"),
+        ("/v1/invitations/{invitation_id}", "delete"),
+        ("/v1/users/{user_id}/deactivate", "post"),
+        ("/v1/users/{user_id}/reactivate", "post"),
+        ("/v1/me/password", "post"),
+    ] {
+        let response = &doc["paths"][path][method]["responses"]["403"];
+        assert_eq!(
+            response["content"]["application/problem+json"]["schema"]["$ref"], PROBLEM_DETAILS_REF,
+            "{method} {path}",
+        );
+    }
+    let description = doc["paths"]["/v1/me/password"]["post"]["responses"]["403"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(description.contains("API key"));
+    assert!(description.contains("Origin"));
+}

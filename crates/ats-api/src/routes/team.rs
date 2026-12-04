@@ -1,11 +1,11 @@
 //! What the invitation and user routes share (spec §5.4, §7.5, §9.1): membership bodies, and
 //! the checks of a requested set of memberships.
 //!
-//! Every route checks in the same order, so that a request never learns more than its caller may:
+//! Team writes first check `users.manage`, before any unit lookup or organization lock.
+//! Then the checks are:
 //!
-//! 1. every ID in the path and the body is resolved in the caller's organization: an ID of
-//!    another organization, or none at all, is `404 not-found`, whatever the caller's role;
-//! 2. the permission (`403 forbidden`);
+//! 1. resolve IDs in the caller's organization; unknown and foreign IDs return `404 not-found`;
+//! 2. apply the permission rules for the current and requested roles (`403 forbidden`);
 //! 3. the edition: a role the build does not grant (`client_reviewer` in the Community build)
 //!    is `403 enterprise-feature`;
 //! 4. validation (`422 validation-failed`);

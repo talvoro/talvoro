@@ -159,6 +159,7 @@ pub(crate) async fn take_window(
 /// the token, the email, or the name.
 pub struct ResetLink {
     pub token: LinkToken,
+    pub issuance_id: Uuid,
     pub organization_id: OrganizationId,
     pub user_id: UserId,
     /// Personal data: never log it.
@@ -214,25 +215,28 @@ pub async fn prepare(
     {
         return Ok(None);
     }
-    let link = ResetLink {
-        token: LinkToken::generate(),
-        organization_id: OrganizationId::from_uuid(row.try_get("organization_id")?),
-        user_id: UserId::from_uuid(row.try_get("id")?),
-        email: row.try_get("email")?,
-        display_name: row.try_get("display_name")?,
-        organization_name: row.try_get("organization_name")?,
-    };
-    let mut tx = TenantTx::begin(pool, &TenantScope::new(link.organization_id)).await?;
-    repo::password_resets::replace(
+    let token = LinkToken::generate();
+    let organization_id = OrganizationId::from_uuid(row.try_get("organization_id")?);
+    let user_id = UserId::from_uuid(row.try_get("id")?);
+    let mut tx = TenantTx::begin(pool, &TenantScope::new(organization_id)).await?;
+    let issuance_id = repo::password_resets::replace(
         &mut tx,
-        link.user_id,
-        link.token.hash(),
+        user_id,
+        token.hash(),
         now,
         clock::add(now, VALIDITY),
     )
     .await?;
     tx.commit().await?;
-    Ok(Some(link))
+    Ok(Some(ResetLink {
+        token,
+        issuance_id,
+        organization_id,
+        user_id,
+        email: row.try_get("email")?,
+        display_name: row.try_get("display_name")?,
+        organization_name: row.try_get("organization_name")?,
+    }))
 }
 
 /// Why a confirmation failed. Carries IDs only, safe to log.
