@@ -350,7 +350,7 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
 
 | Operation | Who | Request | Success | Errors |
 | :--- | :--- | :--- | :--- | :--- |
-| `GET /v1/portal/export` | portal session | — | `200 application/json`, `Content-Disposition: attachment` | `401` |
+| `GET /v1/portal/export` | portal session | — | `200 application/json`, `Content-Disposition: attachment` | `401`, `403 csrf-rejected` |
 | `POST /v1/portal/requests` | portal session | `{ kind: "human_review" \| "dispute", ai_audit_entry_id?, message }` | `201` request | `404` (entry of another candidate), `422` |
 | `GET /v1/portal/requests/{id}` | portal session | — | `200` with `response` when resolved | `404` |
 | `POST /v1/business-units/{bu}/candidates/{id}/export` | `privacy.manage` | — | `200` the same JSON | `404`, `410` |

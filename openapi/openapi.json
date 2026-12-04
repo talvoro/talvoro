@@ -554,6 +554,66 @@
         ],
         "type": "object"
       },
+      "CandidateExport": {
+        "description": "The schema of the document assembled by the registered candidate data providers.",
+        "properties": {
+          "ai_evaluations": {
+            "items": {
+              "$ref": "#/components/schemas/ExportEvaluation"
+            },
+            "type": "array"
+          },
+          "candidate": {
+            "$ref": "#/components/schemas/ExportCandidate"
+          },
+          "consents": {
+            "items": {
+              "$ref": "#/components/schemas/ExportConsent"
+            },
+            "type": "array"
+          },
+          "controller": {
+            "$ref": "#/components/schemas/PortalController"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/ExportFile"
+            },
+            "type": "array"
+          },
+          "format": {
+            "description": "Always `talvoro.candidate-export`.",
+            "type": "string"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/ExportRequest"
+            },
+            "type": "array"
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "format",
+          "version",
+          "generated_at",
+          "controller",
+          "candidate",
+          "consents",
+          "ai_evaluations",
+          "requests",
+          "files"
+        ],
+        "type": "object"
+      },
       "CandidateList": {
         "description": "A page of a business unit's candidates.",
         "properties": {
@@ -1249,6 +1309,32 @@
         ],
         "type": "object"
       },
+      "CreateReviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "ai_audit_entry_id": {
+            "description": "Optional for human review. Must identify an evaluation of this candidate.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ReviewKind"
+          },
+          "message": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "message"
+        ],
+        "type": "object"
+      },
       "CreatedByBody": {
         "description": "The principal that created a job.",
         "properties": {
@@ -1354,6 +1440,280 @@
           "enterprise"
         ],
         "type": "string"
+      },
+      "ExportCandidate": {
+        "properties": {
+          "business_unit_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "country_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "full_name": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "last_activity_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "locale": {
+            "type": "string"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retention_until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "business_unit_id",
+          "full_name",
+          "email",
+          "locale",
+          "created_at",
+          "last_activity_at",
+          "retention_until"
+        ],
+        "type": "object"
+      },
+      "ExportConsent": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "evidence_message_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "notice": {
+            "$ref": "#/components/schemas/ExportNoticeIdentity"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "purpose",
+          "action",
+          "notice",
+          "source",
+          "occurred_at"
+        ],
+        "type": "object"
+      },
+      "ExportEvaluation": {
+        "properties": {
+          "consent_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "feature": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "outcome": {
+            "description": "The evaluation payload while it exists. Its shape depends on the feature."
+          },
+          "prompt_version": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "weights": {
+            "$ref": "#/components/schemas/WeightsBody"
+          }
+        },
+        "required": [
+          "id",
+          "consent_id",
+          "purpose",
+          "feature",
+          "provider",
+          "model",
+          "prompt_version",
+          "weights",
+          "occurred_at"
+        ],
+        "type": "object"
+      },
+      "ExportFile": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "url": {
+            "description": "Signed URL valid for one hour.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "size_bytes",
+          "url",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "ExportNoticeIdentity": {
+        "properties": {
+          "locale": {
+            "type": "string"
+          },
+          "pack": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pack",
+          "version",
+          "locale",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "ExportRequest": {
+        "properties": {
+          "ai_audit_entry_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "completed_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "due_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "execute_after": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_response": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requested_by": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "has_response",
+          "requested_by",
+          "created_at",
+          "due_at"
+        ],
+        "type": "object"
       },
       "FieldError": {
         "description": "One invalid field in a `validation-failed` response.",
@@ -2608,7 +2968,7 @@
             "$ref": "#/components/schemas/PortalProfile"
           },
           "requests": {
-            "description": "Empty until privacy requests arrive.",
+            "description": "Privacy requests of the signed-in candidate.",
             "items": {
               "$ref": "#/components/schemas/PortalPrivacyRequest"
             },
@@ -2651,7 +3011,7 @@
         "type": "object"
       },
       "PortalPrivacyRequest": {
-        "description": "A privacy request of the candidate (filled from ATS-002 S6).",
+        "description": "A privacy request of the candidate.",
         "properties": {
           "completed_at": {
             "format": "date-time",
@@ -2719,6 +3079,25 @@
           "retention_until"
         ],
         "type": "object"
+      },
+      "PortalRequestDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RequestEntry"
+          },
+          {
+            "properties": {
+              "response": {
+                "description": "The answer, when staff resolved the request. Only the signed-in candidate can read it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        ]
       },
       "PortalSessionRequest": {
         "additionalProperties": false,
@@ -2902,6 +3281,116 @@
         ],
         "type": "object"
       },
+      "RequestEntry": {
+        "properties": {
+          "ai_audit_entry_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "business_unit_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "candidate_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "completed_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "due_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "execute_after": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Export, erasure, human review, or dispute.",
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overdue": {
+            "description": "An open or scheduled request whose deadline has passed.",
+            "type": "boolean"
+          },
+          "requested_by": {
+            "description": "Candidate or staff.",
+            "type": "string"
+          },
+          "resolution": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReviewResolution"
+              }
+            ]
+          },
+          "resolved_by": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "Open, scheduled, completed, or rejected.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "candidate_id",
+          "business_unit_id",
+          "kind",
+          "status",
+          "requested_by",
+          "created_at",
+          "due_at",
+          "overdue"
+        ],
+        "type": "object"
+      },
+      "RequestList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RequestEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "RequirementsBody": {
         "description": "The job's weighted criteria.",
         "properties": {
@@ -2928,6 +3417,24 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "ResolveReview": {
+        "additionalProperties": false,
+        "properties": {
+          "resolution": {
+            "$ref": "#/components/schemas/ReviewResolution"
+          },
+          "response": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "resolution",
+          "response"
+        ],
         "type": "object"
       },
       "ResponseDays": {
@@ -2984,6 +3491,21 @@
           "max_days"
         ],
         "type": "object"
+      },
+      "ReviewKind": {
+        "enum": [
+          "human_review",
+          "dispute"
+        ],
+        "type": "string"
+      },
+      "ReviewResolution": {
+        "enum": [
+          "confirmed",
+          "changed",
+          "not_applicable"
+        ],
+        "type": "string"
       },
       "RightsResponseDays": {
         "description": "Response deadlines per right, in calendar days.",
@@ -5042,6 +5564,107 @@
         ]
       }
     },
+    "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/export": {
+      "post": {
+        "operationId": "exportCandidate",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The candidate's ID.",
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CandidateExport"
+                }
+              }
+            },
+            "description": "The JSON candidate export.",
+            "headers": {
+              "Content-Disposition": {
+                "description": "An attachment.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "A staff session is required."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Requires privacy.manage and the public Origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The unit or candidate was not found."
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The candidate's personal data has been erased."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Generate the same candidate data export for authorized staff.",
+        "tags": [
+          "privacy"
+        ]
+      }
+    },
     "/v1/business-units/{business_unit_id}/jobs": {
       "get": {
         "description": "Needs `jobs.read` in the unit. Newest first, `limit` per page (default 50, at most 100);\npass `next_cursor` back as `cursor` for the next page.",
@@ -5632,6 +6255,230 @@
         "summary": "List a business unit's members.",
         "tags": [
           "business-units"
+        ]
+      }
+    },
+    "/v1/business-units/{business_unit_id}/privacy-requests": {
+      "get": {
+        "operationId": "listUnitPrivacyRequests",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Open, scheduled, completed, or rejected.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Export, erasure, human_review, or dispute.",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestList"
+                }
+              }
+            },
+            "description": "The business unit's requests, overdue first."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "A filter is invalid."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "A staff session is required."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Requires candidates.manage in the unit."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The business unit was not found."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "List a business unit's privacy requests, overdue first.",
+        "tags": [
+          "privacy"
+        ]
+      }
+    },
+    "/v1/business-units/{business_unit_id}/privacy-requests/{id}/resolve": {
+      "post": {
+        "operationId": "resolvePrivacyRequest",
+        "parameters": [
+          {
+            "description": "The business unit's ID.",
+            "in": "path",
+            "name": "business_unit_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The request ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveReview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestEntry"
+                }
+              }
+            },
+            "description": "The completed request."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "A staff session is required."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Requires candidates.manage in the unit and the public Origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The unit or request was not found."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not an open review or dispute."
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The candidate's personal data has been erased."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The response is invalid."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Resolve an open review request and make the response available in the privacy portal.",
+        "tags": [
+          "privacy"
         ]
       }
     },
@@ -7044,6 +7891,65 @@
         ]
       }
     },
+    "/v1/portal/export": {
+      "get": {
+        "operationId": "downloadPortalExport",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CandidateExport"
+                }
+              }
+            },
+            "description": "The JSON candidate export.",
+            "headers": {
+              "Content-Disposition": {
+                "description": "An attachment.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "A valid portal session is required."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request comes from another site (`Sec-Fetch-Site` or `Origin`)."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Download the signed-in candidate's own data as JSON.",
+        "tags": [
+          "portal"
+        ]
+      }
+    },
     "/v1/portal/links": {
       "post": {
         "description": "For each candidate with this email in the organization who is not anonymized, in every\nbusiness unit, a single-use link to `/privacy/{organization_slug}/open` that works for 24\nhours is emailed in the candidate's locale. At most 3 emails per organization and email per\nhour. The response is the same `202` with the same empty body in every case: an unknown\norganization or email, an anonymized candidate, several candidates, and an address over its\nlimit. The request must carry `Origin` equal to the public origin.",
@@ -7166,6 +8072,150 @@
           }
         },
         "summary": "The signed-in candidate's privacy overview.",
+        "tags": [
+          "portal"
+        ]
+      }
+    },
+    "/v1/portal/requests": {
+      "post": {
+        "operationId": "createPortalPrivacyRequest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestEntry"
+                }
+              }
+            },
+            "description": "The new request and its deadline."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "A valid portal session is required."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request must carry the public Origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The evaluation does not belong to this candidate."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is invalid."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Open a request for human review or to dispute candidate data.",
+        "tags": [
+          "portal"
+        ]
+      }
+    },
+    "/v1/portal/requests/{id}": {
+      "get": {
+        "operationId": "getPortalPrivacyRequest",
+        "parameters": [
+          {
+            "description": "The request ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalRequestDetail"
+                }
+              }
+            },
+            "description": "The request, with the answer when resolved."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "A valid portal session is required."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The candidate has no such request."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Read one of the signed-in candidate's own privacy requests.",
         "tags": [
           "portal"
         ]
@@ -7311,6 +8361,106 @@
         "summary": "Sign out of the privacy portal.",
         "tags": [
           "portal"
+        ]
+      }
+    },
+    "/v1/privacy-requests": {
+      "get": {
+        "operationId": "listPrivacyRequests",
+        "parameters": [
+          {
+            "description": "Filter by business unit.",
+            "in": "query",
+            "name": "business_unit_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Open, scheduled, completed, or rejected.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Export, erasure, human_review, or dispute.",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by whether the request is overdue.",
+            "in": "query",
+            "name": "overdue",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestList"
+                }
+              }
+            },
+            "description": "The filtered register, overdue first."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "A filter is invalid."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "A staff session is required."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Requires privacy.read."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "Read the organization's privacy request register, overdue first.",
+        "tags": [
+          "privacy"
         ]
       }
     },

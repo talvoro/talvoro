@@ -262,7 +262,7 @@ pub struct PortalAiEvaluation {
     pub model: String,
 }
 
-/// A privacy request of the candidate (filled from ATS-002 S6).
+/// A privacy request of the candidate.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct PortalPrivacyRequest {
     #[schema(value_type = String, format = "uuid")]
@@ -291,7 +291,7 @@ pub struct PortalMe {
     pub consents: PortalConsents,
     /// The AI evaluations of the candidate's data, newest first.
     pub ai_evaluations: Vec<PortalAiEvaluation>,
-    /// Empty until privacy requests arrive.
+    /// Privacy requests of the signed-in candidate.
     pub requests: Vec<PortalPrivacyRequest>,
 }
 
@@ -360,7 +360,19 @@ fn portal_me(overview: PortalOverview) -> PortalMe {
                 })
             })
             .collect(),
-        requests: Vec::new(),
+        requests: overview
+            .requests
+            .into_iter()
+            .map(|request| PortalPrivacyRequest {
+                id: request.id,
+                kind: request.kind.as_str().to_owned(),
+                status: request.status.as_str().to_owned(),
+                created_at: request.created_at.to_string(),
+                due_at: request.due_at.to_string(),
+                completed_at: request.completed_at.map(|at| at.to_string()),
+                has_response: request.has_response,
+            })
+            .collect(),
     }
 }
 

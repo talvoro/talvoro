@@ -154,6 +154,9 @@ fn plans(
     target: &Tenant,
     n: u32,
 ) -> Option<Vec<Plan>> {
+    if let Some(plans) = privacy_request_plans(method, path, own, caller, target) {
+        return Some(plans);
+    }
     let under = |prefix: &str, method: &'static str, suffix: &str, body: Option<Value>| {
         foreign_ids(target)
             .into_iter()
@@ -615,6 +618,64 @@ fn plans(
     Some(plans)
 }
 
+/// The export and review operations with a staff session. A separate request property also
+/// addresses existing foreign review requests and evaluations.
+fn privacy_request_plans(
+    method: &str,
+    path: &str,
+    own: &Tenant,
+    caller: &User,
+    target: &Tenant,
+) -> Option<Vec<Plan>> {
+    let foreign_unit = target.units[0].id;
+    let foreign_id = target
+        .candidates
+        .first()
+        .map_or(target.id.as_uuid(), |candidate| candidate.id.as_uuid());
+    Some(match (method, path) {
+        ("get", "/v1/portal/export") => vec![Plan::own("GET", path, None)],
+        ("post", "/v1/portal/requests") => vec![Plan::own("POST", path, None)],
+        ("get", "/v1/portal/requests/{id}") => vec![Plan::own(
+            "GET",
+            format!("/v1/portal/requests/{foreign_id}"),
+            None,
+        )],
+        ("post", "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/export") => {
+            let mut plans = vec![Plan::foreign(
+                "POST",
+                format!("/v1/business-units/{foreign_unit}/candidates/{foreign_id}/export"),
+                None,
+            )];
+            if let Some(unit) = readable_unit(own, caller) {
+                plans.push(Plan::foreign(
+                    "POST",
+                    format!("/v1/business-units/{unit}/candidates/{foreign_id}/export"),
+                    None,
+                ));
+            }
+            plans
+        }
+        ("get", "/v1/business-units/{business_unit_id}/privacy-requests") => vec![Plan::foreign(
+            "GET",
+            format!("/v1/business-units/{foreign_unit}/privacy-requests"),
+            None,
+        )],
+        ("post", "/v1/business-units/{business_unit_id}/privacy-requests/{id}/resolve") => {
+            vec![Plan::foreign(
+                "POST",
+                format!("/v1/business-units/{foreign_unit}/privacy-requests/{foreign_id}/resolve"),
+                Some(json!({ "resolution": "confirmed", "response": "Reviewed." })),
+            )]
+        }
+        ("get", "/v1/privacy-requests") => vec![Plan::own(
+            "GET",
+            format!("/v1/privacy-requests?business_unit_id={foreign_unit}"),
+            None,
+        )],
+        _ => return None,
+    })
+}
+
 /// The requests a portal session makes for one portal operation, or `None` for an operation
 /// outside `/v1/portal/`. `foreign_consent` is a ledger row of the target organization's
 /// candidate; `notice` is the caller's current `ai_scoring` notice (`version`, `sha256`).
@@ -626,6 +687,9 @@ fn portal_plans(
     notice: &(u64, String),
     n: u32,
 ) -> Option<Vec<Plan>> {
+    if let Some(plans) = portal_privacy_request_plans(method, path, target) {
+        return Some(plans);
+    }
     let email = format!("portal-{n}-{}@example.com", uuid::Uuid::new_v4().simple());
     let plans = match (method, path) {
         // A link for an address the other organization does not have: `202`, nothing changes.
@@ -673,6 +737,23 @@ fn portal_plans(
         _ => return None,
     };
     Some(plans)
+}
+
+fn portal_privacy_request_plans(method: &str, path: &str, target: &Tenant) -> Option<Vec<Plan>> {
+    Some(match (method, path) {
+        ("get", "/v1/portal/export") => vec![Plan::own("GET", path, None)],
+        ("post", "/v1/portal/requests") => vec![Plan::own(
+            "POST",
+            path,
+            Some(json!({ "kind": "dispute", "message": "Please check my data." })),
+        )],
+        ("get", "/v1/portal/requests/{id}") => vec![Plan::foreign(
+            "GET",
+            format!("/v1/portal/requests/{}", target.id),
+            None,
+        )],
+        _ => return None,
+    })
 }
 
 /// Every `(method, path)` of the OpenAPI document.
@@ -1031,6 +1112,7 @@ pub fn check(cases: u32) {
         "portal_links",
         "portal_sessions",
         "privacy_consents",
+        "privacy_requests",
         "sessions",
         "llm_credentials",
     ] {
