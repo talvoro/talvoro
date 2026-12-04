@@ -1,0 +1,25 @@
+# The baseline test vectors in en-US (job requisitions spec §6.3). Source: the spec's minimum list, as of 2026-12-04.
+# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+generic.sex.preference	Men only.
+generic.sex.preference	Men-only shift.
+generic.sex.preference	Female candidates preferred for this role.
+generic.age.limit	We hire applicants under 35.
+generic.age.youth_preference	Join our young and energetic team!
+generic.age.digital_native	You are a digital native.
+generic.age.recent_graduate	Ideal for a recent graduate.
+generic.pregnancy.exclusion	No pregnant women.
+generic.pregnancy.test	A pregnancy test is required.
+generic.family.children	Candidates without children only.
+generic.marital.status	Must be single.
+generic.religion.preference	Christians preferred.
+generic.race.preference	Whites only.
+generic.origin.exclusion	No foreigners.
+generic.origin.native_speaker	Native English speaker required.
+generic.disability.exclusion	No disabled applicants.
+generic.orientation.preference	Heterosexual only.
+none	Must be at least 18 years old.
+none	You will manage a young product line.
+none	Salesman of the year award.
+none	Christian Dior brand experience.
+none	Women and men are equally welcome to apply.
+none	Under 5 minutes response time to customer tickets.

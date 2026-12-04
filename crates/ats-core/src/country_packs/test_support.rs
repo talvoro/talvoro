@@ -1,4 +1,5 @@
-//! Helpers shared by the packs' checksum tests (AC 2 and AC 4).
+//! Helpers shared by the packs' tests: the checksum tests (AC 2 and AC 4) and the guardrail's
+//! modified rule sets (job requisitions spec S2, AC 7).
 
 use std::cell::Cell;
 
@@ -162,4 +163,55 @@ pub fn vectors(file: &'static str) -> Vec<Vector> {
             Vector { columns, value }
         })
         .collect()
+}
+
+/// Every pack's guardrail files, in the registry's order: the input of `rules_version`.
+pub fn job_rule_files() -> Vec<super::JobRuleFiles> {
+    super::CountryPackRegistry::packs()
+        .iter()
+        .map(|pack| *pack.job_rule_files())
+        .collect()
+}
+
+/// Which file of a pack a modification changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobRuleFileKind {
+    Rules,
+    Phrases,
+    Vectors,
+    Data,
+}
+
+/// `files` with the first file of `kind` of the pack at `pack_index` changed by `change`. The
+/// changed text is leaked, so it is `'static` like a committed file.
+pub fn modified_job_rule_files(
+    files: &[super::JobRuleFiles],
+    pack_index: usize,
+    kind: JobRuleFileKind,
+    change: impl Fn(&str) -> String,
+) -> Vec<super::JobRuleFiles> {
+    use super::job_rules::RuleFile;
+
+    let leak = |file: RuleFile| RuleFile {
+        name: file.name,
+        text: Box::leak(change(file.text).into_boxed_str()),
+    };
+    let leak_language = |list: &'static [(crate::jobs::JobLanguage, RuleFile)]| {
+        let mut list = list.to_vec();
+        list[0].1 = leak(list[0].1);
+        &*Box::leak(list.into_boxed_slice())
+    };
+    let mut files = files.to_vec();
+    let pack = &mut files[pack_index];
+    match kind {
+        JobRuleFileKind::Rules => pack.rules = leak(pack.rules),
+        JobRuleFileKind::Phrases => pack.phrases = leak_language(pack.phrases),
+        JobRuleFileKind::Vectors => pack.vectors = leak_language(pack.vectors),
+        JobRuleFileKind::Data => {
+            let mut data = pack.data.to_vec();
+            data[0] = leak(data[0]);
+            pack.data = Box::leak(data.into_boxed_slice());
+        }
+    }
+    files
 }

@@ -1,0 +1,22 @@
+# The us pack's phrases in en-US (job requisitions spec §6.3). Source: the rules of job_rules.tsv, as of 2026-12-04.
+# Columns: rule_id, phrase. {number} matches any whole number.
+us.age.preference	{number} or younger
+us.age.preference	{number} years or younger
+us.age.preference	{number} years of age or younger
+us.age.preference	no one over {number}
+us.age.preference	over {number} need not apply
+us.sex.preference	gentlemen only
+us.sex.preference	ladies only
+us.sex.preference	guys only
+us.sex.preference	girls only
+us.sex.preference	girl friday
+us.citizenship.requirement	us citizen
+us.citizenship.requirement	us citizens
+us.citizenship.requirement	us citizenship
+us.citizenship.requirement	u s citizen
+us.citizenship.requirement	u s citizens
+us.citizenship.requirement	u s citizenship
+us.citizenship.requirement	american citizen
+us.citizenship.requirement	american citizens
+us.citizenship.requirement	american citizenship
+us.citizenship.requirement	green card holders only

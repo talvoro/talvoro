@@ -1,0 +1,250 @@
+//! The legal guardrail (job requisitions spec §6.3, §7.3; ADR 0005 §4): a pure, deterministic
+//! check of a job's content against the anti-discrimination phrase rules of its Country Pack and
+//! language, and against the pack's pay transparency rule. It never calls an LLM and never reads
+//! the database.
+//!
+//! The rules come from the packs ([`CountryPackRegistry`]); nothing country-specific lives here
+//! (REL-06). The phrases of the `generic` pack are the baseline every job is checked against;
+//! the job's own pack adds its phrases and its pay transparency rule.
+//!
+//! A finding's excerpt is the job's own text, which is staff free text: [`Finding`]'s `Debug`
+//! output leaves it out (spec §4).
+
+pub mod matcher;
+
+use std::fmt;
+
+use super::{JobContent, JobLanguage, WorkplaceType};
+use crate::country_packs::job_rules::{PayFacts, PayTransparencyRule};
+use crate::country_packs::{CountryPackRegistry, JobRule, PackJobRules, RuleCategory, Severity};
+
+/// The guardrail.
+pub struct JobGuardrail;
+
+/// The result of a check (spec §6.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComplianceReport {
+    /// The rule set the check ran with, such as `jr1-0123456789abcdef`.
+    pub rules_version: String,
+    /// In field order (title, description, each criterion's name and description, each knockout
+    /// question, then the location and pay findings), then by `start`, then by rule ID.
+    pub findings: Vec<Finding>,
+    /// Whether any finding is `block`.
+    pub blocking: bool,
+}
+
+/// The place of a phrase finding in its field.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TextMatch {
+    /// UTF-16 code unit offsets into the field: on character boundaries of the original text.
+    pub start: usize,
+    pub end: usize,
+    /// The matched text: the field's characters between `start` and `end`.
+    pub excerpt: String,
+}
+
+/// One rule a job breaks.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub rule_id: &'static str,
+    pub severity: Severity,
+    pub category: RuleCategory,
+    pub legal_reference: &'static str,
+    /// The JSON pointer of the field, such as `/requirements_json/criteria/2/name`.
+    pub pointer: String,
+    /// Where the phrase is; `None` for a pay or location finding.
+    pub text: Option<TextMatch>,
+}
+
+impl Finding {
+    /// The stable code of the finding: `compliance.<rule_id>`.
+    pub fn code(&self) -> String {
+        format!("compliance.{}", self.rule_id)
+    }
+}
+
+impl fmt::Debug for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The excerpt is staff free text: only the offsets appear.
+        f.debug_struct("Finding")
+            .field("rule_id", &self.rule_id)
+            .field("severity", &self.severity)
+            .field("pointer", &self.pointer)
+            .field("span", &self.text.as_ref().map(|t| (t.start, t.end)))
+            .finish_non_exhaustive()
+    }
+}
+
+/// The pointer of a pay finding: the salary's lower bound, as a request names it.
+pub const PAY_POINTER: &str = "/salary_min_cents";
+/// The pointer of a location finding: the subdivision, as a request names it.
+pub const LOCATION_POINTER: &str = "/location_subdivision_code";
+
+/// The rules a check applies: the phrase rule sets in order (the baseline first), and the pay
+/// transparency rule.
+pub struct RuleSets<'a> {
+    pub phrases: Vec<&'a PackJobRules>,
+    pub pay: PayTransparencyRule,
+    pub rules_version: &'a str,
+}
+
+impl JobGuardrail {
+    /// Checks `content` with the rules of this build: the baseline, the pack of the job's
+    /// country, and that pack's pay transparency rule.
+    pub fn check(content: &JobContent) -> ComplianceReport {
+        let country = content.location.country;
+        let pack = CountryPackRegistry::for_country(country);
+        let baseline = CountryPackRegistry::baseline_job_rules();
+        let mut phrases = vec![baseline];
+        if pack.job_rules().pack != baseline.pack {
+            phrases.push(pack.job_rules());
+        }
+        Self::check_with(
+            content,
+            &RuleSets {
+                phrases,
+                pay: pack.pay_transparency(country),
+                rules_version: CountryPackRegistry::rules_version(),
+            },
+        )
+    }
+
+    /// Checks `content` with `rules`.
+    pub fn check_with(content: &JobContent, rules: &RuleSets<'_>) -> ComplianceReport {
+        let mut findings = Vec::new();
+        for (pointer, text) in checked_fields(content) {
+            findings.extend(phrase_findings(
+                &pointer,
+                text,
+                content.language,
+                &rules.phrases,
+            ));
+        }
+        let facts = PayFacts {
+            remote: content.workplace_type == WorkplaceType::Remote,
+            subdivision: content.location.subdivision.as_deref(),
+            has_range: content.salary.is_some(),
+        };
+        for rule_id in rules.pay.findings(facts) {
+            let Some(rule) = find_rule(&rules.phrases, rule_id) else {
+                // Every pay rule ID is in its pack's `job_rules.tsv` (a unit test checks it).
+                continue;
+            };
+            let category = rule.category;
+            findings.push(finding(
+                rule,
+                if category == RuleCategory::Location {
+                    LOCATION_POINTER.to_owned()
+                } else {
+                    PAY_POINTER.to_owned()
+                },
+                None,
+            ));
+        }
+        let blocking = findings.iter().any(|f| f.severity == Severity::Block);
+        ComplianceReport {
+            rules_version: rules.rules_version.to_owned(),
+            findings,
+            blocking,
+        }
+    }
+}
+
+fn find_rule(sets: &[&PackJobRules], id: &str) -> Option<JobRule> {
+    sets.iter().find_map(|set| set.rule(id)).copied()
+}
+
+fn finding(rule: JobRule, pointer: String, text: Option<TextMatch>) -> Finding {
+    Finding {
+        rule_id: rule.id,
+        severity: rule.severity,
+        category: rule.category,
+        legal_reference: rule.legal_reference,
+        pointer,
+        text,
+    }
+}
+
+/// Every text a candidate or the public sees, with its JSON pointer, in field order.
+pub fn checked_fields(content: &JobContent) -> Vec<(String, &str)> {
+    let mut fields = vec![
+        ("/title".to_owned(), content.title.as_str()),
+        ("/description".to_owned(), content.description.as_str()),
+    ];
+    for (index, criterion) in content.requirements.criteria.iter().enumerate() {
+        fields.push((
+            format!("/requirements_json/criteria/{index}/name"),
+            &criterion.name,
+        ));
+        fields.push((
+            format!("/requirements_json/criteria/{index}/description"),
+            &criterion.description,
+        ));
+    }
+    for (index, question) in content.knockout_questions.iter().enumerate() {
+        fields.push((
+            format!("/knockout_questions/{index}/question"),
+            &question.question,
+        ));
+    }
+    fields
+}
+
+/// The phrase findings of one field, sorted by `start`, then rule ID. Overlapping matches of
+/// different rules are all kept; of one rule, the first (then the longest) is kept.
+fn phrase_findings(
+    pointer: &str,
+    text: &str,
+    language: JobLanguage,
+    sets: &[&PackJobRules],
+) -> Vec<Finding> {
+    let words = matcher::words(text);
+    // (start word, end word exclusive, rule)
+    let mut matches: Vec<(usize, usize, JobRule)> = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        for set in sets {
+            for phrase in set.phrases_starting_with(language, &word.text) {
+                if matcher::matches_at(&phrase.tokens, &words, at)
+                    && let Some(rule) = find_rule(sets, phrase.rule_id)
+                {
+                    matches.push((at, at + phrase.tokens.len(), rule));
+                }
+            }
+        }
+    }
+    matches.sort_by(|a, b| {
+        (a.2.id, a.0, std::cmp::Reverse(a.1)).cmp(&(b.2.id, b.0, std::cmp::Reverse(b.1)))
+    });
+    let mut kept: Vec<(usize, usize, JobRule)> = Vec::new();
+    for m in matches {
+        let overlaps = kept
+            .last()
+            .is_some_and(|last| last.2.id == m.2.id && m.0 < last.1);
+        if !overlaps {
+            kept.push(m);
+        }
+    }
+    let mut findings: Vec<Finding> = kept
+        .into_iter()
+        .map(|(first, last, rule)| {
+            let (first, last) = (&words[first], &words[last - 1]);
+            finding(
+                rule,
+                pointer.to_owned(),
+                Some(TextMatch {
+                    start: first.start_utf16,
+                    end: last.end_utf16,
+                    excerpt: text[first.start_byte..last.end_byte].to_owned(),
+                }),
+            )
+        })
+        .collect();
+    findings.sort_by(|a, b| {
+        let start = |f: &Finding| f.text.as_ref().map_or(0, |t| t.start);
+        (start(a), a.rule_id).cmp(&(start(b), b.rule_id))
+    });
+    findings
+}
+
+#[cfg(test)]
+mod tests;

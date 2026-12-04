@@ -8,11 +8,13 @@ mod privacy;
 
 use std::sync::LazyLock;
 
+use super::job_rules::{self, JobRuleFiles, PackJobRules, PayTransparencyRule, RuleFile};
 use super::privacy::PrivacyProfile;
 use super::{
     ContractType, CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject,
     dedicated_packs,
 };
+use crate::jobs::JobLanguage;
 
 impl TaxIdKind {
     /// A tax ID without a national rule.
@@ -60,9 +62,73 @@ static CONTRACT_TYPES: [ContractType; 5] = [
     },
 ];
 
+/// The legal guardrail's files of the pack (job requisitions spec §6.3, ADR 0005 §4).
+static JOB_RULE_FILES: JobRuleFiles = JobRuleFiles {
+    rules: RuleFile {
+        name: "job_rules.tsv",
+        text: include_str!("job_rules.tsv"),
+    },
+    phrases: &[
+        (
+            JobLanguage::EnUs,
+            RuleFile {
+                name: "job_phrases.en-US.tsv",
+                text: include_str!("job_phrases.en-US.tsv"),
+            },
+        ),
+        (
+            JobLanguage::PtBr,
+            RuleFile {
+                name: "job_phrases.pt-BR.tsv",
+                text: include_str!("job_phrases.pt-BR.tsv"),
+            },
+        ),
+    ],
+    vectors: &[
+        (
+            JobLanguage::EnUs,
+            RuleFile {
+                name: "job_vectors.en-US.tsv",
+                text: include_str!("job_vectors.en-US.tsv"),
+            },
+        ),
+        (
+            JobLanguage::PtBr,
+            RuleFile {
+                name: "job_vectors.pt-BR.tsv",
+                text: include_str!("job_vectors.pt-BR.tsv"),
+            },
+        ),
+    ],
+    data: &[],
+};
+
+static JOB_RULES: LazyLock<PackJobRules> =
+    LazyLock::new(|| job_rules::parse(PackId("generic"), &JOB_RULE_FILES, None));
+
+/// The baseline rules every pack includes: the generic pack's own.
+pub(super) fn baseline_job_rules() -> &'static PackJobRules {
+    &JOB_RULES
+}
+
 pub(super) struct GenericPack;
 
 impl CountryPack for GenericPack {
+    fn job_rule_files(&self) -> &'static JobRuleFiles {
+        &JOB_RULE_FILES
+    }
+
+    fn job_rules(&self) -> &'static PackJobRules {
+        &JOB_RULES
+    }
+
+    fn pay_transparency(&self, country: CountryCode) -> PayTransparencyRule {
+        if !COUNTRIES.contains(&country) {
+            return PayTransparencyRule::NONE;
+        }
+        PayTransparencyRule::NONE
+    }
+
     fn id(&self) -> PackId {
         PackId("generic")
     }

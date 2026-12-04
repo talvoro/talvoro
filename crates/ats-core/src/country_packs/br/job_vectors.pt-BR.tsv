@@ -1,0 +1,23 @@
+# The br pack's test vectors in pt-BR (job requisitions spec §6.3). Source: the spec's minimum list, each written with and without accents, as of 2026-12-04.
+# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+generic.sex.preference	Sexo masculino obrigatório.
+generic.sex.preference	Sexo masculino obrigatorio.
+br.appearance.good_appearance	Exigimos boa aparência.
+br.appearance.good_appearance	Exigimos boa aparencia.
+generic.age.limit	Idade máxima de 30 anos.
+generic.age.limit	Idade maxima de 30 anos.
+generic.marital.status	É necessário ser solteira.
+generic.marital.status	E necessario ser solteira.
+generic.family.children	Não ter filhos.
+generic.family.children	Nao ter filhos.
+generic.family.children	Candidatas sem filhos.
+generic.pregnancy.test	Exigimos teste de gravidez.
+generic.pregnancy.test	Exigimos exame de gestação.
+generic.pregnancy.test	Exigimos exame de gestacao.
+br.sex.military_certificate	Apresentar certificado de reservista.
+br.origin.nationality	Somente brasileiros.
+none	Ser maior de 18 anos.
+none	Maiores de 18 anos.
+none	Atendimento a gestantes.
+none	A aparência dos relatórios.
+none	A aparencia dos relatorios.

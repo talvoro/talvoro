@@ -1,0 +1,11 @@
+# The br pack's phrases in en-US (job requisitions spec §6.3). Source: the rules of job_rules.tsv, as of 2026-12-04.
+# Columns: rule_id, phrase. {number} matches any whole number.
+br.appearance.good_appearance	good appearance
+br.appearance.good_appearance	pleasant appearance
+br.appearance.good_appearance	attractive appearance
+br.appearance.good_appearance	good looking
+br.sex.military_certificate	military reservist certificate
+br.sex.military_certificate	reservist certificate
+br.origin.nationality	brazilians only
+br.origin.nationality	brazilian citizens only
+br.origin.nationality	native born brazilian

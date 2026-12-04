@@ -1,0 +1,124 @@
+# The baseline phrases in en-US (job requisitions spec §6.3, ADR 0005 §4). Source: the rules of job_rules.tsv, as of 2026-12-04.
+# Columns: rule_id, phrase. {number} matches any whole number.
+generic.sex.preference	men only
+generic.sex.preference	women only
+generic.sex.preference	male only
+generic.sex.preference	female only
+generic.sex.preference	males only
+generic.sex.preference	females only
+generic.sex.preference	only men
+generic.sex.preference	only women
+generic.sex.preference	must be male
+generic.sex.preference	must be female
+generic.sex.preference	men preferred
+generic.sex.preference	women preferred
+generic.sex.preference	male preferred
+generic.sex.preference	female preferred
+generic.sex.preference	males preferred
+generic.sex.preference	females preferred
+generic.sex.preference	male candidates only
+generic.sex.preference	female candidates only
+generic.sex.preference	male candidates preferred
+generic.sex.preference	female candidates preferred
+generic.sex.preference	male applicants only
+generic.sex.preference	female applicants only
+generic.sex.preference	male applicants preferred
+generic.sex.preference	female applicants preferred
+generic.age.limit	applicants under {number}
+generic.age.limit	candidates under {number}
+generic.age.limit	under {number} years old
+generic.age.limit	under {number} years of age
+generic.age.limit	under the age of {number}
+generic.age.limit	younger than {number}
+generic.age.limit	maximum age {number}
+generic.age.limit	maximum age of {number}
+generic.age.limit	max age {number}
+generic.age.limit	age limit {number}
+generic.age.limit	age limit of {number}
+generic.age.limit	no older than {number}
+generic.age.limit	not older than {number}
+generic.age.limit	aged {number} to {number}
+generic.age.limit	between {number} and {number} years old
+generic.age.youth_preference	young and energetic
+generic.age.youth_preference	young and dynamic
+generic.age.youth_preference	young team
+generic.age.youth_preference	young people
+generic.age.youth_preference	young professionals
+generic.age.youth_preference	young candidates
+generic.age.youth_preference	young applicants
+generic.age.youth_preference	young blood
+generic.age.youth_preference	youthful
+generic.age.digital_native	digital native
+generic.age.digital_native	digital natives
+generic.age.recent_graduate	recent graduate
+generic.age.recent_graduate	recent graduates
+generic.age.recent_graduate	recent college graduate
+generic.age.recent_graduate	recent college graduates
+generic.pregnancy.exclusion	no pregnant
+generic.pregnancy.exclusion	not be pregnant
+generic.pregnancy.exclusion	not currently pregnant
+generic.pregnancy.exclusion	pregnant women need not apply
+generic.pregnancy.test	pregnancy test
+generic.pregnancy.test	pregnancy testing
+generic.pregnancy.test	sterility test
+generic.pregnancy.test	sterilization certificate
+generic.pregnancy.test	proof of sterilization
+generic.family.children	without children
+generic.family.children	no children
+generic.family.children	no kids
+generic.family.children	childless
+generic.family.children	must not have children
+generic.marital.status	must be single
+generic.marital.status	must be unmarried
+generic.marital.status	must be married
+generic.marital.status	unmarried only
+generic.marital.status	single women only
+generic.marital.status	single men only
+generic.marital.status	single candidates only
+generic.marital.status	married candidates only
+generic.religion.preference	christians preferred
+generic.religion.preference	christians only
+generic.religion.preference	christian candidates preferred
+generic.religion.preference	christian candidates only
+generic.religion.preference	muslims preferred
+generic.religion.preference	muslims only
+generic.religion.preference	jews only
+generic.religion.preference	jewish candidates only
+generic.religion.preference	catholics preferred
+generic.religion.preference	catholics only
+generic.religion.preference	hindus only
+generic.religion.preference	must be christian
+generic.religion.preference	must be catholic
+generic.religion.preference	must be muslim
+generic.religion.preference	must be jewish
+generic.religion.preference	must be religious
+generic.religion.preference	atheists need not apply
+generic.race.preference	whites only
+generic.race.preference	white candidates only
+generic.race.preference	white applicants only
+generic.race.preference	white candidates preferred
+generic.race.preference	caucasian only
+generic.race.preference	caucasians only
+generic.race.preference	caucasian preferred
+generic.race.preference	caucasian candidates preferred
+generic.race.preference	no blacks
+generic.race.preference	light skinned
+generic.origin.exclusion	no foreigners
+generic.origin.exclusion	foreigners need not apply
+generic.origin.exclusion	no immigrants
+generic.origin.native_speaker	native speaker
+generic.origin.native_speaker	native speakers
+generic.origin.native_speaker	native english speaker
+generic.origin.native_speaker	native english speakers
+generic.origin.native_speaker	native spanish speaker
+generic.origin.native_speaker	native portuguese speaker
+generic.disability.exclusion	no disabled
+generic.disability.exclusion	no handicapped
+generic.disability.exclusion	no disabilities
+generic.disability.exclusion	able bodied only
+generic.disability.exclusion	must not have a disability
+generic.orientation.preference	heterosexual only
+generic.orientation.preference	heterosexuals only
+generic.orientation.preference	no gays
+generic.orientation.preference	no homosexuals
+generic.orientation.preference	no lgbt

@@ -1,0 +1,13 @@
+# The eu pack's phrases in en-US (job requisitions spec §6.3). Source: the rules of job_rules.tsv, as of 2026-12-04.
+# Columns: rule_id, phrase. {number} matches any whole number.
+eu.age.preference	{number} or younger
+eu.age.preference	{number} years or younger
+eu.age.preference	aged {number} or under
+eu.age.preference	aged {number} or younger
+eu.origin.nationality	eu citizen
+eu.origin.nationality	eu citizens
+eu.origin.nationality	eu citizenship
+eu.origin.nationality	eu national
+eu.origin.nationality	eu nationals
+eu.origin.nationality	eu passport
+eu.origin.nationality	european citizenship

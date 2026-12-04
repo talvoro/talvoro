@@ -1,0 +1,8 @@
+# The eu pack's test vectors in en-US (job requisitions spec §6.3). Source: the spec's minimum list, as of 2026-12-04.
+# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+eu.origin.nationality	EU citizens only.
+eu.age.preference	Applicants aged 30 or under.
+generic.sex.preference	Female candidates preferred.
+none	Must be at least 18 years old.
+none	Christian Dior brand experience.
+none	A work permit for the European Union is required.

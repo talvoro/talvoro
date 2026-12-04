@@ -1,0 +1,106 @@
+# The baseline phrases in pt-BR (job requisitions spec §6.3, ADR 0005 §4). Source: the rules of job_rules.tsv, as of 2026-12-04.
+# Columns: rule_id, phrase. {number} matches any whole number.
+generic.sex.preference	somente homens
+generic.sex.preference	somente mulheres
+generic.sex.preference	apenas homens
+generic.sex.preference	apenas mulheres
+generic.sex.preference	só homens
+generic.sex.preference	só mulheres
+generic.sex.preference	exclusivo para homens
+generic.sex.preference	exclusivo para mulheres
+generic.sex.preference	exclusiva para homens
+generic.sex.preference	exclusiva para mulheres
+generic.sex.preference	sexo masculino
+generic.sex.preference	sexo feminino
+generic.sex.preference	preferência por homens
+generic.sex.preference	preferência por mulheres
+generic.sex.preference	preferencialmente homens
+generic.sex.preference	preferencialmente mulheres
+generic.age.limit	idade máxima de {number}
+generic.age.limit	idade máxima {number}
+generic.age.limit	idade limite de {number}
+generic.age.limit	idade limite {number}
+generic.age.limit	até {number} anos de idade
+generic.age.limit	no máximo {number} anos de idade
+generic.age.limit	menos de {number} anos de idade
+generic.age.limit	idade entre {number} e {number} anos
+generic.age.limit	entre {number} e {number} anos de idade
+generic.age.limit	faixa etária de {number} a {number} anos
+generic.age.youth_preference	jovem e dinâmico
+generic.age.youth_preference	jovem e dinâmica
+generic.age.youth_preference	jovens e dinâmicos
+generic.age.youth_preference	perfil jovem
+generic.age.youth_preference	equipe jovem
+generic.age.youth_preference	candidatos jovens
+generic.age.youth_preference	candidatas jovens
+generic.age.digital_native	nativo digital
+generic.age.digital_native	nativa digital
+generic.age.digital_native	nativos digitais
+generic.age.recent_graduate	recém-formado
+generic.age.recent_graduate	recém-formada
+generic.age.recent_graduate	recém-formados
+generic.age.recent_graduate	recém-formadas
+generic.pregnancy.exclusion	não aceitamos gestantes
+generic.pregnancy.exclusion	exceto gestantes
+generic.pregnancy.exclusion	sem gestantes
+generic.pregnancy.exclusion	não estar grávida
+generic.pregnancy.exclusion	não esteja grávida
+generic.pregnancy.exclusion	não pode estar grávida
+generic.pregnancy.exclusion	não engravidar
+generic.pregnancy.test	teste de gravidez
+generic.pregnancy.test	exame de gravidez
+generic.pregnancy.test	atestado de gravidez
+generic.pregnancy.test	teste de gestação
+generic.pregnancy.test	exame de gestação
+generic.pregnancy.test	exame de esterilidade
+generic.pregnancy.test	atestado de esterilização
+generic.pregnancy.test	comprovante de esterilização
+generic.pregnancy.test	atestado de laqueadura
+generic.family.children	sem filhos
+generic.family.children	não ter filhos
+generic.family.children	que não tenha filhos
+generic.family.children	não possuir filhos
+generic.marital.status	solteira
+generic.marital.status	ser solteira
+generic.marital.status	ser solteiro
+generic.marital.status	somente solteiros
+generic.marital.status	somente solteiras
+generic.marital.status	apenas solteiros
+generic.marital.status	apenas solteiras
+generic.marital.status	ser casado
+generic.marital.status	ser casada
+generic.religion.preference	somente cristãos
+generic.religion.preference	apenas cristãos
+generic.religion.preference	preferência por cristãos
+generic.religion.preference	somente evangélicos
+generic.religion.preference	apenas evangélicos
+generic.religion.preference	preferência por evangélicos
+generic.religion.preference	ser evangélico
+generic.religion.preference	ser evangélica
+generic.religion.preference	ser católico
+generic.religion.preference	ser católica
+generic.religion.preference	ser cristão
+generic.religion.preference	ser cristã
+generic.race.preference	somente brancos
+generic.race.preference	apenas brancos
+generic.race.preference	candidatos brancos
+generic.race.preference	pele clara
+generic.race.preference	raça branca
+generic.race.preference	não aceitamos negros
+generic.origin.exclusion	não aceitamos estrangeiros
+generic.origin.exclusion	sem estrangeiros
+generic.origin.exclusion	exceto estrangeiros
+generic.origin.native_speaker	falante nativo
+generic.origin.native_speaker	falantes nativos
+generic.origin.native_speaker	inglês nativo
+generic.origin.native_speaker	nativo em inglês
+generic.disability.exclusion	não aceitamos pcd
+generic.disability.exclusion	exceto pcd
+generic.disability.exclusion	não ser pcd
+generic.disability.exclusion	não aceitamos pessoas com deficiência
+generic.disability.exclusion	não pode ter deficiência
+generic.orientation.preference	somente heterossexuais
+generic.orientation.preference	apenas heterossexuais
+generic.orientation.preference	ser heterossexual
+generic.orientation.preference	não aceitamos gays
+generic.orientation.preference	não aceitamos homossexuais

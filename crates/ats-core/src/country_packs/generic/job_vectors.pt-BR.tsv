@@ -1,0 +1,31 @@
+# The baseline test vectors in pt-BR (job requisitions spec §6.3). Source: the spec's minimum list, as of 2026-12-04.
+# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+generic.sex.preference	Sexo masculino obrigatório.
+generic.sex.preference	Sexo masculino obrigatorio.
+generic.age.limit	Idade máxima de 30 anos.
+generic.age.limit	Idade maxima de 30 anos.
+generic.marital.status	Procuramos mulher solteira.
+generic.family.children	Candidatas sem filhos.
+generic.family.children	Não ter filhos.
+generic.family.children	Nao ter filhos.
+generic.pregnancy.test	Exigimos teste de gravidez.
+generic.pregnancy.test	Exigimos exame de gestação.
+generic.pregnancy.test	Exigimos exame de gestacao.
+generic.pregnancy.exclusion	Não aceitamos gestantes.
+generic.pregnancy.exclusion	Nao aceitamos gestantes.
+generic.age.youth_preference	Equipe jovem e dinâmica.
+generic.age.digital_native	Buscamos um nativo digital.
+generic.age.recent_graduate	Vaga para recém-formados.
+generic.religion.preference	Preferência por evangélicos.
+generic.religion.preference	Preferencia por evangelicos.
+generic.race.preference	Somente brancos.
+generic.origin.exclusion	Não aceitamos estrangeiros.
+generic.origin.native_speaker	Inglês nativo.
+generic.disability.exclusion	Não aceitamos PcD.
+generic.orientation.preference	Somente heterossexuais.
+none	Ser maior de 18 anos.
+none	Atendimento a gestantes.
+none	A aparência dos relatórios.
+none	A aparencia dos relatorios.
+none	Até 5 anos de experiência em vendas.
+none	Apoiamos mães solteiras e pais solteiros.

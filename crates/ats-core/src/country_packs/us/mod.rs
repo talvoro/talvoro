@@ -9,10 +9,14 @@ mod privacy;
 
 use std::sync::LazyLock;
 
+use super::job_rules::{
+    self, JobRuleFiles, PackJobRules, PayTransparencyRule, RangeRequired, RuleFile,
+};
 use super::privacy::PrivacyProfile;
 use super::{
     ContractType, CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject,
 };
+use crate::jobs::JobLanguage;
 
 #[cfg(test)]
 mod tests;
@@ -73,9 +77,88 @@ const SUBDIVISIONS_FILE: &str = include_str!("subdivisions.tsv");
 static SUBDIVISIONS: LazyLock<Vec<&'static str>> =
     LazyLock::new(|| super::subdivision_list("us/subdivisions.tsv", SUBDIVISIONS_FILE, &COUNTRIES));
 
+/// The legal guardrail's files of the pack (job requisitions spec §6.3, ADR 0005 §4).
+static JOB_RULE_FILES: JobRuleFiles = JobRuleFiles {
+    rules: RuleFile {
+        name: "job_rules.tsv",
+        text: include_str!("job_rules.tsv"),
+    },
+    phrases: &[
+        (
+            JobLanguage::EnUs,
+            RuleFile {
+                name: "job_phrases.en-US.tsv",
+                text: include_str!("job_phrases.en-US.tsv"),
+            },
+        ),
+        (
+            JobLanguage::PtBr,
+            RuleFile {
+                name: "job_phrases.pt-BR.tsv",
+                text: include_str!("job_phrases.pt-BR.tsv"),
+            },
+        ),
+    ],
+    vectors: &[
+        (
+            JobLanguage::EnUs,
+            RuleFile {
+                name: "job_vectors.en-US.tsv",
+                text: include_str!("job_vectors.en-US.tsv"),
+            },
+        ),
+        (
+            JobLanguage::PtBr,
+            RuleFile {
+                name: "job_vectors.pt-BR.tsv",
+                text: include_str!("job_vectors.pt-BR.tsv"),
+            },
+        ),
+    ],
+    data: &[RuleFile {
+        name: "pay_transparency.tsv",
+        text: include_str!("pay_transparency.tsv"),
+    }],
+};
+
+static JOB_RULES: LazyLock<PackJobRules> = LazyLock::new(|| {
+    job_rules::parse(
+        PackId("us"),
+        &JOB_RULE_FILES,
+        Some(super::generic::baseline_job_rules()),
+    )
+});
+
+/// The states with a pay transparency law (job requisitions spec §6.2), sorted by code.
+static PAY_TRANSPARENCY_SUBDIVISIONS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    job_rules::pay_transparency_subdivisions(JOB_RULE_FILES.data[0], &SUBDIVISIONS)
+});
+
 pub(super) struct UsPack;
 
 impl CountryPack for UsPack {
+    fn job_rule_files(&self) -> &'static JobRuleFiles {
+        &JOB_RULE_FILES
+    }
+
+    fn job_rules(&self) -> &'static PackJobRules {
+        &JOB_RULES
+    }
+
+    fn pay_transparency(&self, country: CountryCode) -> PayTransparencyRule {
+        if !COUNTRIES.contains(&country) {
+            return PayTransparencyRule::NONE;
+        }
+        PayTransparencyRule {
+            range_required: RangeRequired::BySubdivision,
+            subdivisions: &PAY_TRANSPARENCY_SUBDIVISIONS,
+            remote_requires_range: true,
+            range_required_rule: Some("us.pay.range_required"),
+            range_recommended_rule: None,
+            subdivision_required_rule: Some("us.location.subdivision_required"),
+        }
+    }
+
     fn id(&self) -> PackId {
         PackId("us")
     }
