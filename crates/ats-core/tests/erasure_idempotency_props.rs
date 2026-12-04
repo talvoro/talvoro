@@ -92,12 +92,23 @@ async fn run(world: &World, candidate: &Seeded, op: Op, now: Timestamp) -> Optio
     Some(receipt)
 }
 
-async fn run_case(pool: &PgPool, root: Arc<tempfile::TempDir>, us: bool, steps: Vec<Step>, case: usize) {
+async fn run_case(
+    pool: &PgPool,
+    root: Arc<tempfile::TempDir>,
+    us: bool,
+    steps: Vec<Step>,
+    case: usize,
+) {
     let start: Timestamp = "2026-12-01T10:00:00Z".parse().unwrap();
     let world = World::new(pool, &format!("idempotent-{case}"), root).await;
     let unit = if us { world.us } else { world.eu };
     let candidate = world
-        .seed(unit, &format!("idem{case}"), 3_000_000_000 + case as u64, start)
+        .seed(
+            unit,
+            &format!("idem{case}"),
+            3_000_000_000 + case as u64,
+            start,
+        )
         .await;
     // Retention never ends here, so every anonymization comes from an erasure request.
     system_execute(
@@ -142,7 +153,9 @@ async fn run_case(pool: &PgPool, root: Arc<tempfile::TempDir>, us: bool, steps: 
     let requests: Vec<String> = testing::snapshot(pool, "privacy_requests")
         .await
         .into_iter()
-        .filter(|row| row.contains(&candidate.id.to_string()) && row.contains("\"kind\":\"erasure\""))
+        .filter(|row| {
+            row.contains(&candidate.id.to_string()) && row.contains("\"kind\":\"erasure\"")
+        })
         .collect();
     if receipts.is_empty() {
         assert!(requests.is_empty());
@@ -151,11 +164,24 @@ async fn run_case(pool: &PgPool, root: Arc<tempfile::TempDir>, us: bool, steps: 
     }
     assert_eq!(requests.len(), 1, "one erasure request");
     let request_id = receipts[0].request_id;
-    assert!(receipts.iter().all(|receipt| receipt.request_id == request_id));
+    assert!(
+        receipts
+            .iter()
+            .all(|receipt| receipt.request_id == request_id)
+    );
     assert!(requests[0].contains(&request_id.to_string()));
-    assert!(anonymized_at.is_some(), "the final sweep ran the scheduled erasure");
-    assert_eq!(audit_count(pool, "erasure.completed", candidate.id).await, 1);
-    assert_eq!(audit_count(pool, "retention.anonymized", candidate.id).await, 0);
+    assert!(
+        anonymized_at.is_some(),
+        "the final sweep ran the scheduled erasure"
+    );
+    assert_eq!(
+        audit_count(pool, "erasure.completed", candidate.id).await,
+        1
+    );
+    assert_eq!(
+        audit_count(pool, "retention.anonymized", candidate.id).await,
+        0
+    );
     assert_eq!(
         audit_count(pool, "erasure.scheduled", candidate.id).await,
         usize::from(us)

@@ -62,9 +62,14 @@ impl World {
         // The organization's first unit is in the US, and `create_business_unit` adds one in DE.
         let (org, us) = testing::create_organization(pool, slug).await;
         let eu = testing::create_business_unit(pool, org, "EU unit").await;
-        let owner =
-            testing::insert_user(pool, org, &format!("owner@{slug}.example"), OrgRole::Owner, None)
-                .await;
+        let owner = testing::insert_user(
+            pool,
+            org,
+            &format!("owner@{slug}.example"),
+            OrgRole::Owner,
+            None,
+        )
+        .await;
         let clock = Arc::new(ManualClock::new(Timestamp::UNIX_EPOCH));
         let local = LocalFsObjectStore::new(
             root.path().to_path_buf(),
@@ -92,7 +97,13 @@ impl World {
     /// Stores a candidate of `unit` at `at` with `canary` in every piece of personal data: the
     /// name, the email, the phone, a review request's message and staff response, an AI
     /// evaluation's outcome, and a stored file; plus an `ai_scoring` grant and a portal session.
-    pub async fn seed(&self, unit: BusinessUnitId, canary: &str, phone: u64, at: Timestamp) -> Seeded {
+    pub async fn seed(
+        &self,
+        unit: BusinessUnitId,
+        canary: &str,
+        phone: u64,
+        at: Timestamp,
+    ) -> Seeded {
         let id = testing::insert_candidate(
             &self.pool,
             self.org,
@@ -233,7 +244,11 @@ pub async fn system_execute(pool: &PgPool, sql: &str, first: Uuid) {
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query(sql).bind(first).execute(&mut *tx).await.unwrap();
+    sqlx::query(sql)
+        .bind(first)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
 }
 

@@ -251,25 +251,24 @@ impl Workers {
             .connect_lazy_with((*pool.connect_options()).clone());
         let workers_pool = pool.clone();
         let noop = noop_job(pool.clone()).await?;
-        let purge_rate_windows = purge_rate_windows_job(pool.clone(), settings.clock.clone()).await?;
+        let purge_rate_windows =
+            purge_rate_windows_job(pool.clone(), settings.clock.clone()).await?;
         let schedule: ZonedSchedule = PURGE_RATE_WINDOWS_SCHEDULE
             .parse()
             .map_err(|_| WorkerError::Schedule)?;
         purge_rate_windows
             .schedule(&schedule, &PurgeRateWindows {})
             .await?;
-        let delete_objects = privacy_jobs::delete_objects_job(pool.clone(), settings.storage).await?;
+        let delete_objects =
+            privacy_jobs::delete_objects_job(pool.clone(), settings.storage).await?;
         let sweep_organization = privacy_jobs::sweep_organization_job(
             Erasure::new(pool.clone()),
             settings.clock.clone(),
         )
         .await?;
-        let retention_sweep = privacy_jobs::retention_sweep_job(
-            pool,
-            sweep_organization.clone(),
-            settings.clock,
-        )
-        .await?;
+        let retention_sweep =
+            privacy_jobs::retention_sweep_job(pool, sweep_organization.clone(), settings.clock)
+                .await?;
         retention_sweep
             .schedule(&settings.retention_sweep, &RetentionSweep {})
             .await?;

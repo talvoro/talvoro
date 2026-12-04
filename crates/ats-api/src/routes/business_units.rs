@@ -15,8 +15,8 @@ use ats_core::privacy::audit::{Actor, AuditEvent, NewAuditEntry, Subject, TraceI
 use ats_core::repo;
 use ats_core::repo::business_units::{BusinessUnit, WriteError};
 use axum::extract::{Path, Query, State};
-use axum::{Extension, Json};
 use axum::http::StatusCode;
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;

@@ -193,14 +193,20 @@ async fn run_case(harness: &Harness, plans: Vec<Plan>, case: usize) {
     for (candidate, plan) in &seeded {
         let phone = format!("+1{}", candidate.phone_canary);
         if plan.erase.is_none() {
-            assert!(dump.contains(&candidate.canary), "a kept candidate keeps their data");
+            assert!(
+                dump.contains(&candidate.canary),
+                "a kept candidate keeps their data"
+            );
             assert!(world.stored_bytes_contain(&candidate.canary));
             continue;
         }
         for needle in [candidate.canary.as_str(), phone.as_str()] {
             assert!(!dump.contains(needle), "a table holds an erased canary");
             assert!(!logs.contains(needle), "a log line holds an erased canary");
-            assert!(!exports.contains(needle), "another export holds an erased canary");
+            assert!(
+                !exports.contains(needle),
+                "another export holds an erased canary"
+            );
         }
         assert!(
             !world.stored_bytes_contain(&candidate.canary),

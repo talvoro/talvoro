@@ -43,7 +43,10 @@ pub struct SweepReport {
 /// System scope: the organizations that have due work at `now`, in ID order. A grant past its
 /// expiry that is still its pair's latest row, a scheduled erasure past its hold, a candidate past
 /// their retention date without a live `talent_pool` grant, or an outbox row older than a day.
-pub async fn organizations_due(pool: &PgPool, now: Timestamp) -> Result<Vec<OrganizationId>, DbError> {
+pub async fn organizations_due(
+    pool: &PgPool,
+    now: Timestamp,
+) -> Result<Vec<OrganizationId>, DbError> {
     const DUE: &str = "SELECT o.id FROM organizations o
 WHERE EXISTS (
     SELECT 1 FROM candidates c
@@ -118,9 +121,13 @@ async fn expire_grants(
     let mut written = 0;
     loop {
         let mut tx = TenantTx::begin(pool, scope).await?;
-        let batch =
-            repo::candidate_data::lock_sweep_batch(&mut tx, SweepStep::ExpiredGrants, now, BATCH_SIZE)
-                .await?;
+        let batch = repo::candidate_data::lock_sweep_batch(
+            &mut tx,
+            SweepStep::ExpiredGrants,
+            now,
+            BATCH_SIZE,
+        )
+        .await?;
         if batch.is_empty() {
             return Ok(written);
         }
@@ -139,7 +146,8 @@ async fn expire_candidate_grants(
 ) -> Result<u64, DbError> {
     let mut written = 0;
     for purpose in Purpose::ALL {
-        let Some(grant) = repo::privacy_consents::latest(tx, unit, candidate, purpose).await? else {
+        let Some(grant) = repo::privacy_consents::latest(tx, unit, candidate, purpose).await?
+        else {
             continue;
         };
         let Some(expiry) = grant.expires_at.filter(|expiry| *expiry <= now) else {

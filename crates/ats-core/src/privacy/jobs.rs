@@ -141,7 +141,9 @@ pub async fn sweep_organization_job(
                     clock.now(),
                 )
                 .await
-                .map_err(|_| underway::task::Error::Retryable(PrivacyJobFailed::Sweep.to_string()))?;
+                .map_err(|_| {
+                    underway::task::Error::Retryable(PrivacyJobFailed::Sweep.to_string())
+                })?;
                 To::done()
             }
         })

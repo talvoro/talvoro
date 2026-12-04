@@ -347,9 +347,7 @@ impl AuditEvent {
             Self::ErasureScheduled { .. } => AuditAction::ErasureScheduled,
             Self::ErasureCompleted { .. } => AuditAction::ErasureCompleted,
             Self::RetentionAnonymized { .. } => AuditAction::RetentionAnonymized,
-            Self::BusinessUnitRetentionChanged { .. } => {
-                AuditAction::BusinessUnitRetentionChanged
-            }
+            Self::BusinessUnitRetentionChanged { .. } => AuditAction::BusinessUnitRetentionChanged,
         }
     }
 

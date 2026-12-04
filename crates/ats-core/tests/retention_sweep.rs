@@ -116,7 +116,13 @@ async fn ledger_len(pool: &PgPool, id: CandidateId) -> usize {
         .len()
 }
 
-async fn grant(world: &World, unit: BusinessUnitId, id: CandidateId, at: Timestamp, expires: Timestamp) {
+async fn grant(
+    world: &World,
+    unit: BusinessUnitId,
+    id: CandidateId,
+    at: Timestamp,
+    expires: Timestamp,
+) {
     append_consent(
         &world.pool,
         world.org,
@@ -131,7 +137,12 @@ async fn grant(world: &World, unit: BusinessUnitId, id: CandidateId, at: Timesta
     .await;
 }
 
-async fn erase(world: &World, unit: BusinessUnitId, id: CandidateId, at: Timestamp) -> ats_core::privacy::erasure::ErasureReceipt {
+async fn erase(
+    world: &World,
+    unit: BusinessUnitId,
+    id: CandidateId,
+    at: Timestamp,
+) -> ats_core::privacy::erasure::ErasureReceipt {
     let mut tx = testing::tenant_tx(&world.pool, world.org).await;
     let receipt = world
         .erasure
@@ -165,12 +176,25 @@ async fn consent_expiry_writes_one_expired_row_for_a_grant_that_is_still_the_lat
     for id in [lapsed, withdrawn, renewed] {
         grant(&world, world.eu, id, t0, t0 + days(30)).await;
     }
-    append_consent(&pool, world.org, world.eu, withdrawn, Purpose::TalentPool, ConsentAction::Withdrawn, 1, None, t0 + days(10)).await;
+    append_consent(
+        &pool,
+        world.org,
+        world.eu,
+        withdrawn,
+        Purpose::TalentPool,
+        ConsentAction::Withdrawn,
+        1,
+        None,
+        t0 + days(10),
+    )
+    .await;
     grant(&world, world.eu, renewed, t0 + days(20), t0 + days(60)).await;
 
     assert_eq!(sweep_at(&world, t0 + days(29)).await.expired_grants, 0);
     assert_eq!(sweep_at(&world, t0 + days(31)).await.expired_grants, 1);
-    let expired = latest(&world, world.eu, lapsed, Purpose::TalentPool).await.unwrap();
+    let expired = latest(&world, world.eu, lapsed, Purpose::TalentPool)
+        .await
+        .unwrap();
     assert_eq!(expired.action, ConsentAction::Expired);
     assert_eq!(expired.occurred_at, t0 + days(30), "recorded at the expiry");
     assert_eq!(expired.evidence_message_id, None);
@@ -178,22 +202,36 @@ async fn consent_expiry_writes_one_expired_row_for_a_grant_that_is_still_the_lat
 
     // A second sweep writes nothing new; a withdrawn grant never expires; the renewed pair's
     // older grant is no longer the latest row.
-    let before: Vec<usize> =
-        futures_len(&pool, &[lapsed, withdrawn, renewed]).await;
-    assert_eq!(sweep_at(&world, t0 + days(31)).await, SweepReport::default());
-    assert_eq!(futures_len(&pool, &[lapsed, withdrawn, renewed]).await, before);
+    let before: Vec<usize> = futures_len(&pool, &[lapsed, withdrawn, renewed]).await;
     assert_eq!(
-        latest(&world, world.eu, withdrawn, Purpose::TalentPool).await.unwrap().action,
+        sweep_at(&world, t0 + days(31)).await,
+        SweepReport::default()
+    );
+    assert_eq!(
+        futures_len(&pool, &[lapsed, withdrawn, renewed]).await,
+        before
+    );
+    assert_eq!(
+        latest(&world, world.eu, withdrawn, Purpose::TalentPool)
+            .await
+            .unwrap()
+            .action,
         ConsentAction::Withdrawn
     );
     assert_eq!(audit_count(&pool, "consent.expired", withdrawn).await, 0);
     assert_eq!(
-        latest(&world, world.eu, renewed, Purpose::TalentPool).await.unwrap().action,
+        latest(&world, world.eu, renewed, Purpose::TalentPool)
+            .await
+            .unwrap()
+            .action,
         ConsentAction::Granted
     );
     assert_eq!(sweep_at(&world, t0 + days(61)).await.expired_grants, 1);
     assert_eq!(audit_count(&pool, "consent.expired", renewed).await, 1);
-    assert_eq!(sweep_at(&world, t0 + days(400)).await, SweepReport::default());
+    assert_eq!(
+        sweep_at(&world, t0 + days(400)).await,
+        SweepReport::default()
+    );
 }
 
 async fn futures_len(pool: &PgPool, ids: &[CandidateId]) -> Vec<usize> {
@@ -222,15 +260,27 @@ async fn the_sweeper_runs_scheduled_erasures_and_anonymizes_ended_retention() {
     assert_eq!(receipt.execute_after, Some(t0 + days(365)));
 
     let report = sweep_at(&world, t0 + days(11)).await;
-    assert_eq!((report.scheduled_erasures, report.retention_anonymized), (0, 1));
+    assert_eq!(
+        (report.scheduled_erasures, report.retention_anonymized),
+        (0, 1)
+    );
     assert!(anonymized_at(&world, world.eu, ended).await.is_some());
-    assert!(anonymized_at(&world, world.eu, pooled).await.is_none(), "the talent pool keeps it");
-    assert!(anonymized_at(&world, world.us, held).await.is_none(), "the hold still runs");
+    assert!(
+        anonymized_at(&world, world.eu, pooled).await.is_none(),
+        "the talent pool keeps it"
+    );
+    assert!(
+        anonymized_at(&world, world.us, held).await.is_none(),
+        "the hold still runs"
+    );
     assert_eq!(audit_count(&pool, "retention.anonymized", ended).await, 1);
     assert_eq!(audit_count(&pool, "erasure.completed", ended).await, 0);
     let requests = erasure_support::rows_about(&pool, "privacy_requests", ended.as_uuid()).await;
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].contains("\"requested_by\":\"system\"") && requests[0].contains("\"status\":\"completed\""));
+    assert!(
+        requests[0].contains("\"requested_by\":\"system\"")
+            && requests[0].contains("\"status\":\"completed\"")
+    );
 
     let report = sweep_at(&world, t0 + days(101)).await;
     assert_eq!((report.expired_grants, report.retention_anonymized), (1, 1));
@@ -238,8 +288,14 @@ async fn the_sweeper_runs_scheduled_erasures_and_anonymizes_ended_retention() {
 
     assert_eq!(sweep_at(&world, t0 + days(364)).await.scheduled_erasures, 0);
     let report = sweep_at(&world, t0 + days(366)).await;
-    assert_eq!((report.scheduled_erasures, report.retention_anonymized), (1, 0));
-    assert_eq!(anonymized_at(&world, world.us, held).await, Some(t0 + days(366)));
+    assert_eq!(
+        (report.scheduled_erasures, report.retention_anonymized),
+        (1, 0)
+    );
+    assert_eq!(
+        anonymized_at(&world, world.us, held).await,
+        Some(t0 + days(366))
+    );
     assert_eq!(audit_count(&pool, "erasure.scheduled", held).await, 1);
     assert_eq!(audit_count(&pool, "erasure.completed", held).await, 1);
     assert_eq!(audit_count(&pool, "retention.anonymized", held).await, 0);
@@ -268,7 +324,9 @@ async fn a_failed_deletion_waits_in_the_outbox_until_a_later_run() {
     let world = World::new(&pool, "outbox", root).await;
     let t0 = start();
     let first = world.seed(world.eu, "outboxfirst", 4_000_000_001, t0).await;
-    let second = world.seed(world.eu, "outboxsecond", 4_000_000_002, t0).await;
+    let second = world
+        .seed(world.eu, "outboxsecond", 4_000_000_002, t0)
+        .await;
     system_execute(
         &pool,
         "UPDATE candidates SET retention_until = now() + interval '20 years' WHERE organization_id = $1",
@@ -304,7 +362,11 @@ async fn a_failed_deletion_waits_in_the_outbox_until_a_later_run() {
     assert_eq!(world.delete_objects(receipt.request_id).await, Ok(1));
     assert_eq!(outbox(&pool).await, 0);
     assert!(!world.stored_bytes_contain("outboxfirst"));
-    assert_eq!(world.delete_objects(receipt.request_id).await, Ok(0), "nothing left");
+    assert_eq!(
+        world.delete_objects(receipt.request_id).await,
+        Ok(0),
+        "nothing left"
+    );
 
     // A job lost after the commit: the sweeper enqueues it again once the row is a day old.
     let receipt = erase(&world, world.eu, second.id, t0).await;
@@ -321,15 +383,21 @@ async fn a_failed_deletion_waits_in_the_outbox_until_a_later_run() {
             .is_empty()
     );
     assert_eq!(
-        sweep_at(&world, t0 + SignedDuration::from_hours(23)).await.deletions_enqueued,
+        sweep_at(&world, t0 + SignedDuration::from_hours(23))
+            .await
+            .deletions_enqueued,
         0
     );
     assert_eq!(
-        sweep::organizations_due(&pool, t0 + SignedDuration::from_hours(25)).await.unwrap(),
+        sweep::organizations_due(&pool, t0 + SignedDuration::from_hours(25))
+            .await
+            .unwrap(),
         [world.org]
     );
     assert_eq!(
-        sweep_at(&world, t0 + SignedDuration::from_hours(25)).await.deletions_enqueued,
+        sweep_at(&world, t0 + SignedDuration::from_hours(25))
+            .await
+            .deletions_enqueued,
         1
     );
     assert_eq!(enqueued(&pool, receipt.request_id).await, 1);
@@ -350,11 +418,13 @@ async fn outbox(pool: &PgPool) -> usize {
 }
 
 async fn task_inputs(pool: &PgPool) -> Vec<Value> {
-    sqlx::query_scalar("SELECT input FROM underway.task WHERE task_queue_name = $1 ORDER BY created_at")
-        .bind(DELETE_OBJECTS_JOB)
-        .fetch_all(pool)
-        .await
-        .unwrap()
+    sqlx::query_scalar(
+        "SELECT input FROM underway.task WHERE task_queue_name = $1 ORDER BY created_at",
+    )
+    .bind(DELETE_OBJECTS_JOB)
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 async fn enqueued(pool: &PgPool, request: Uuid) -> usize {
@@ -376,7 +446,18 @@ async fn only_organizations_with_due_work_get_a_sweep() {
     plain_candidate(&idle, idle.eu, t0, far).await;
     let withdrawn = plain_candidate(&idle, idle.eu, t0, far).await;
     grant(&idle, idle.eu, withdrawn, t0, t0 + days(30)).await;
-    append_consent(&pool, idle.org, idle.eu, withdrawn, Purpose::TalentPool, ConsentAction::Withdrawn, 1, None, t0 + days(1)).await;
+    append_consent(
+        &pool,
+        idle.org,
+        idle.eu,
+        withdrawn,
+        Purpose::TalentPool,
+        ConsentAction::Withdrawn,
+        1,
+        None,
+        t0 + days(1),
+    )
+    .await;
     let held = plain_candidate(&idle, idle.us, t0, far).await;
     erase(&idle, idle.us, held, t0 + days(30)).await;
 
@@ -391,12 +472,20 @@ async fn only_organizations_with_due_work_get_a_sweep() {
 
     let mut expected = vec![retention.org, scheduled.org, expiring.org];
     expected.sort();
-    assert_eq!(sweep::organizations_due(&pool, now).await.unwrap(), expected);
+    assert_eq!(
+        sweep::organizations_due(&pool, now).await.unwrap(),
+        expected
+    );
     assert_eq!(sweep_at(&idle, now).await, SweepReport::default());
     for world in [&retention, &scheduled, &expiring] {
         assert_ne!(sweep_at(world, now).await, SweepReport::default());
     }
-    assert!(sweep::organizations_due(&pool, now).await.unwrap().is_empty());
+    assert!(
+        sweep::organizations_due(&pool, now)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// AC 6: two sweeps at once, and a sweep that crashes in the middle of a batch followed by a
@@ -435,19 +524,34 @@ async fn concurrent_and_crashed_sweeps_leave_the_result_of_one_clean_sweep() {
 
     let (crashed, ids) = &worlds[2];
     crashed.failing.fail_for(ids[50]);
-    assert!(sweep::sweep_organization(&crashed.erasure, crashed.org, now).await.is_err());
+    assert!(
+        sweep::sweep_organization(&crashed.erasure, crashed.org, now)
+            .await
+            .is_err()
+    );
     let mut done = 0;
     for id in ids {
         done += usize::from(anonymized_at(crashed, crashed.eu, *id).await.is_some());
     }
-    assert_eq!(done, 0, "the failed batch rolled back and the sweep stopped");
+    assert_eq!(
+        done, 0,
+        "the failed batch rolled back and the sweep stopped"
+    );
     crashed.failing.disarm();
-    assert_eq!(sweep_at(crashed, now).await.retention_anonymized, DUE as u64);
+    assert_eq!(
+        sweep_at(crashed, now).await.retention_anonymized,
+        DUE as u64
+    );
 
     for (world, ids) in &worlds {
         for id in ids {
             assert_eq!(anonymized_at(world, world.eu, *id).await, Some(now));
-            assert_eq!(erasure_support::rows_about(&pool, "privacy_requests", id.as_uuid()).await.len(), 1);
+            assert_eq!(
+                erasure_support::rows_about(&pool, "privacy_requests", id.as_uuid())
+                    .await
+                    .len(),
+                1
+            );
             assert_eq!(audit_count(&pool, "retention.anonymized", *id).await, 1);
         }
         assert_eq!(sweep_at(world, now).await, SweepReport::default());
@@ -470,7 +574,12 @@ async fn funnel_counts_survive_every_kind_of_erasure() {
         for unit in [world.eu, world.us] {
             for n in 0..=index {
                 let seeded = world
-                    .seed(unit, &format!("funnel{index}x{n}{}", Uuid::new_v4().simple()), 5_000_000_000 + (index * 10 + n) as u64, *at)
+                    .seed(
+                        unit,
+                        &format!("funnel{index}x{n}{}", Uuid::new_v4().simple()),
+                        5_000_000_000 + (index * 10 + n) as u64,
+                        *at,
+                    )
                     .await;
                 candidates.push(seeded);
             }
@@ -510,7 +619,11 @@ async fn funnel_counts_survive_every_kind_of_erasure() {
     sweep_at(&world, now + days(800)).await;
     let mut erased = 0;
     for candidate in &candidates {
-        erased += usize::from(anonymized_at(&world, candidate.unit, candidate.id).await.is_some());
+        erased += usize::from(
+            anonymized_at(&world, candidate.unit, candidate.id)
+                .await
+                .is_some(),
+        );
     }
     assert_eq!(erased, candidates.len());
     assert_eq!(funnel(&pool).await, before);

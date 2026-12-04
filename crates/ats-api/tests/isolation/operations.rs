@@ -804,11 +804,9 @@ fn erasure_plans(
 /// covered by its own tests.
 fn portal_erasure_plans(method: &str, path: &str) -> Option<Vec<Plan>> {
     Some(match (method, path) {
-        ("post", "/v1/portal/erasure") => vec![Plan::own(
-            "POST",
-            path,
-            Some(json!({ "confirm": false })),
-        )],
+        ("post", "/v1/portal/erasure") => {
+            vec![Plan::own("POST", path, Some(json!({ "confirm": false })))]
+        }
         _ => return None,
     })
 }

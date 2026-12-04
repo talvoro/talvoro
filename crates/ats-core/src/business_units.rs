@@ -250,10 +250,19 @@ mod tests {
         for (country, days) in [("DE", 30), ("DE", 730), ("US", 365), ("US", 1095)] {
             assert_eq!(with_days(country, days).unwrap().retention_days, Some(days));
         }
-        for (country, days) in [("DE", 29), ("DE", 731), ("US", 364), ("US", 1096), ("BR", 0)] {
+        for (country, days) in [
+            ("DE", 29),
+            ("DE", 731),
+            ("US", 364),
+            ("US", 1096),
+            ("BR", 0),
+        ] {
             let issues = with_days(country, days).unwrap_err();
             assert_eq!(
-                issues.iter().map(|issue| (issue.pointer, issue.code)).collect::<Vec<_>>(),
+                issues
+                    .iter()
+                    .map(|issue| (issue.pointer, issue.code))
+                    .collect::<Vec<_>>(),
                 [("/retention_days", "retention_days.out_of_range")],
                 "{country} {days}"
             );

@@ -60,7 +60,12 @@ impl CandidateDataProvider for CandidateFiles {
         candidate: &'a CandidateRef,
     ) -> BoxFuture<'a, Result<Vec<ObjectKey>, PrivacyError>> {
         let organization = tx.organization_id().as_uuid();
-        Box::pin(async move { Ok(vec![candidate_file_key(organization, candidate.candidate_id)]) })
+        Box::pin(async move {
+            Ok(vec![candidate_file_key(
+                organization,
+                candidate.candidate_id,
+            )])
+        })
     }
 }
 

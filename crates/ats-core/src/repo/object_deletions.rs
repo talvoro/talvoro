@@ -53,8 +53,9 @@ ORDER BY created_at, id";
         .await?;
     rows.into_iter()
         .map(|(id, key)| {
-            let object_key = ObjectKey::parse(&key)
-                .map_err(|_| DbError::Query("object_deletions holds an invalid object key".into()))?;
+            let object_key = ObjectKey::parse(&key).map_err(|_| {
+                DbError::Query("object_deletions holds an invalid object key".into())
+            })?;
             Ok(PendingDeletion { id, object_key })
         })
         .collect()
@@ -62,7 +63,8 @@ ORDER BY created_at, id";
 
 /// Removes one row once its object is gone.
 pub(crate) async fn delete(tx: &mut TenantTx, id: Uuid) -> Result<(), DbError> {
-    const DELETE: &str = "DELETE FROM object_deletions WHERE /*tenant*/organization_id = $1 AND id = $2";
+    const DELETE: &str =
+        "DELETE FROM object_deletions WHERE /*tenant*/organization_id = $1 AND id = $2";
     sqlx::query(&tenant_sql(DELETE))
         .bind(tx.organization_id().as_uuid())
         .bind(id)

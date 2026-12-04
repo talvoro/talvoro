@@ -148,7 +148,10 @@ impl Erasure {
         Self::with_providers(pool, providers)
     }
 
-    fn with_providers(pool: PgPool, providers: &'static [&'static dyn CandidateDataProvider]) -> Self {
+    fn with_providers(
+        pool: PgPool,
+        providers: &'static [&'static dyn CandidateDataProvider],
+    ) -> Self {
         Self {
             pool,
             providers,
@@ -220,7 +223,14 @@ impl Erasure {
             // The hold has ended: whoever comes first (the sweeper, or a repeated request)
             // runs the scheduled erasure, on behalf of the system.
             let completed = self
-                .execute(tx, reference, &request, &Requester::Retention, false, trace_id)
+                .execute(
+                    tx,
+                    reference,
+                    &request,
+                    &Requester::Retention,
+                    false,
+                    trace_id,
+                )
                 .await?;
             return Ok(ErasureReceipt::of(&completed)?);
         }
@@ -231,8 +241,9 @@ impl Erasure {
         let country = repo::business_units::country_code(tx, unit)
             .await?
             .ok_or(PrivacyError::NotFound)?;
-        let unit_country = CountryCode::parse(&country)
-            .ok_or_else(|| DbError::Query("a business unit holds an unknown country code".into()))?;
+        let unit_country = CountryCode::parse(&country).ok_or_else(|| {
+            DbError::Query("a business unit holds an unknown country code".into())
+        })?;
         let profile = candidates::effective_profile(unit_country, candidate.country);
         let hold_until =
             candidates::retention_until(candidate.last_activity_at, profile.legal_hold_days);

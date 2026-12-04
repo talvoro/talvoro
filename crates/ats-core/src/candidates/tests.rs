@@ -135,8 +135,14 @@ fn a_us_unit_with_an_eu_resident_candidate_keeps_365_days() {
         retention_until(last_activity, retention_days(&profile, None)),
         "2027-12-01T10:00:00Z".parse::<Timestamp>().unwrap()
     );
-    assert_eq!(retention_days(&effective_profile(code("US"), None), None), 365);
-    assert_eq!(retention_days(&effective_profile(code("DE"), None), None), 180);
+    assert_eq!(
+        retention_days(&effective_profile(code("US"), None), None),
+        365
+    );
+    assert_eq!(
+        retention_days(&effective_profile(code("DE"), None), None),
+        180
+    );
     assert_eq!(
         retention_days(&effective_profile(code("BR"), Some(code("FR"))), None),
         180

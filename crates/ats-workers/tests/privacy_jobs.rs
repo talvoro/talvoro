@@ -9,9 +9,7 @@ use ats_core::ai::ManualClock;
 use ats_core::auth::OrgRole;
 use ats_core::db;
 use ats_core::privacy::erasure::Erasure;
-use ats_core::privacy::jobs::{
-    self, RETENTION_SWEEP_JOB, RetentionSweep, SWEEP_ORGANIZATION_JOB,
-};
+use ats_core::privacy::jobs::{self, RETENTION_SWEEP_JOB, RetentionSweep, SWEEP_ORGANIZATION_JOB};
 use ats_core::testing::{self, TestDatabase};
 use ats_workers::{WorkerSettings, Workers, retention_sweep_schedule};
 use jiff::{SignedDuration, Timestamp};
@@ -39,9 +37,14 @@ async fn the_daily_sweep_enqueues_one_job_per_organization_with_due_work() {
     let mut candidates = Vec::new();
     for slug in ["sweep-a", "sweep-b"] {
         let (org, unit) = testing::create_organization(&pool, slug).await;
-        let owner =
-            testing::insert_user(&pool, org, &format!("owner@{slug}.example"), OrgRole::Owner, None)
-                .await;
+        let owner = testing::insert_user(
+            &pool,
+            org,
+            &format!("owner@{slug}.example"),
+            OrgRole::Owner,
+            None,
+        )
+        .await;
         // Kept for a year after its last activity: due at `now`.
         let id = testing::insert_candidate(
             &pool,
@@ -58,8 +61,16 @@ async fn the_daily_sweep_enqueues_one_job_per_organization_with_due_work() {
     }
     let (idle, idle_unit) = testing::create_organization(&pool, "sweep-idle").await;
     let owner = testing::insert_user(&pool, idle, "owner@idle.example", OrgRole::Owner, None).await;
-    testing::insert_candidate(&pool, idle, idle_unit, owner, "Recent", "recent@idle.example", now)
-        .await;
+    testing::insert_candidate(
+        &pool,
+        idle,
+        idle_unit,
+        owner,
+        "Recent",
+        "recent@idle.example",
+        now,
+    )
+    .await;
 
     let clock = Arc::new(ManualClock::new(now));
     let sweep = jobs::sweep_organization_job(Erasure::new(pool.clone()), clock.clone())
@@ -76,7 +87,11 @@ async fn the_daily_sweep_enqueues_one_job_per_organization_with_due_work() {
         .iter()
         .map(|org| format!("{{\"organization_id\": \"{org}\"}}"))
         .collect();
-    assert_eq!(sweep_inputs(&pool).await, expected, "IDs only, one per due organization");
+    assert_eq!(
+        sweep_inputs(&pool).await,
+        expected,
+        "IDs only, one per due organization"
+    );
 
     for _ in &due {
         assert!(sweep.worker().process_next_task().await.unwrap().is_some());
@@ -91,13 +106,12 @@ async fn the_daily_sweep_enqueues_one_job_per_organization_with_due_work() {
         assert_eq!(candidate.anonymized_at, Some(now));
         assert!(candidate.full_name.is_none() && candidate.email.is_none());
     }
-    let states: Vec<String> = sqlx::query_scalar(
-        "SELECT state::text FROM underway.task WHERE task_queue_name = $1",
-    )
-    .bind(SWEEP_ORGANIZATION_JOB)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let states: Vec<String> =
+        sqlx::query_scalar("SELECT state::text FROM underway.task WHERE task_queue_name = $1")
+            .bind(SWEEP_ORGANIZATION_JOB)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
     assert_eq!(states, ["succeeded", "succeeded"]);
 }
 
@@ -130,7 +144,14 @@ async fn the_workers_record_the_retention_sweep_schedule() {
 fn the_retention_sweep_schedule_is_a_five_field_utc_cron_expression() {
     assert!(retention_sweep_schedule(jobs::DEFAULT_RETENTION_SWEEP_SCHEDULE).is_ok());
     assert!(retention_sweep_schedule(" 15  2 * * * ").is_ok());
-    for invalid in ["", "0 3 * *", "0 0 3 * * *", "61 3 * * *", "0 3 * * * [UTC]", "daily"] {
+    for invalid in [
+        "",
+        "0 3 * *",
+        "0 0 3 * * *",
+        "61 3 * * *",
+        "0 3 * * * [UTC]",
+        "daily",
+    ] {
         assert!(retention_sweep_schedule(invalid).is_err(), "{invalid}");
     }
 }
