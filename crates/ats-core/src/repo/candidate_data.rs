@@ -28,3 +28,74 @@ WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND id = $3 AND a
         .await?;
     Ok(())
 }
+
+/// Which candidates a sweeper step works on (consent and privacy spec §7.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SweepStep {
+    /// A grant past its `expires_at` that is still the latest ledger row of its pair.
+    ExpiredGrants,
+    /// A scheduled erasure whose legal hold has ended.
+    ScheduledErasures,
+    /// A candidate past their retention date and not under a hold that is still running.
+    RetentionEnded,
+}
+
+/// Locks up to `limit` candidates of the transaction's organization that `step` has work for at
+/// `now`, in ID order, skipping rows another transaction holds (ADR 0004 §1, §7). Selected by
+/// state, so a candidate whose work is done no longer matches.
+pub(crate) async fn lock_sweep_batch(
+    tx: &mut TenantTx,
+    step: SweepStep,
+    now: Timestamp,
+    limit: i64,
+) -> Result<Vec<(BusinessUnitId, CandidateId)>, DbError> {
+    const EXPIRED_GRANTS: &str = "SELECT c.business_unit_id, c.id FROM candidates c
+WHERE /*tenant*/c.organization_id = $1
+  AND EXISTS (
+    SELECT 1 FROM privacy_consents g
+    WHERE g.organization_id = c.organization_id AND g.candidate_id = c.id
+      AND g.action = 'granted' AND g.expires_at <= to_timestamp($2::float8 / 1000000)
+      AND NOT EXISTS (
+        SELECT 1 FROM privacy_consents later
+        WHERE later.organization_id = g.organization_id AND later.candidate_id = g.candidate_id
+          AND later.purpose = g.purpose AND later.occurred_at > g.occurred_at))
+ORDER BY c.id
+LIMIT $3
+FOR UPDATE OF c SKIP LOCKED";
+    const SCHEDULED_ERASURES: &str = "SELECT c.business_unit_id, c.id FROM candidates c
+WHERE /*tenant*/c.organization_id = $1
+  AND EXISTS (
+    SELECT 1 FROM privacy_requests r
+    WHERE r.organization_id = c.organization_id AND r.candidate_id = c.id
+      AND r.kind = 'erasure' AND r.status = 'scheduled'
+      AND r.execute_after <= to_timestamp($2::float8 / 1000000))
+ORDER BY c.id
+LIMIT $3
+FOR UPDATE OF c SKIP LOCKED";
+    const RETENTION_ENDED: &str = "SELECT c.business_unit_id, c.id FROM candidates c
+WHERE /*tenant*/c.organization_id = $1
+  AND c.anonymized_at IS NULL AND c.retention_until <= to_timestamp($2::float8 / 1000000)
+  AND NOT EXISTS (
+    SELECT 1 FROM privacy_requests r
+    WHERE r.organization_id = c.organization_id AND r.candidate_id = c.id
+      AND r.kind = 'erasure' AND r.status = 'scheduled'
+      AND r.execute_after > to_timestamp($2::float8 / 1000000))
+ORDER BY c.id
+LIMIT $3
+FOR UPDATE OF c SKIP LOCKED";
+    let query = match step {
+        SweepStep::ExpiredGrants => EXPIRED_GRANTS,
+        SweepStep::ScheduledErasures => SCHEDULED_ERASURES,
+        SweepStep::RetentionEnded => RETENTION_ENDED,
+    };
+    let rows: Vec<(uuid::Uuid, uuid::Uuid)> = sqlx::query_as(&tenant_sql(query))
+        .bind(tx.organization_id().as_uuid())
+        .bind(micros(now))
+        .bind(limit)
+        .fetch_all(tx.conn())
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(unit, id)| (BusinessUnitId::from_uuid(unit), CandidateId::from_uuid(id)))
+        .collect())
+}

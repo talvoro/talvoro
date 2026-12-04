@@ -230,3 +230,53 @@ WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND candidate_id 
         .await?;
     Ok(())
 }
+
+/// The candidate's erasure request, if there is one: at most one exists per candidate, so a
+/// repeated erasure finds the first one's receipt. The caller holds the candidate's row.
+pub(crate) async fn erasure_request(
+    tx: &mut TenantTx,
+    unit: BusinessUnitId,
+    candidate: CandidateId,
+) -> Result<Option<PrivacyRequest>, DbError> {
+    const ERASURE: &str = concat!(
+        "SELECT ",
+        columns!(),
+        " FROM privacy_requests
+          WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND candidate_id = $3
+            AND kind = 'erasure'"
+    );
+    sqlx::query(&tenant_sql(ERASURE))
+        .bind(tx.organization_id().as_uuid())
+        .bind(unit.as_uuid())
+        .bind(candidate.as_uuid())
+        .fetch_optional(tx.conn())
+        .await?
+        .map(read)
+        .transpose()
+}
+
+/// Marks a scheduled erasure completed at `now`. The caller holds the candidate's row.
+pub(crate) async fn complete_erasure(
+    tx: &mut TenantTx,
+    unit: BusinessUnitId,
+    id: Uuid,
+    now: Timestamp,
+) -> Result<Option<PrivacyRequest>, DbError> {
+    const COMPLETE: &str = concat!(
+        "UPDATE privacy_requests
+         SET status = 'completed', completed_at = to_timestamp($4::float8 / 1000000)
+         WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND id = $3
+           AND kind = 'erasure' AND status = 'scheduled'
+         RETURNING ",
+        columns!()
+    );
+    sqlx::query(&tenant_sql(COMPLETE))
+        .bind(tx.organization_id().as_uuid())
+        .bind(unit.as_uuid())
+        .bind(id)
+        .bind(micros(now))
+        .fetch_optional(tx.conn())
+        .await?
+        .map(read)
+        .transpose()
+}

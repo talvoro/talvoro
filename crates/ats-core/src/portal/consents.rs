@@ -160,7 +160,7 @@ pub async fn decide(
             purpose,
             consent_id: record.id,
             notice_version: record.notice.version,
-            portal_session_id: principal.session_id,
+            portal_session_id: Some(principal.session_id),
         },
     };
     repo::audit_logs::append(

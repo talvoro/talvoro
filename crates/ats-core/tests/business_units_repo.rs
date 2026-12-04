@@ -51,6 +51,7 @@ fn valid(name: &str, country: &str) -> ats_core::business_units::ValidBusinessUn
         is_external_client: true,
         branding_config: BrandingConfig::default(),
         privacy_contact_email: None,
+        retention_days: None,
     })
     .unwrap()
 }
