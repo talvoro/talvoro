@@ -178,3 +178,25 @@ fn unknown(column: &'static str) -> DbError {
 #[derive(Debug, thiserror::Error)]
 #[error("privacy_consents.{0} holds a value this build does not know")]
 struct UnknownValue(&'static str);
+
+/// The candidate's complete ledger, in chronological order, for their data export.
+pub(crate) async fn export_ledger(
+    tx: &mut TenantTx,
+    unit: BusinessUnitId,
+    candidate: CandidateId,
+) -> Result<Vec<ConsentRecord>, DbError> {
+    const LEDGER: &str = concat!(
+        "SELECT ",
+        columns!(),
+        " FROM privacy_consents
+          WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND candidate_id = $3
+          ORDER BY occurred_at, id",
+    );
+    let rows = sqlx::query(&tenant_sql(LEDGER))
+        .bind(tx.organization_id().as_uuid())
+        .bind(unit.as_uuid())
+        .bind(candidate.as_uuid())
+        .fetch_all(tx.conn())
+        .await?;
+    rows.into_iter().map(read).collect()
+}

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
+use uuid::Uuid;
 
 use crate::candidates::{self, effective_profile};
 use crate::country_packs::{
@@ -14,10 +15,12 @@ use crate::db::DbError;
 use crate::portal::{PortalPrincipal, portal_path};
 use crate::privacy::ai_audit::{self, AiEvaluationSummary};
 use crate::privacy::consents::ConsentState;
+use crate::privacy::requests::{RequestKind, RequestStatus};
 use crate::repo;
 use crate::repo::business_units::BusinessUnit;
 use crate::repo::candidates::Candidate;
 use crate::repo::organizations::Organization;
+use crate::repo::privacy_requests;
 use crate::tenancy::TenantTx;
 
 /// The records a portal response is built from, read in the principal's tenant transaction.
@@ -137,6 +140,18 @@ impl std::fmt::Debug for PortalCandidate {
     }
 }
 
+/// A request summary for the portal home. Its text is available through the request detail API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestSummary {
+    pub id: Uuid,
+    pub kind: RequestKind,
+    pub status: RequestStatus,
+    pub created_at: Timestamp,
+    pub due_at: Timestamp,
+    pub completed_at: Option<Timestamp>,
+    pub has_response: bool,
+}
+
 /// Everything the portal home shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortalOverview {
@@ -147,6 +162,7 @@ pub struct PortalOverview {
     pub consents: BTreeMap<Purpose, ConsentState>,
     /// The AI evaluations of the candidate's data, newest first (from the AI audit log).
     pub ai_evaluations: Vec<AiEvaluationSummary>,
+    pub requests: Vec<RequestSummary>,
 }
 
 /// The overview of the principal's candidate at `now`, with links under `public_origin`.
@@ -197,6 +213,27 @@ pub async fn overview(
     }
     let ai_evaluations =
         ai_audit::for_candidate(tx, principal.business_unit_id, principal.candidate_id).await?;
+    let requests = privacy_requests::list(
+        tx,
+        privacy_requests::Filter {
+            unit: Some(principal.business_unit_id),
+            candidate: Some(principal.candidate_id),
+            ..Default::default()
+        },
+        now,
+    )
+    .await?
+    .into_iter()
+    .map(|request| RequestSummary {
+        id: request.id,
+        kind: request.kind,
+        status: request.status,
+        created_at: request.created_at,
+        due_at: request.due_at,
+        completed_at: request.completed_at,
+        has_response: request.response.is_some(),
+    })
+    .collect();
     let legal_hold_days = context.profile.legal_hold_days;
     Ok(Some(PortalOverview {
         candidate: PortalCandidate {
@@ -220,5 +257,6 @@ pub async fn overview(
         notices,
         consents,
         ai_evaluations,
+        requests,
     }))
 }

@@ -14,6 +14,7 @@ use jiff::Timestamp;
 pub mod ai_audit;
 pub mod audit_logs;
 pub mod business_units;
+pub(crate) mod candidate_data;
 pub mod candidates;
 pub mod invitations;
 pub mod jobs;
@@ -23,6 +24,7 @@ pub mod organizations;
 pub mod password_resets;
 pub mod portal;
 pub mod privacy_consents;
+pub mod privacy_requests;
 pub mod sessions;
 pub mod users;
 

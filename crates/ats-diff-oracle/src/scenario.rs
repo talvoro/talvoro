@@ -824,6 +824,73 @@ pub async fn run(binary: &Binary) -> String {
         )
         .await;
     assert_eq!(me.status, 200, "{}", me.body);
+    let review = run
+        .call(
+            "the candidate requests a human review",
+            portal,
+            Method::POST,
+            "/v1/portal/requests",
+            Request::json(json!({ "kind": "human_review", "message": "Please review my record." })),
+        )
+        .await;
+    assert_eq!(review.status, 201, "{}", review.body);
+    let request_id = review.body["id"].as_str().expect("a review request ID");
+    let resolved = run
+        .call(
+            "the owner resolves the review",
+            owner,
+            Method::POST,
+            &format!("/v1/business-units/{engineering}/privacy-requests/{request_id}/resolve"),
+            Request::json(json!({
+                "resolution": "confirmed", "response": "We reviewed your record.",
+            })),
+        )
+        .await;
+    assert_eq!(resolved.status, 200, "{}", resolved.body);
+    let detail = run
+        .call(
+            "the candidate reads the review response",
+            portal,
+            Method::GET,
+            &format!("/v1/portal/requests/{request_id}"),
+            Request::default(),
+        )
+        .await;
+    assert_eq!(detail.status, 200, "{}", detail.body);
+    let register = run
+        .call(
+            "the owner reads the completed review in the register",
+            owner,
+            Method::GET,
+            "/v1/privacy-requests?kind=human_review&status=completed",
+            Request::default(),
+        )
+        .await;
+    assert_eq!(register.status, 200, "{}", register.body);
+    let export = run
+        .call(
+            "the candidate downloads their export",
+            portal,
+            Method::GET,
+            "/v1/portal/export",
+            Request::default(),
+        )
+        .await;
+    assert_eq!(export.status, 200, "{}", export.body);
+    let candidate_id = portal_candidate.body["id"]
+        .as_str()
+        .expect("a candidate ID");
+    let export = run
+        .call(
+            "the owner generates an export for the candidate",
+            owner,
+            Method::POST,
+            &format!("/v1/business-units/{engineering}/candidates/{candidate_id}/export"),
+            Request::default(),
+        )
+        .await;
+    assert_eq!(export.status, 200, "{}", export.body);
+
     let notice = me.body["notices"]["ai_scoring"].clone();
     for (title, action) in [
         ("the candidate grants consent to AI scoring", "grant"),
