@@ -16,6 +16,7 @@ pub mod audit_logs;
 pub mod business_units;
 pub mod candidates;
 pub mod invitations;
+pub mod jobs;
 pub mod llm_credentials;
 pub mod memberships;
 pub mod organizations;

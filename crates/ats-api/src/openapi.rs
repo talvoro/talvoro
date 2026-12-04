@@ -26,7 +26,7 @@ use crate::error::{PROBLEM_JSON, ProblemDetails};
 use crate::health;
 use crate::routes::{
     ai_audit_logs, audit_logs, auth, business_units, candidates, countries, files, invitations,
-    llm_credentials, organization, password_reset, portal, roles, users,
+    jobs, llm_credentials, organization, password_reset, portal, roles, users,
 };
 
 /// The fixed parts of the document. The version is the API contract's version, written here by
@@ -50,6 +50,7 @@ use crate::routes::{
         (name = "organization", description = "The caller's organization."),
         (name = "business-units", description = "Business units: subsidiaries, country offices, and external clients."),
         (name = "candidates", description = "Candidate records of a business unit, with retention dates from the effective privacy profile."),
+        (name = "jobs", description = "Job requisitions of a business unit: drafts, content, and openings."),
         (name = "roles", description = "The built-in roles and the role matrix."),
         (name = "team", description = "Invitations, users, roles, and business unit memberships."),
         (name = "portal", description = "The candidate privacy portal: sign-in by magic link, the candidate's overview, and consent with receipts."),
@@ -74,6 +75,7 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(password_reset::confirm_password_reset))
         .routes(routes!(countries::list_countries))
         .routes(routes!(countries::get_country_privacy_profile))
+        .routes(routes!(countries::get_country_job_profile))
         .routes(routes!(
             organization::get_organization,
             organization::update_organization
@@ -97,6 +99,9 @@ fn documented_routes() -> OpenApiRouter<AppState> {
             candidates::get_candidate,
             candidates::update_candidate
         ))
+        .routes(routes!(jobs::list_jobs, jobs::create_job))
+        .routes(routes!(jobs::get_job, jobs::update_job))
+        .routes(routes!(jobs::replace_job_openings))
         .routes(routes!(roles::get_roles))
         .routes(routes!(
             invitations::list_invitations,

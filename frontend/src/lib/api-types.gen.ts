@@ -343,6 +343,81 @@ export interface paths {
         patch: operations["updateCandidate"];
         trace?: never;
     };
+    "/v1/business-units/{business_unit_id}/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a business unit's jobs.
+         * @description Needs `jobs.read` in the unit. Newest first, `limit` per page (default 50, at most 100);
+         *     pass `next_cursor` back as `cursor` for the next page.
+         */
+        get: operations["listJobs"];
+        put?: never;
+        /**
+         * Create a draft job.
+         * @description Needs `jobs.manage` in the unit. A draft needs only a title. The location defaults to the
+         *     unit's country and the currency to the unit's; the job gets one opening unless `openings`
+         *     says otherwise. Records `job.created` in the audit trail, with the job's ID only.
+         */
+        post: operations["createJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/business-units/{business_unit_id}/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A job.
+         * @description Needs `jobs.read` in the unit.
+         */
+        get: operations["getJob"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update a draft job.
+         * @description Needs `jobs.manage` in the unit. Any content field of `createJob` may change; missing fields
+         *     keep their values, and the whole content is validated again. Only a `draft` changes.
+         */
+        patch: operations["updateJob"];
+        trace?: never;
+    };
+    "/v1/business-units/{business_unit_id}/jobs/{job_id}/openings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace a draft job's openings.
+         * @description Needs `jobs.manage` in the unit. The body is the job's whole set of openings afterwards, 1
+         *     to 100: an entry with the `id` of one of the job's openings keeps it (with the given target
+         *     start date), an entry without one adds an `open` opening, and an opening not listed is
+         *     removed. A `filled` opening is never removed. Only a `draft` changes.
+         */
+        put: operations["replaceJobOpenings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/business-units/{business_unit_id}/members": {
         parameters: {
             query?: never;
@@ -398,6 +473,27 @@ export interface paths {
          *     and distance unit, and the kind of tax ID an organization has there. Needs no credential.
          */
         get: operations["listCountries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/countries/{country_code}/job-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a country's job profile.
+         * @description The contract types of the country's pack and the languages a job may be written in. Needs no
+         *     credential.
+         */
+        get: operations["getCountryJobProfile"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1287,6 +1383,13 @@ export interface components {
             interview_recording: components["schemas"]["ConsentStateBody"];
             talent_pool: components["schemas"]["ConsentStateBody"];
         };
+        /** @description A contract type of a country pack. */
+        ContractTypeInfo: {
+            /** @description Stable English `snake_case`, unique within the pack, such as `clt`. */
+            id: string;
+            /** @description The `en-US` label. Other locales come from the frontend's locale bundles, by pack and ID. */
+            label: string;
+        };
         /** @description One country's pack, regional defaults, and organization tax ID kind. */
         Country: {
             /** @description ISO 3166-1 alpha-2, such as `BR`. */
@@ -1298,6 +1401,18 @@ export interface components {
             organization_tax_id_kind?: null | components["schemas"]["TaxIdKindInfo"];
             /** @description The country pack that holds the country's rules: `us`, `eu`, `br`, or `generic`. */
             pack_id: string;
+        };
+        /** @description What a job located in a country may state. */
+        CountryJobProfile: {
+            /**
+             * @description The contract types of the pack, in the pack's order. A job's `contract_type` is one of
+             *     these IDs.
+             */
+            contract_types: components["schemas"]["ContractTypeInfo"][];
+            /** @description The languages a job's content may be written in. */
+            languages: components["schemas"]["JobLanguageName"][];
+            /** @description The country pack that holds the country's rules: `us`, `eu`, `br`, or `generic`. */
+            pack: string;
         };
         /** @description Every officially assigned ISO 3166-1 alpha-2 code with its pack and defaults. */
         CountryList: {
@@ -1371,6 +1486,89 @@ export interface components {
             org_role: components["schemas"]["OrgRoleName"];
         };
         /**
+         * @description A new draft job. Only `title` is required; everything else is checked when given, and
+         *     completeness is checked at submission.
+         */
+        CreateJob: {
+            /** @description Only `off` exists. */
+            autopilot_mode?: string | null;
+            /** @description A contract type ID of the pack of `location_country_code`. */
+            contract_type?: string | null;
+            /** @description ISO 4217. Default: the business unit's currency. */
+            currency?: string | null;
+            /** @description Plain text, at most 20,000 characters. */
+            description?: string | null;
+            /** @description At most 10. */
+            knockout_questions?: components["schemas"]["KnockoutQuestionRequest"][] | null;
+            language?: null | components["schemas"]["JobLanguageName"];
+            /** @description 1 to 120 characters after trimming. */
+            location_city?: string | null;
+            /** @description ISO 3166-1 alpha-2, uppercase. Default: the business unit's country. */
+            location_country_code?: string | null;
+            /** @description ISO 3166-2, a subdivision of `location_country_code`, such as `US-CO`. */
+            location_subdivision_code?: string | null;
+            /** @description 1 to 100 openings. Default: one opening without a target start date. */
+            openings?: components["schemas"]["OpeningRequest"][] | null;
+            requirements_json?: null | components["schemas"]["RequirementsRequest"];
+            /** Format: int64 */
+            salary_max_cents?: number | null;
+            /**
+             * Format: int64
+             * @description Minor units of `currency`. Both bounds or neither; `0 ≤ min ≤ max ≤ 100000000000`.
+             */
+            salary_min_cents?: number | null;
+            salary_period?: null | components["schemas"]["SalaryPeriodName"];
+            scorecard_template?: null | components["schemas"]["ScorecardTemplateRequest"];
+            /** @description 1 to 200 characters after trimming. */
+            title: string;
+            workplace_type?: null | components["schemas"]["WorkplaceTypeName"];
+        };
+        /** @description The principal that created a job. */
+        CreatedByBody: {
+            /**
+             * Format: uuid
+             * @description The user's or the API key's ID.
+             */
+            id: string;
+            kind: components["schemas"]["PrincipalKind"];
+        };
+        /** @description A weighted criterion. */
+        CriterionBody: {
+            description: string;
+            /** Format: uuid */
+            id: string;
+            must_have: boolean;
+            name: string;
+            /**
+             * Format: int32
+             * @description 1 to 100; the weights of a job's criteria sum to 100.
+             */
+            weight: number;
+        };
+        /** @description A weighted criterion as a request gives it. */
+        CriterionRequest: {
+            /** @description At most 500 characters. */
+            description?: string;
+            /**
+             * Format: uuid
+             * @description Assigned when missing; keep it to keep the criterion's identity.
+             */
+            id?: string;
+            must_have?: boolean;
+            /** @description 1 to 120 characters after trimming. */
+            name: string;
+            /**
+             * Format: int64
+             * @description 1 to 100. The weights of a job's criteria sum to exactly 100.
+             */
+            weight: number;
+        };
+        /**
+         * @description The answer to a knockout question that does not meet the requirement.
+         * @enum {string}
+         */
+        DisqualifyingAnswerName: "yes" | "no";
+        /**
          * @description A distance unit.
          * @enum {string}
          */
@@ -1397,6 +1595,20 @@ export interface components {
          * @description The file's bytes.
          */
         FileContent: string;
+        /** @description How many openings the job has, by status. */
+        HeadcountBody: {
+            /** Format: int32 */
+            cancelled: number;
+            /** Format: int32 */
+            filled: number;
+            /** Format: int32 */
+            open: number;
+            /**
+             * Format: int32
+             * @description Every opening, whatever its status.
+             */
+            total: number;
+        };
         /** @description An invitation to join the caller's organization. Never the token. */
         InvitationBody: {
             /** Format: date-time */
@@ -1437,6 +1649,87 @@ export interface components {
             organization_name: string;
             organization_slug: string;
         };
+        /** @description A job. */
+        JobBody: {
+            /** @description `off`: autopilot takes no action on this job. */
+            autopilot_mode: string;
+            /** Format: uuid */
+            business_unit_id: string;
+            /** Format: date-time */
+            closed_at?: string | null;
+            /**
+             * @description A contract type ID of the location country's pack (`GET
+             *     /v1/countries/{country_code}/job-profile`).
+             */
+            contract_type?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            created_by: components["schemas"]["CreatedByBody"];
+            /**
+             * @description Plain text: blank lines separate paragraphs, and lines starting with `- ` are list items.
+             *     Never HTML.
+             */
+            description: string;
+            /** Format: date-time */
+            filled_at?: string | null;
+            headcount: components["schemas"]["HeadcountBody"];
+            /** Format: uuid */
+            id: string;
+            knockout_questions: components["schemas"]["KnockoutQuestionBody"][];
+            language: components["schemas"]["JobLanguageName"];
+            location: components["schemas"]["LocationBody"];
+            /**
+             * Format: date-time
+             * @description The latest approval.
+             */
+            opened_at?: string | null;
+            /** @description In creation order. */
+            openings: components["schemas"]["OpeningBody"][];
+            pending_approval?: null | components["schemas"]["PendingApprovalBody"];
+            requirements_json: components["schemas"]["RequirementsBody"];
+            salary?: null | components["schemas"]["SalaryBody"];
+            scorecard_template: components["schemas"]["ScorecardTemplateBody"];
+            status: components["schemas"]["JobStatusName"];
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+            workplace_type: components["schemas"]["WorkplaceTypeName"];
+        };
+        /**
+         * @description The language of the job's content.
+         * @enum {string}
+         */
+        JobLanguageName: "en-US" | "pt-BR";
+        /** @description A page of a business unit's jobs. */
+        JobList: {
+            /** @description Newest first. */
+            items: components["schemas"]["JobBody"][];
+            /** @description Pass it as `cursor` for the next page; `null` on the last page. */
+            next_cursor?: string | null;
+        };
+        /**
+         * @description A job's status: `draft` until it is submitted for approval.
+         * @enum {string}
+         */
+        JobStatusName: "draft" | "pending_approval" | "open" | "closed" | "filled";
+        /** @description A yes-or-no question asked when a candidate applies. */
+        KnockoutQuestionBody: {
+            disqualifying_answer: components["schemas"]["DisqualifyingAnswerName"];
+            /** Format: uuid */
+            id: string;
+            question: string;
+        };
+        /** @description A knockout question as a request gives it. */
+        KnockoutQuestionRequest: {
+            disqualifying_answer: components["schemas"]["DisqualifyingAnswerName"];
+            /**
+             * Format: uuid
+             * @description Assigned when missing.
+             */
+            id?: string;
+            /** @description 1 to 300 characters after trimming. */
+            question: string;
+        };
         /** @enum {string} */
         LiveStatus: "ok";
         /** @description The `/healthz` body. */
@@ -1466,6 +1759,14 @@ export interface components {
          * @enum {string}
          */
         LlmProviderName: "openai-compatible" | "anthropic" | "gemini" | "ollama";
+        /** @description Where the person will work. */
+        LocationBody: {
+            city?: string | null;
+            /** @description ISO 3166-1 alpha-2: the country of employment, which selects the job's Country Pack. */
+            country_code: string;
+            /** @description ISO 3166-2, such as `US-CO`. */
+            subdivision_code?: string | null;
+        };
         /**
          * @description The signed-in user, their organization, the business units they can read, and their
          *     permissions.
@@ -1598,6 +1899,39 @@ export interface components {
              */
             version: number;
         };
+        /** @description One opening (head) of a job. */
+        OpeningBody: {
+            /** Format: date-time */
+            cancelled_at?: string | null;
+            /** Format: date-time */
+            filled_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            status: components["schemas"]["OpeningStatusName"];
+            /**
+             * Format: date
+             * @description `YYYY-MM-DD`.
+             */
+            target_start_date?: string | null;
+        };
+        /** @description One opening of a job, as a request gives it. */
+        OpeningRequest: {
+            /**
+             * Format: uuid
+             * @description An opening of the job, to keep it; without one, a new `open` opening.
+             */
+            id?: string;
+            /**
+             * Format: date
+             * @description `YYYY-MM-DD`, or `null`.
+             */
+            target_start_date?: string | null;
+        };
+        /**
+         * @description An opening's status.
+         * @enum {string}
+         */
+        OpeningStatusName: "open" | "filled" | "cancelled";
         /**
          * @description An organization role.
          * @enum {string}
@@ -1636,6 +1970,14 @@ export interface components {
             email: string;
             /** @description The organization's slug, as the user types it. */
             organization_slug: string;
+        };
+        /** @description The approval the job waits for. */
+        PendingApprovalBody: {
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            submitted_at: string;
+            submitted_by: components["schemas"]["CreatedByBody"];
         };
         /** @description One row of the matrix. */
         PermissionInfo: {
@@ -1769,6 +2111,11 @@ export interface components {
             token: string;
         };
         /**
+         * @description Who created a job.
+         * @enum {string}
+         */
+        PrincipalKind: "user" | "api_key";
+        /**
          * @description An RFC 7807 Problem Details body: the body of every error response
          *     (`application/problem+json`).
          */
@@ -1839,6 +2186,14 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /** @description The job's weighted criteria. */
+        RequirementsBody: {
+            criteria: components["schemas"]["CriterionBody"][];
+        };
+        /** @description The job's weighted criteria: 0 to 20 while a draft. */
+        RequirementsRequest: {
+            criteria?: components["schemas"]["CriterionRequest"][];
+        };
         /** @description Response deadlines for each right, in calendar days. */
         ResponseDays: {
             /** Format: int32 */
@@ -1884,6 +2239,64 @@ export interface components {
             /** @description Every permission, in a fixed order. */
             permissions: components["schemas"]["PermissionInfo"][];
         };
+        /**
+         * @description A salary range in minor units of `currency` (cents for USD, EUR, and BRL; whole yen for
+         *     JPY).
+         */
+        SalaryBody: {
+            /** @description ISO 4217, such as `BRL`. */
+            currency: string;
+            /**
+             * Format: int64
+             * @description Equal to `min_cents` for a fixed pay.
+             */
+            max_cents: number;
+            /** Format: int64 */
+            min_cents: number;
+            period: components["schemas"]["SalaryPeriodName"];
+        };
+        /**
+         * @description The period a salary is stated for.
+         * @enum {string}
+         */
+        SalaryPeriodName: "year" | "month" | "week" | "day" | "hour";
+        /** @description An attribute interviewers rate. */
+        ScorecardAttributeBody: {
+            /**
+             * Format: uuid
+             * @description The criterion of this job the attribute rates, if any.
+             */
+            criterion_id?: string | null;
+            description: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
+        /** @description A scorecard attribute as a request gives it. */
+        ScorecardAttributeRequest: {
+            /**
+             * Format: uuid
+             * @description `null`, or the ID of a criterion of this job.
+             */
+            criterion_id?: string | null;
+            /** @description At most 500 characters. */
+            description?: string;
+            /**
+             * Format: uuid
+             * @description Assigned when missing.
+             */
+            id?: string;
+            /** @description 1 to 120 characters after trimming. */
+            name: string;
+        };
+        /** @description The attributes interviewers rate. */
+        ScorecardTemplateBody: {
+            attributes: components["schemas"]["ScorecardAttributeBody"][];
+        };
+        /** @description The scorecard template: at most 20 attributes. */
+        ScorecardTemplateRequest: {
+            attributes?: components["schemas"]["ScorecardAttributeRequest"][];
+        };
         /** @description Sign-in credentials. */
         SignInRequest: {
             /** @description Compared case-insensitively after trimming. */
@@ -1928,6 +2341,41 @@ export interface components {
             locale?: components["schemas"]["CandidateLocale"];
             /** @description `null` removes the phone. */
             phone?: string | null;
+        };
+        /**
+         * @description Changes to a draft job's content. Every member is optional; a missing member keeps its value.
+         *     The fields are those of `createJob`, without `openings`.
+         */
+        UpdateJob: {
+            autopilot_mode?: string;
+            /** @description `null` removes the contract type. */
+            contract_type?: string | null;
+            currency?: string;
+            description?: string;
+            /** @description Replaces every question. */
+            knockout_questions?: components["schemas"]["KnockoutQuestionRequest"][];
+            language?: components["schemas"]["JobLanguageName"];
+            location_city?: string | null;
+            /**
+             * @description A change keeps the contract type and the subdivision only if they belong to the new
+             *     country, unless the same request changes them too.
+             */
+            location_country_code?: string;
+            location_subdivision_code?: string | null;
+            /** @description Replaces every criterion. */
+            requirements_json?: components["schemas"]["RequirementsRequest"];
+            /** Format: int64 */
+            salary_max_cents?: number | null;
+            /**
+             * Format: int64
+             * @description `null` on both bounds (and the period) removes the salary.
+             */
+            salary_min_cents?: number | null;
+            salary_period?: null | components["schemas"]["SalaryPeriodName"];
+            /** @description Replaces every attribute. */
+            scorecard_template?: components["schemas"]["ScorecardTemplateRequest"];
+            title?: string;
+            workplace_type?: components["schemas"]["WorkplaceTypeName"];
         };
         /** @description The fields of the organization that may change. The slug never changes. */
         UpdateOrganization: {
@@ -1982,6 +2430,11 @@ export interface components {
         WeightsBody: {
             criteria: components["schemas"]["WeightedCriterionBody"][];
         };
+        /**
+         * @description Where the work happens.
+         * @enum {string}
+         */
+        WorkplaceTypeName: "onsite" | "hybrid" | "remote";
     };
     responses: never;
     parameters: never;
@@ -3151,6 +3604,380 @@ export interface operations {
             };
         };
     };
+    listJobs: {
+        parameters: {
+            query?: {
+                /** @description Only jobs in this status. */
+                status?: components["schemas"]["JobStatusName"];
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: string;
+                /** @description 1 to 100. Default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of the unit's jobs. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobList"];
+                };
+            };
+            /** @description Malformed Request: a query parameter has the wrong type, `status` is not a job status, `limit` is outside 1 to 100, or `cursor` is not one this API returned. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthenticated: no session or API key, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller may not read the unit or lacks `jobs.read` in it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no such unit in the caller's organization, or it is archived and the caller lacks `business_units.manage`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    createJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateJob"];
+            };
+        };
+        responses: {
+            /** @description The new draft job. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBody"];
+                };
+            };
+            /** @description Unauthenticated: no session or API key, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller may not read the unit or lacks `jobs.manage` in it; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no such unit in the caller's organization, or it is archived and the caller lacks `business_units.manage`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed. Codes: `title.invalid_length`, `title.control_characters`, `location_country_code.unknown`, `location_subdivision_code.unknown`, `location_subdivision_code.not_in_country`, `location_city.invalid_length`, `location_city.control_characters`, `contract_type.not_in_pack`, `currency.unknown`, `salary.incomplete`, `salary.out_of_range`, `salary.min_above_max`, `salary_period.required`, `salary_period.without_salary`, `description.too_long`, `description.control_characters`, `requirements.too_many`, `requirements.weights_sum`, `criterion.duplicate_id`, `criterion.name_invalid_length`, `criterion.name_control_characters`, `criterion.description_too_long`, `criterion.description_control_characters`, `criterion.weight_out_of_range`, `knockout_questions.too_many`, `knockout_question.duplicate_id`, `knockout_question.invalid_length`, `knockout_question.control_characters`, `scorecard.too_many`, `scorecard_attribute.duplicate_id`, `scorecard_attribute.name_invalid_length`, `scorecard_attribute.name_control_characters`, `scorecard_attribute.description_too_long`, `scorecard_attribute.description_control_characters`, `scorecard_attribute.unknown_criterion`, `autopilot_mode.unavailable`, `openings.count`, `opening.target_start_date_invalid`, `opening.unknown_id`; or a field is missing, unknown, or of the wrong type. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+                /** @description The job's ID. */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The job. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBody"];
+                };
+            };
+            /** @description Unauthenticated: no session or API key, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller may not read the unit or lacks `jobs.read` in it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no such unit in the caller's organization (or it is archived and the caller lacks `business_units.manage`), or no such job in the unit. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    updateJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+                /** @description The job's ID. */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateJob"];
+            };
+        };
+        responses: {
+            /** @description The job after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBody"];
+                };
+            };
+            /** @description Unauthenticated: no session or API key, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller may not read the unit or lacks `jobs.manage` in it; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no such unit in the caller's organization (or it is archived and the caller lacks `business_units.manage`), or no such job in the unit. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Job State Conflict: the job is not a draft. `detail` names its status. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed, with the content codes of `createJob`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    replaceJobOpenings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+                /** @description The job's ID. */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpeningRequest"][];
+            };
+        };
+        responses: {
+            /** @description The job after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBody"];
+                };
+            };
+            /** @description Unauthenticated: no session or API key, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller may not read the unit or lacks `jobs.manage` in it; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no such unit in the caller's organization (or it is archived and the caller lacks `business_units.manage`), or no such job in the unit. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Job State Conflict: the job is not a draft. `detail` names its status. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed. Codes: `openings.count` (fewer than 1 or more than 100), `openings.filled_removed`, `opening.unknown_id`, `opening.duplicate_id`, `opening.target_start_date_invalid`; or a field is unknown or of the wrong type. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     listBusinessUnitMembers: {
         parameters: {
             query?: never;
@@ -3294,6 +4121,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CountryList"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getCountryJobProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description An officially assigned ISO 3166-1 alpha-2 code, uppercase, such as `BR`. */
+                country_code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The country's job profile. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CountryJobProfile"];
+                };
+            };
+            /** @description Not Found: not an assigned ISO 3166-1 alpha-2 code in uppercase. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
             /** @description Internal Error: the server could not complete the request. */

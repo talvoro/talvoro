@@ -51,6 +51,9 @@ fn requirement(
         ("get", "/v1/countries/{country_code}/privacy-profile") => {
             (Nothing, "GET", "/v1/countries/BR/privacy-profile", None)
         }
+        ("get", "/v1/countries/{country_code}/job-profile") => {
+            (Nothing, "GET", "/v1/countries/BR/job-profile", None)
+        }
         ("get", "/v1/files/{token}") => (Nothing, "GET", "/v1/files/unknown-token", None),
         ("post", "/v1/auth/sessions") => (
             Nothing,
@@ -147,6 +150,37 @@ fn requirement(
             "PATCH",
             "/v1/business-units/{u}/candidates/{c}",
             Some(json!({ "full_name": "Renamed {k}" })),
+        ),
+        // Job requisitions spec §7.1, on a draft job `{j}` of the caller's unit.
+        ("get", "/v1/business-units/{business_unit_id}/jobs") => (
+            Unit(UnitPermission::JobsRead),
+            "GET",
+            "/v1/business-units/{u}/jobs",
+            None,
+        ),
+        ("post", "/v1/business-units/{business_unit_id}/jobs") => (
+            Unit(UnitPermission::JobsManage),
+            "POST",
+            "/v1/business-units/{u}/jobs",
+            Some(json!({ "title": "Job {k}" })),
+        ),
+        ("get", "/v1/business-units/{business_unit_id}/jobs/{job_id}") => (
+            Unit(UnitPermission::JobsRead),
+            "GET",
+            "/v1/business-units/{u}/jobs/{j}",
+            None,
+        ),
+        ("patch", "/v1/business-units/{business_unit_id}/jobs/{job_id}") => (
+            Unit(UnitPermission::JobsManage),
+            "PATCH",
+            "/v1/business-units/{u}/jobs/{j}",
+            Some(json!({ "title": "Renamed {k}" })),
+        ),
+        ("put", "/v1/business-units/{business_unit_id}/jobs/{job_id}/openings") => (
+            Unit(UnitPermission::JobsManage),
+            "PUT",
+            "/v1/business-units/{u}/jobs/{j}/openings",
+            Some(json!([{ "target_start_date": "2027-03-01" }, {}])),
         ),
         // Every signed-in user changes their own password; a wrong current one is `401`.
         ("post", "/v1/me/password") => (
@@ -375,6 +409,15 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
         common::start_time(),
     )
     .await;
+    let (job, _) = ats_core::jobs::testing::insert_job(
+        &app.pool,
+        tenant.id,
+        unit.id,
+        tenant.users[0].id,
+        "Matrix Job",
+        common::start_time(),
+    )
+    .await;
     let mut invitations = Vec::new();
     for kind in ["resent", "revoked"] {
         let (invitation, _) = ats_core::testing::insert_invitation(
@@ -412,6 +455,7 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
         let (needs, verb, uri, body) = requirement(method, &path).expect("a requirement");
         let uri = uri
             .replace("{u}", &unit.id.to_string())
+            .replace("{j}", &job.to_string())
             .replace("{c}", &candidate.to_string())
             .replace("{target}", &target.to_string())
             .replace("{inv}", &invitations[0])

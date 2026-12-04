@@ -10,7 +10,9 @@ mod privacy;
 use std::sync::LazyLock;
 
 use super::privacy::PrivacyProfile;
-use super::{CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject};
+use super::{
+    ContractType, CountryCode, CountryPack, PackId, TaxId, TaxIdError, TaxIdKind, TaxIdSubject,
+};
 
 #[cfg(test)]
 mod tests;
@@ -41,6 +43,36 @@ static ASSIGNED_EIN_PREFIXES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
         .collect()
 });
 
+/// The contract types of a US job (job requisitions spec §6.1). A new type is one more line.
+static CONTRACT_TYPES: [ContractType; 5] = [
+    ContractType {
+        id: "full_time",
+        label: "Full-time employee",
+    },
+    ContractType {
+        id: "part_time",
+        label: "Part-time employee",
+    },
+    ContractType {
+        id: "temporary",
+        label: "Temporary employee",
+    },
+    ContractType {
+        id: "contractor",
+        label: "Independent contractor (1099)",
+    },
+    ContractType {
+        id: "internship",
+        label: "Internship",
+    },
+];
+
+/// The committed ISO 3166-2 subdivision list (job requisitions spec §5.5).
+const SUBDIVISIONS_FILE: &str = include_str!("subdivisions.tsv");
+
+static SUBDIVISIONS: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| super::subdivision_list("us/subdivisions.tsv", SUBDIVISIONS_FILE, &COUNTRIES));
+
 pub(super) struct UsPack;
 
 impl CountryPack for UsPack {
@@ -54,6 +86,18 @@ impl CountryPack for UsPack {
 
     fn privacy_profile(&self, _country: CountryCode) -> PrivacyProfile {
         privacy::privacy_profile()
+    }
+
+    fn contract_types(&self, country: CountryCode) -> &'static [ContractType] {
+        if COUNTRIES.contains(&country) {
+            &CONTRACT_TYPES
+        } else {
+            &[]
+        }
+    }
+
+    fn subdivisions(&self, country: CountryCode) -> &'static [&'static str] {
+        super::subdivisions_in(&SUBDIVISIONS, country)
     }
 
     fn tax_id_kinds(&self, country: CountryCode) -> &'static [TaxIdKind] {

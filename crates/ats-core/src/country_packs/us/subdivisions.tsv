@@ -1,0 +1,62 @@
+# ISO 3166-2 subdivision codes of the United States: the values a job's
+# `location_subdivision_code` may take there (job requisitions spec §5.5).
+# Source: ISO 3166-2 as published in Debian iso-codes 4.18.0 (iso_3166-2.json), as of
+# 2026-12-03. Every listed code, regions and their subdivisions alike.
+# One code per line.
+US-AK
+US-AL
+US-AR
+US-AS
+US-AZ
+US-CA
+US-CO
+US-CT
+US-DC
+US-DE
+US-FL
+US-GA
+US-GU
+US-HI
+US-IA
+US-ID
+US-IL
+US-IN
+US-KS
+US-KY
+US-LA
+US-MA
+US-MD
+US-ME
+US-MI
+US-MN
+US-MO
+US-MP
+US-MS
+US-MT
+US-NC
+US-ND
+US-NE
+US-NH
+US-NJ
+US-NM
+US-NV
+US-NY
+US-OH
+US-OK
+US-OR
+US-PA
+US-PR
+US-RI
+US-SC
+US-SD
+US-TN
+US-TX
+US-UM
+US-UT
+US-VA
+US-VI
+US-VT
+US-WA
+US-WI
+US-WV
+US-WY

@@ -126,6 +126,10 @@ pub enum ApiError {
     /// privacy spec §4).
     #[error("notice changed")]
     NoticeChanged,
+    /// The operation is not allowed in the job's current status, such as an edit of a job that
+    /// is not a draft (job requisitions spec §4). `detail` names the status.
+    #[error("job state conflict")]
+    JobStateConflict { status: ats_core::jobs::JobStatus },
     #[error("rate limited")]
     RateLimited { retry_after: Duration },
     #[error("budget exhausted")]
@@ -187,6 +191,7 @@ impl ApiError {
             Self::Conflict { .. } => &CONFLICT,
             Self::CandidateAnonymized => &CANDIDATE_ANONYMIZED,
             Self::NoticeChanged => &NOTICE_CHANGED,
+            Self::JobStateConflict { .. } => &JOB_STATE_CONFLICT,
             Self::RateLimited { .. } => &RATE_LIMITED,
             Self::BudgetExhausted { .. } => &BUDGET_EXHAUSTED,
             Self::NotReady { .. } => &NOT_READY,
@@ -201,6 +206,7 @@ impl ApiError {
     fn detail(&self) -> &'static str {
         match self {
             Self::Conflict { detail } => detail,
+            Self::JobStateConflict { status } => job_state_detail(*status),
             _ => self.kind().detail,
         }
     }
@@ -212,6 +218,20 @@ impl ApiError {
             }
             _ => None,
         }
+    }
+}
+
+/// The `detail` of `job-state-conflict`: the job's current status, never anything it holds.
+fn job_state_detail(status: ats_core::jobs::JobStatus) -> &'static str {
+    use ats_core::jobs::JobStatus;
+    match status {
+        JobStatus::Draft => "The job is draft; this operation is not allowed in that status.",
+        JobStatus::PendingApproval => {
+            "The job is pending_approval; only a draft job changes. Withdraw it first."
+        }
+        JobStatus::Open => "The job is open; only a draft job changes. Unpublish it first.",
+        JobStatus::Closed => "The job is closed; only a draft job changes.",
+        JobStatus::Filled => "The job is filled; only a draft job changes.",
     }
 }
 
@@ -339,6 +359,8 @@ kinds! {
         "This candidate's personal data was erased; the record can no longer change.";
     NOTICE_CHANGED: "notice-changed", CONFLICT, "Notice Changed",
         "The notice changed since it was shown. Read the current notice and decide again.";
+    JOB_STATE_CONFLICT: "job-state-conflict", CONFLICT, "Job State Conflict",
+        "The operation is not allowed in the job's current status.";
     RATE_LIMITED: "rate-limited", TOO_MANY_REQUESTS, "Rate Limited",
         "Too many requests. Retry after the time given in the Retry-After header.";
     BUDGET_EXHAUSTED: "budget-exhausted", TOO_MANY_REQUESTS, "Budget Exhausted",

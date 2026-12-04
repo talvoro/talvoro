@@ -27,7 +27,7 @@ pub enum CreatedBy {
 }
 
 impl CreatedBy {
-    fn to_json(self) -> String {
+    pub(crate) fn to_json(self) -> String {
         match self {
             Self::User(id) => json!({ "kind": "user", "id": id }),
             Self::ApiKey(id) => json!({ "kind": "api_key", "id": id }),
@@ -35,7 +35,7 @@ impl CreatedBy {
         .to_string()
     }
 
-    fn from_json(text: &str) -> Option<Self> {
+    pub(crate) fn from_json(text: &str) -> Option<Self> {
         let value: serde_json::Value = serde_json::from_str(text).ok()?;
         let id = Uuid::try_parse(value.get("id")?.as_str()?).ok()?;
         match value.get("kind")?.as_str()? {
