@@ -29,7 +29,7 @@ describe("parseAmount", () => {
     for (const input of ["8.000", "8,000", "8.100", "7.500", "12.000", "8000.000"]) {
       expect(parseAmount(input, 2)).toEqual({ ok: false, error: "too_many_decimals" });
     }
-    // Exponent 0: any typed decimal is one too many, zero or not; a bare separator has none.
+    // With exponent 0, every typed decimal is one too many, zero or not; a bare separator has none.
     for (const input of ["1.0", "8.000", "8,000"]) {
       expect(parseAmount(input, 0)).toEqual({ ok: false, error: "too_many_decimals" });
     }
