@@ -41,9 +41,10 @@ describe("minor units back to text", () => {
     expect(minorToDecimal(1_234n, 3)).toBe("1.234");
   });
 
-  it("gives the editor the shortest exact text, which parses back to the same amount", () => {
+  it("gives the editor a whole amount without decimals, any other with all of them", () => {
     expect(minorToInput(800_000, 2)).toBe("8000");
-    expect(minorToInput(800_050, 2)).toBe("8000.5");
+    expect(minorToInput(800_050, 2)).toBe("8000.50");
+    expect(minorToInput(800_005, 2)).toBe("8000.05");
     expect(minorToInput(500_000, 0)).toBe("500000");
     for (const [minor, exponent] of [
       [123_456_789, 2],

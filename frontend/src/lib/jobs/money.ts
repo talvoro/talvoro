@@ -48,12 +48,12 @@ export function minorToDecimal(minorUnits: bigint | number, exponent: number): s
 }
 
 /**
- * The editor's text for a stored amount: the decimal string without trailing zero decimals, so
- * `800000` BRL shows as `8000` and `800050` as `8000.5`.
+ * The editor's text for a stored amount: a whole amount without decimals, any other with all the
+ * currency's decimals, so `800000` BRL shows as `8000` and `800050` as `8000.50`.
  */
 export function minorToInput(minorUnits: bigint | number, exponent: number): string {
   const decimal = minorToDecimal(minorUnits, exponent);
-  return decimal.includes(".") ? decimal.replace(/\.?0+$/, "") : decimal;
+  return decimal.replace(/\.0+$/, "");
 }
 
 /** A JSON-safe number of minor units, which the API takes as an `int64`. */
