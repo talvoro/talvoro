@@ -9,6 +9,13 @@
 use std::sync::Arc;
 
 use ats_core::ai::{Clock, PgUsageStore, SystemClock};
+use ats_core::privacy::erasure::Erasure;
+use ats_core::privacy::jobs::{
+    self as privacy_jobs, DEFAULT_RETENTION_SWEEP_SCHEDULE, DELETE_OBJECTS_JOB, DeleteObjectsJob,
+    RETENTION_SWEEP_JOB, RetentionSweep, RetentionSweepJob, SWEEP_ORGANIZATION_JOB,
+    SweepOrganizationJob,
+};
+use ats_core::storage::ObjectStore;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use underway::job::JobHandle;
@@ -121,17 +128,80 @@ pub async fn noop_job(pool: PgPool) -> Result<NoopJob, WorkerError> {
         .await?)
 }
 
+/// Parses `RETENTION_SWEEP_SCHEDULE`: a five-field cron expression (minute, hour, day of month,
+/// month, day of week) in UTC, such as the default `0 3 * * *`.
+pub fn retention_sweep_schedule(cron: &str) -> Result<ZonedSchedule, WorkerError> {
+    let fields = cron.split_whitespace().collect::<Vec<_>>();
+    if fields.len() != 5 {
+        return Err(WorkerError::Schedule);
+    }
+    format!("0 {}[UTC]", fields.join(" "))
+        .parse()
+        .map_err(|_| WorkerError::Schedule)
+}
+
+/// What the workers need besides the pool.
+pub struct WorkerSettings {
+    /// Decides what has expired, and when consent expiry, scheduled erasures, and retention are
+    /// due.
+    pub clock: Arc<dyn Clock>,
+    /// Where erased candidates' stored objects are deleted. `None` when storage is not
+    /// configured: then a queued deletion fails and is retried until it is.
+    pub storage: Option<Arc<dyn ObjectStore>>,
+    /// When [`RETENTION_SWEEP_JOB`] runs.
+    pub retention_sweep: ZonedSchedule,
+}
+
+impl std::fmt::Debug for WorkerSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerSettings")
+            .field("storage", &self.storage.is_some())
+            .field("retention_sweep", &self.retention_sweep)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WorkerSettings {
+    /// The system clock, no object storage, and the default retention sweep schedule.
+    pub fn new() -> Self {
+        Self {
+            clock: Arc::new(SystemClock),
+            storage: None,
+            retention_sweep: retention_sweep_schedule(DEFAULT_RETENTION_SWEEP_SCHEDULE)
+                .expect("the default retention sweep schedule parses"),
+        }
+    }
+}
+
+impl Default for WorkerSettings {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The running workers, one per job.
 pub struct Workers {
     noop: NoopJob,
     purge_rate_windows: PurgeRateWindowsJob,
+    delete_objects: DeleteObjectsJob,
+    sweep_organization: SweepOrganizationJob,
+    retention_sweep: RetentionSweepJob,
     handles: Vec<JobHandle>,
 }
 
 impl std::fmt::Debug for Workers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Workers")
-            .field("jobs", &[NOOP_JOB, PURGE_RATE_WINDOWS_JOB])
+            .field(
+                "jobs",
+                &[
+                    NOOP_JOB,
+                    PURGE_RATE_WINDOWS_JOB,
+                    DELETE_OBJECTS_JOB,
+                    SWEEP_ORGANIZATION_JOB,
+                    RETENTION_SWEEP_JOB,
+                ],
+            )
             .field("running", &self.handles.len())
             .finish()
     }
@@ -141,7 +211,7 @@ impl Workers {
     /// Builds every job, records each job's schedule, and starts its worker (and, for a
     /// scheduled job, its scheduler) on `pool`. The database must be migrated.
     pub async fn start(pool: PgPool) -> Result<Self, WorkerError> {
-        Self::start_with_clock(pool, Arc::new(SystemClock)).await
+        Self::start_with(pool, WorkerSettings::new()).await
     }
 
     /// [`Self::start`] with an injectable clock, for tests.
@@ -149,18 +219,54 @@ impl Workers {
         pool: PgPool,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, WorkerError> {
+        Self::start_with(
+            pool,
+            WorkerSettings {
+                clock,
+                ..WorkerSettings::new()
+            },
+        )
+        .await
+    }
+
+    /// [`Self::start`] with `settings`.
+    pub async fn start_with(pool: PgPool, settings: WorkerSettings) -> Result<Self, WorkerError> {
         let noop = noop_job(pool.clone()).await?;
-        let purge_rate_windows = purge_rate_windows_job(pool, clock).await?;
+        let purge_rate_windows = purge_rate_windows_job(pool.clone(), settings.clock.clone()).await?;
         let schedule: ZonedSchedule = PURGE_RATE_WINDOWS_SCHEDULE
             .parse()
             .map_err(|_| WorkerError::Schedule)?;
         purge_rate_windows
             .schedule(&schedule, &PurgeRateWindows {})
             .await?;
-        let handles = vec![noop.start(), purge_rate_windows.start()];
+        let delete_objects = privacy_jobs::delete_objects_job(pool.clone(), settings.storage).await?;
+        let sweep_organization = privacy_jobs::sweep_organization_job(
+            Erasure::new(pool.clone()),
+            settings.clock.clone(),
+        )
+        .await?;
+        let retention_sweep = privacy_jobs::retention_sweep_job(
+            pool,
+            sweep_organization.clone(),
+            settings.clock,
+        )
+        .await?;
+        retention_sweep
+            .schedule(&settings.retention_sweep, &RetentionSweep {})
+            .await?;
+        let handles = vec![
+            noop.start(),
+            purge_rate_windows.start(),
+            delete_objects.start(),
+            sweep_organization.start(),
+            retention_sweep.start(),
+        ];
         Ok(Self {
             noop,
             purge_rate_windows,
+            delete_objects,
+            sweep_organization,
+            retention_sweep,
             handles,
         })
     }
@@ -173,6 +279,21 @@ impl Workers {
     /// The [`PURGE_RATE_WINDOWS_JOB`] job, for enqueueing a run outside its schedule.
     pub fn purge_rate_windows(&self) -> &PurgeRateWindowsJob {
         &self.purge_rate_windows
+    }
+
+    /// The [`DELETE_OBJECTS_JOB`] job.
+    pub fn delete_objects(&self) -> &DeleteObjectsJob {
+        &self.delete_objects
+    }
+
+    /// The [`SWEEP_ORGANIZATION_JOB`] job.
+    pub fn sweep_organization(&self) -> &SweepOrganizationJob {
+        &self.sweep_organization
+    }
+
+    /// The [`RETENTION_SWEEP_JOB`] job, for enqueueing a run outside its schedule.
+    pub fn retention_sweep(&self) -> &RetentionSweepJob {
+        &self.retention_sweep
     }
 
     /// Stops every worker. Each one finishes the tasks it is running (up to the task timeout),

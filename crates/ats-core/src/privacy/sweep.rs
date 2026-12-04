@@ -42,13 +42,23 @@ pub struct SweepReport {
 
 /// System scope: the organizations that have due work at `now`, in ID order. A grant past its
 /// expiry that is still its pair's latest row, a scheduled erasure past its hold, a candidate past
-/// their retention date, or an outbox row older than a day.
+/// their retention date without a live `talent_pool` grant, or an outbox row older than a day.
 pub async fn organizations_due(pool: &PgPool, now: Timestamp) -> Result<Vec<OrganizationId>, DbError> {
     const DUE: &str = "SELECT o.id FROM organizations o
 WHERE EXISTS (
     SELECT 1 FROM candidates c
     WHERE c.organization_id = o.id AND c.anonymized_at IS NULL
-      AND c.retention_until <= to_timestamp($1::float8 / 1000000))
+      AND c.retention_until <= to_timestamp($1::float8 / 1000000)
+      AND NOT EXISTS (
+        SELECT 1 FROM privacy_consents pool
+        WHERE pool.organization_id = c.organization_id AND pool.candidate_id = c.id
+          AND pool.purpose = 'talent_pool' AND pool.action = 'granted'
+          AND pool.expires_at > to_timestamp($1::float8 / 1000000)
+          AND NOT EXISTS (
+            SELECT 1 FROM privacy_consents later
+            WHERE later.organization_id = pool.organization_id
+              AND later.candidate_id = pool.candidate_id
+              AND later.purpose = pool.purpose AND later.occurred_at > pool.occurred_at)))
   OR EXISTS (
     SELECT 1 FROM privacy_requests r
     WHERE r.organization_id = o.id AND r.status = 'scheduled'

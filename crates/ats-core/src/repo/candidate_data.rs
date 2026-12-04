@@ -36,7 +36,8 @@ pub(crate) enum SweepStep {
     ExpiredGrants,
     /// A scheduled erasure whose legal hold has ended.
     ScheduledErasures,
-    /// A candidate past their retention date and not under a hold that is still running.
+    /// A candidate past their retention date, not under a hold that is still running, and
+    /// without a live `talent_pool` grant, which keeps the data until it expires (spec §6.4).
     RetentionEnded,
 }
 
@@ -80,6 +81,15 @@ WHERE /*tenant*/c.organization_id = $1
     WHERE r.organization_id = c.organization_id AND r.candidate_id = c.id
       AND r.kind = 'erasure' AND r.status = 'scheduled'
       AND r.execute_after > to_timestamp($2::float8 / 1000000))
+  AND NOT EXISTS (
+    SELECT 1 FROM privacy_consents pool
+    WHERE pool.organization_id = c.organization_id AND pool.candidate_id = c.id
+      AND pool.purpose = 'talent_pool' AND pool.action = 'granted'
+      AND pool.expires_at > to_timestamp($2::float8 / 1000000)
+      AND NOT EXISTS (
+        SELECT 1 FROM privacy_consents later
+        WHERE later.organization_id = pool.organization_id AND later.candidate_id = pool.candidate_id
+          AND later.purpose = pool.purpose AND later.occurred_at > pool.occurred_at))
 ORDER BY c.id
 LIMIT $3
 FOR UPDATE OF c SKIP LOCKED";
