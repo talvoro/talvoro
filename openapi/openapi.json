@@ -1799,7 +1799,7 @@
             "type": "string"
           },
           "legal_reference": {
-            "description": "The law the rule follows, such as `Lei 9.029/1995, art. 1`.",
+            "description": "The law the rule follows, such as `ADEA, 29 U.S.C. § 623(e)`.",
             "type": "string"
           },
           "pointer": {

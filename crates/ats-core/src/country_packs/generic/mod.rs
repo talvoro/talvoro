@@ -122,10 +122,7 @@ impl CountryPack for GenericPack {
         &JOB_RULES
     }
 
-    fn pay_transparency(&self, country: CountryCode) -> PayTransparencyRule {
-        if !COUNTRIES.contains(&country) {
-            return PayTransparencyRule::NONE;
-        }
+    fn pay_transparency(&self, _country: CountryCode) -> PayTransparencyRule {
         PayTransparencyRule::NONE
     }
 

@@ -6,6 +6,7 @@
 # Columns: rule_id, severity (block or warn), category, legal_reference.
 generic.sex.preference	block	sex_or_gender	ILO Convention No. 111 (1958), art. 1
 generic.age.limit	block	age	ILO Recommendation No. 162 (1980), paras. 3 and 5
+generic.age.range	warn	age	ILO Recommendation No. 162 (1980), paras. 3 and 5
 generic.age.youth_preference	warn	age	ILO Recommendation No. 162 (1980), para. 5
 generic.age.digital_native	warn	age	ILO Recommendation No. 162 (1980), para. 5
 generic.age.recent_graduate	warn	age	ILO Recommendation No. 162 (1980), para. 5

@@ -1854,7 +1854,7 @@ export interface components {
             end?: number;
             /** @description The matched text of the field. Absent for pay and location findings. */
             excerpt?: string;
-            /** @description The law the rule follows, such as `Lei 9.029/1995, art. 1`. */
+            /** @description The law the rule follows, such as `ADEA, 29 U.S.C. § 623(e)`. */
             legal_reference: string;
             /**
              * @description The JSON pointer of the field, such as `/requirements_json/criteria/2/name`. Pay findings

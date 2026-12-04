@@ -257,16 +257,30 @@ fn every_phrase_matches_with_and_without_its_accents() {
     assert!(accented > 20, "{accented} phrases with accents");
 }
 
+/// The first phrase of `rule_id` in `language` that has an accent, written out. Read from the
+/// pack data, so no non-English text lives in Rust (`CLAUDE.md` §1).
+fn accented_phrase(rule_id: &str, language: JobLanguage) -> String {
+    source_phrases()
+        .into_iter()
+        .find(|(_, l, id, phrase)| {
+            *l == language && *id == rule_id && without_accents(phrase) != *phrase
+        })
+        .map(|(_, _, _, phrase)| written(phrase))
+        .unwrap_or_else(|| panic!("no accented {language} phrase of {rule_id}"))
+}
+
 /// Spec §6.3: a phrase written with its accents matches a text without them, and the reverse.
 #[test]
 fn accents_never_hide_a_match_in_either_direction() {
+    let rule_id = "br.appearance.good_appearance";
+    let phrase = accented_phrase(rule_id, JobLanguage::PtBr);
     let mut content = compliant_job("BR", JobLanguage::PtBr);
     for text in [
-        "Exigimos boa aparência",
-        "Exigimos boa aparencia",
-        "EXIGIMOS BOA APARÊNCIA",
+        format!("Note: {phrase}"),
+        format!("Note: {}", without_accents(&phrase)),
+        format!("NOTE: {}", phrase.to_uppercase()),
     ] {
-        content.title = text.to_owned();
+        content.title = text.clone();
         let report = JobGuardrail::check(&content);
         assert_eq!(
             report
@@ -274,10 +288,10 @@ fn accents_never_hide_a_match_in_either_direction() {
                 .iter()
                 .map(|f| f.rule_id)
                 .collect::<Vec<_>>(),
-            ["br.appearance.good_appearance"],
+            [rule_id],
             "{text}"
         );
-        assert_eq!(report.findings[0].text.as_ref().unwrap().start, 9);
+        assert_eq!(report.findings[0].text.as_ref().unwrap().start, 6);
     }
     // en-US folds too: one path for every language (ADR 0005 §4).
     let mut content = compliant_job("US", JobLanguage::EnUs);
@@ -381,6 +395,7 @@ fn the_report_lists_findings_in_field_order_with_utf16_offsets() {
     content.title = "😀 Men only, digital native".to_owned();
     content.description = "Young and energetic team. Men only.".to_owned();
     content.requirements.criteria = vec![criterion("Leadership", "Christians preferred")];
+    // A `warn`: the same question with 18 is a lawful minimum age check (spec P3).
     content.knockout_questions = vec![question("Are you under 30 years old?")];
     let report = JobGuardrail::check(&content);
     type Summary<'a> = (&'a str, &'a str, Option<(usize, usize)>);
@@ -413,7 +428,7 @@ fn the_report_lists_findings_in_field_order_with_utf16_offsets() {
             ),
             (
                 "/knockout_questions/0/question",
-                "generic.age.limit",
+                "generic.age.range",
                 Some((8, 26))
             ),
             ("/salary_min_cents", "us.pay.range_required", None),
@@ -437,18 +452,72 @@ fn the_report_lists_findings_in_field_order_with_utf16_offsets() {
 /// place once.
 #[test]
 fn overlaps_of_one_rule_are_reported_once() {
-    let mut content = compliant_job("BR", JobLanguage::PtBr);
-    // `ser solteira` and `solteira` are phrases of one rule.
-    content.title = "É necessário ser solteira".to_owned();
+    let mut content = compliant_job("US", JobLanguage::EnUs);
+    // `must be male` and `male only` are phrases of one rule and share `male`.
+    content.title = "Must be male only".to_owned();
     let report = JobGuardrail::check(&content);
     assert_eq!(report.findings.len(), 1, "{report:?}");
     assert_eq!(
         report.findings[0].text.as_ref().unwrap().excerpt,
-        "ser solteira"
+        "Must be male"
     );
     // Two places, two findings.
-    content.title = "Solteira; solteira".to_owned();
+    content.title = "Male only; male only".to_owned();
     assert_eq!(JobGuardrail::check(&content).findings.len(), 2);
+    // `candidates younger than {number}` (block) and `younger than {number}` (warn) are phrases
+    // of two rules: both are reported.
+    content.title = "Candidates younger than 30".to_owned();
+    let report = JobGuardrail::check(&content);
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .map(|f| (f.rule_id, f.severity))
+            .collect::<Vec<_>>(),
+        [
+            ("generic.age.limit", Severity::Block),
+            ("generic.age.range", Severity::Warn)
+        ],
+        "{report:?}"
+    );
+}
+
+/// Spec §6.3 and P3: a vector that must produce a `warn` finding produces no `block` finding,
+/// so wording that may be lawful in context never stops a job.
+#[test]
+fn a_warn_vector_never_blocks() {
+    let baseline = CountryPackRegistry::baseline_job_rules();
+    let mut checked = 0;
+    for pack in CountryPackRegistry::packs() {
+        let code = pack.countries()[0].as_str();
+        for &language in JobLanguage::ALL {
+            let vectors =
+                job_rules::vectors(pack.job_rule_files(), language, pack.job_rules(), baseline);
+            for vector in vectors {
+                let Some(rule_id) = vector.expected else {
+                    continue;
+                };
+                let rule = [pack.job_rules(), baseline]
+                    .iter()
+                    .find_map(|set| set.rule(rule_id))
+                    .expect("a known rule");
+                if rule.severity != Severity::Warn {
+                    continue;
+                }
+                checked += 1;
+                let mut content = compliant_job(code, language);
+                content.title = vector.text.to_owned();
+                let report = JobGuardrail::check(&content);
+                assert!(
+                    !report.blocking,
+                    "{} {language} {:?}: {report:?}",
+                    pack.id(),
+                    vector.text
+                );
+            }
+        }
+    }
+    assert!(checked > 15, "{checked}");
 }
 
 #[test]
@@ -509,8 +578,8 @@ fn text() -> impl Strategy<Value = String> {
             Just("only".to_owned()),
             Just("under".to_owned()),
             Just("35".to_owned()),
-            Just("aparência".to_owned()),
-            Just("boa".to_owned()),
+            Just("rôle".to_owned()),
+            Just("native".to_owned()),
         ],
         0..40,
     )

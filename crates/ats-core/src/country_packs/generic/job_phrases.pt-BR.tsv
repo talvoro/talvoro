@@ -1,5 +1,6 @@
 # The baseline phrases in pt-BR (job requisitions spec §6.3, ADR 0005 §4). Source: the rules of job_rules.tsv, as of 2026-12-04.
 # Columns: rule_id, phrase. {number} matches any whole number.
+# A block phrase names a person or a demand on one (spec §6.3, P3). Age wording that can also describe a child, a product or a company ("younger than {number}") is generic.age.range, a warn.
 generic.sex.preference	somente homens
 generic.sex.preference	somente mulheres
 generic.sex.preference	apenas homens
@@ -20,12 +21,25 @@ generic.age.limit	idade máxima de {number}
 generic.age.limit	idade máxima {number}
 generic.age.limit	idade limite de {number}
 generic.age.limit	idade limite {number}
-generic.age.limit	até {number} anos de idade
-generic.age.limit	no máximo {number} anos de idade
-generic.age.limit	menos de {number} anos de idade
-generic.age.limit	idade entre {number} e {number} anos
-generic.age.limit	entre {number} e {number} anos de idade
-generic.age.limit	faixa etária de {number} a {number} anos
+generic.age.limit	ter até {number} anos de idade
+generic.age.limit	ter no máximo {number} anos de idade
+generic.age.limit	ter menos de {number} anos de idade
+generic.age.limit	ter idade entre {number} e {number} anos
+generic.age.limit	ter entre {number} e {number} anos de idade
+generic.age.limit	candidatos com até {number} anos de idade
+generic.age.limit	candidatos com menos de {number} anos de idade
+generic.age.limit	candidatos com idade entre {number} e {number} anos
+generic.age.limit	candidatos na faixa etária de {number} a {number} anos
+generic.age.limit	candidatas com até {number} anos de idade
+generic.age.limit	candidatas com menos de {number} anos de idade
+generic.age.limit	candidatas com idade entre {number} e {number} anos
+generic.age.limit	candidatas na faixa etária de {number} a {number} anos
+generic.age.range	até {number} anos de idade
+generic.age.range	no máximo {number} anos de idade
+generic.age.range	menos de {number} anos de idade
+generic.age.range	idade entre {number} e {number} anos
+generic.age.range	entre {number} e {number} anos de idade
+generic.age.range	faixa etária de {number} a {number} anos
 generic.age.youth_preference	jovem e dinâmico
 generic.age.youth_preference	jovem e dinâmica
 generic.age.youth_preference	jovens e dinâmicos
@@ -60,8 +74,12 @@ generic.family.children	sem filhos
 generic.family.children	não ter filhos
 generic.family.children	que não tenha filhos
 generic.family.children	não possuir filhos
-generic.marital.status	solteira
 generic.marital.status	ser solteira
+generic.marital.status	procuramos mulher solteira
+generic.marital.status	procura-se mulher solteira
+generic.marital.status	preferência por solteiras
+generic.marital.status	preferencialmente solteira
+generic.marital.status	preferencialmente solteiras
 generic.marital.status	ser solteiro
 generic.marital.status	somente solteiros
 generic.marital.status	somente solteiras

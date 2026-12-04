@@ -121,7 +121,7 @@ pub struct JobRule {
     pub id: &'static str,
     pub severity: Severity,
     pub category: RuleCategory,
-    /// The law the rule follows, such as `Lei 9.029/1995, art. 1`.
+    /// The law the rule follows, such as `ADEA, 29 U.S.C. § 623(e)`.
     pub legal_reference: &'static str,
 }
 
@@ -193,11 +193,6 @@ impl PackJobRules {
     /// The pack's rule named `id`.
     pub fn rule(&self, id: &str) -> Option<&JobRule> {
         self.rules.iter().find(|rule| rule.id == id)
-    }
-
-    /// The languages the pack has phrases for.
-    pub fn languages(&self) -> impl Iterator<Item = JobLanguage> + '_ {
-        self.phrases.iter().map(|l| l.language)
     }
 }
 
@@ -390,16 +385,6 @@ pub enum RangeRequired {
     Never,
     /// A job located in one of the rule's subdivisions, or a remote one when the rule says so.
     BySubdivision,
-}
-
-impl RangeRequired {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Always => "always",
-            Self::Never => "never",
-            Self::BySubdivision => "by_subdivision",
-        }
-    }
 }
 
 /// What a job's location tells the pay transparency rule.

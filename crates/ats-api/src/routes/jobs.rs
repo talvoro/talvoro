@@ -296,7 +296,7 @@ pub struct FindingBody {
     pub category: RuleCategoryName,
     /// `compliance.<rule_id>`: the code a `job-not-ready` problem names for this finding.
     pub code: String,
-    /// The law the rule follows, such as `Lei 9.029/1995, art. 1`.
+    /// The law the rule follows, such as `ADEA, 29 U.S.C. § 623(e)`.
     pub legal_reference: String,
     /// The JSON pointer of the field, such as `/requirements_json/criteria/2/name`. Pay findings
     /// name `/salary_min_cents`, location findings `/location_subdivision_code`.

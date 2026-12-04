@@ -110,6 +110,11 @@ impl JobGuardrail {
     }
 
     /// Checks `content` with `rules`.
+    ///
+    /// Findings are in document order: the fields as the editor shows them (title, description,
+    /// criteria and questions by index), each field's findings by `start`, then rule ID, and the
+    /// pay and location findings last. ADR 0005 §4 sorts by field pointer instead; a pointer sort
+    /// would put criterion 10 before criterion 2.
     pub fn check_with(content: &JobContent, rules: &RuleSets<'_>) -> ComplianceReport {
         let mut findings = Vec::new();
         for (pointer, text) in checked_fields(content) {
@@ -126,8 +131,10 @@ impl JobGuardrail {
             has_range: content.salary.is_some(),
         };
         for rule_id in rules.pay.findings(facts) {
-            let Some(rule) = find_rule(&rules.phrases, rule_id) else {
-                // Every pay rule ID is in its pack's `job_rules.tsv` (a unit test checks it).
+            let rule = find_rule(&rules.phrases, rule_id);
+            // Every pay rule ID is in its pack's `job_rules.tsv` (a unit test checks it).
+            debug_assert!(rule.is_some(), "pay rule {rule_id} is in no job_rules.tsv");
+            let Some(rule) = rule else {
                 continue;
             };
             let category = rule.category;
@@ -191,7 +198,9 @@ pub fn checked_fields(content: &JobContent) -> Vec<(String, &str)> {
 }
 
 /// The phrase findings of one field, sorted by `start`, then rule ID. Overlapping matches of
-/// different rules are all kept; of one rule, the first (then the longest) is kept.
+/// different rules are all kept. Of overlapping matches of one rule, only the first (then the
+/// longest) is kept, also when they start at different words: one rule reports one stretch of
+/// text once, which is wider than ADR 0005 §4's "the same rule at the same place".
 fn phrase_findings(
     pointer: &str,
     text: &str,

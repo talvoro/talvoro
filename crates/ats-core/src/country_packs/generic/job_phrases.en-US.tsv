@@ -1,5 +1,6 @@
 # The baseline phrases in en-US (job requisitions spec §6.3, ADR 0005 §4). Source: the rules of job_rules.tsv, as of 2026-12-04.
 # Columns: rule_id, phrase. {number} matches any whole number.
+# A block phrase names a person or a demand on one (spec §6.3, P3). Age wording that can also describe a child, a product or a company ("younger than {number}") is generic.age.range, a warn.
 generic.sex.preference	men only
 generic.sex.preference	women only
 generic.sex.preference	male only
@@ -26,19 +27,39 @@ generic.sex.preference	male applicants preferred
 generic.sex.preference	female applicants preferred
 generic.age.limit	applicants under {number}
 generic.age.limit	candidates under {number}
-generic.age.limit	under {number} years old
-generic.age.limit	under {number} years of age
-generic.age.limit	under the age of {number}
-generic.age.limit	younger than {number}
 generic.age.limit	maximum age {number}
 generic.age.limit	maximum age of {number}
 generic.age.limit	max age {number}
 generic.age.limit	age limit {number}
 generic.age.limit	age limit of {number}
-generic.age.limit	no older than {number}
-generic.age.limit	not older than {number}
-generic.age.limit	aged {number} to {number}
-generic.age.limit	between {number} and {number} years old
+generic.age.limit	applicants younger than {number}
+generic.age.limit	applicants no older than {number}
+generic.age.limit	applicants not older than {number}
+generic.age.limit	applicants aged {number} to {number}
+generic.age.limit	applicants between {number} and {number} years old
+generic.age.limit	applicants under the age of {number}
+generic.age.limit	candidates younger than {number}
+generic.age.limit	candidates no older than {number}
+generic.age.limit	candidates not older than {number}
+generic.age.limit	candidates aged {number} to {number}
+generic.age.limit	candidates between {number} and {number} years old
+generic.age.limit	candidates under the age of {number}
+generic.age.limit	you must be younger than {number}
+generic.age.limit	you must be no older than {number}
+generic.age.limit	you must be not older than {number}
+generic.age.limit	you must be under {number} years old
+generic.age.limit	you must be under {number} years of age
+generic.age.limit	you must be under the age of {number}
+generic.age.limit	you must be between {number} and {number} years old
+generic.age.limit	you must be aged {number} to {number}
+generic.age.range	younger than {number}
+generic.age.range	no older than {number}
+generic.age.range	not older than {number}
+generic.age.range	aged {number} to {number}
+generic.age.range	between {number} and {number} years old
+generic.age.range	under {number} years old
+generic.age.range	under {number} years of age
+generic.age.range	under the age of {number}
 generic.age.youth_preference	young and energetic
 generic.age.youth_preference	young and dynamic
 generic.age.youth_preference	young team

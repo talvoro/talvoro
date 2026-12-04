@@ -157,20 +157,20 @@ mod tests {
     fn words_are_lowercase_runs_of_letters_and_digits_without_accents() {
         assert_eq!(texts("Men-only, PLEASE!"), ["men", "only", "please"]);
         assert_eq!(
-            texts("Idade máxima: 30 anos"),
-            ["idade", "maxima", "30", "anos"]
+            texts("Crème brûlée: 30 orders"),
+            ["creme", "brulee", "30", "orders"]
         );
         assert_eq!(texts("  "), Vec::<String>::new());
         assert_eq!(texts("U.S. citizen"), ["u", "s", "citizen"]);
-        assert_eq!(texts("ÉXIGIMOS"), ["exigimos"]);
+        assert_eq!(texts("ÉCLAIR"), ["eclair"]);
     }
 
     #[test]
     fn precomposed_and_decomposed_accents_match_the_same_words() {
-        let precomposed = "gestação";
-        let decomposed = "gestac\u{327}a\u{303}o";
+        let precomposed = "façade piñata";
+        let decomposed = "fac\u{327}ade pin\u{303}ata";
         assert_eq!(texts(precomposed), texts(decomposed));
-        assert_eq!(texts(decomposed), ["gestacao"]);
+        assert_eq!(texts(decomposed), ["facade", "pinata"]);
     }
 
     #[test]
@@ -200,25 +200,22 @@ mod tests {
         assert_eq!(find("under {number}", "under thirty"), []);
         assert_eq!(find("under {number}", "under 3a"), []);
         assert_eq!(
-            phrase_tokens("idade máxima de {number} anos"),
+            phrase_tokens("naïve café of {number} years"),
             [
-                PhraseToken::Word("idade".into()),
-                PhraseToken::Word("maxima".into()),
-                PhraseToken::Word("de".into()),
+                PhraseToken::Word("naive".into()),
+                PhraseToken::Word("cafe".into()),
+                PhraseToken::Word("of".into()),
                 PhraseToken::Number,
-                PhraseToken::Word("anos".into()),
+                PhraseToken::Word("years".into()),
             ]
         );
     }
 
     #[test]
     fn a_phrase_matches_with_and_without_its_accents() {
-        assert_eq!(
-            find("teste de gravidez", "Exigimos TESTE de gravidez"),
-            [(9, 26)]
-        );
-        assert_eq!(find("idade máxima", "idade maxima"), [(0, 12)]);
-        assert_eq!(find("idade maxima", "idade máxima"), [(0, 12)]);
+        assert_eq!(find("crème brûlée", "Order a CREME brulee"), [(8, 20)]);
+        assert_eq!(find("résumé review", "resume review"), [(0, 13)]);
+        assert_eq!(find("resume review", "résumé review"), [(0, 13)]);
         assert_eq!(find("naïve", "NAIVE"), [(0, 5)]);
     }
 

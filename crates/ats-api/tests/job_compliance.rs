@@ -128,8 +128,8 @@ async fn every_job_response_carries_the_findings_of_its_current_content() {
             finding("/description", "us.citizenship.requirement", "warn"),
             finding(
                 "/knockout_questions/0/question",
-                "generic.age.limit",
-                "block"
+                "generic.age.range",
+                "warn"
             ),
             finding(
                 "/location_subdivision_code",
@@ -186,8 +186,8 @@ async fn every_job_response_carries_the_findings_of_its_current_content() {
             finding("/description", "us.citizenship.requirement", "warn"),
             finding(
                 "/knockout_questions/0/question",
-                "generic.age.limit",
-                "block"
+                "generic.age.range",
+                "warn"
             ),
             finding("/salary_min_cents", "us.pay.range_required", "block"),
         ]
@@ -260,10 +260,10 @@ async fn the_findings_follow_the_job_country_and_language() {
     let org = Org::new().await;
     let br = org
         .create(json!({
-            "title": "Analista",
-            "language": "pt-BR",
+            "title": "Analyst",
+            "language": "en-US",
             "location_country_code": "BR",
-            "description": "Exigimos boa aparencia.",
+            "description": "We require GOOD appearance.",
         }))
         .await;
     assert_eq!(
@@ -273,8 +273,22 @@ async fn the_findings_follow_the_job_country_and_language() {
             finding("/salary_min_cents", "br.pay.range_recommended", "warn"),
         ]
     );
-    assert_eq!(br["compliance"]["findings"][0]["start"], 9);
-    assert_eq!(br["compliance"]["findings"][0]["excerpt"], "boa aparencia");
+    assert_eq!(br["compliance"]["findings"][0]["start"], 11);
+    assert_eq!(
+        br["compliance"]["findings"][0]["excerpt"],
+        "GOOD appearance"
+    );
+
+    // The same English text in a pt-BR job: only the pt-BR phrases apply.
+    let pt_br = org.patch(&br, json!({ "language": "pt-BR" })).await;
+    assert_eq!(
+        findings(&pt_br),
+        [finding(
+            "/salary_min_cents",
+            "br.pay.range_recommended",
+            "warn"
+        )]
+    );
 
     let eu = org
         .patch(
