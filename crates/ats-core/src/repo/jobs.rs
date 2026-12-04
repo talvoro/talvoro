@@ -169,7 +169,7 @@ SET updated_at = to_timestamp($4::float8 / 1000000)
 WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND id = $3 AND status = 'draft'";
 
 const OPENINGS: &str = "\
-SELECT id, job_id, status, target_start_date::text AS target_start_date,
+SELECT id, job_id, status, to_char(target_start_date, 'YYYY-MM-DD') AS target_start_date,
        (extract(epoch FROM created_at) * 1000000)::bigint AS created_at,
        (extract(epoch FROM filled_at) * 1000000)::bigint AS filled_at,
        (extract(epoch FROM cancelled_at) * 1000000)::bigint AS cancelled_at

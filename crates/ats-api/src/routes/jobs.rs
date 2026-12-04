@@ -50,11 +50,16 @@ pub const MAX_LIMIT: u32 = 100;
 
 /// An API name for a closed set of `ats-core`, with conversions both ways.
 macro_rules! api_enum {
-    ($(#[$meta:meta])* $name:ident <=> $core:ident { $($variant:ident = $text:literal,)* }) => {
+    ($(#[$meta:meta])* $name:ident <=> $core:ident { $($variant:ident = $text:tt,)* }) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
         pub enum $name {
             $(#[serde(rename = $text)] $variant,)*
+        }
+
+        impl $name {
+            /// Every value, in the order of the type.
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)*];
         }
 
         impl From<$core> for $name {
@@ -661,6 +666,22 @@ fn actor(ctx: &AuthContext) -> Actor {
 
 /// `409 job-state-conflict` unless `job` is a draft: only a draft's content and openings change
 /// (spec §5.1, §5.2).
+/// Before a change locks job `id`: the job is in the unit (`404` otherwise, like a job that does
+/// not exist) and the caller has `jobs.manage` there (`403`). A caller who may not change the job
+/// is refused without waiting for its row lock.
+async fn require_manage(
+    tx: &mut TenantTx,
+    scope: &BusinessUnitScope,
+    id: JobId,
+) -> Result<(), ApiError> {
+    let unit = scope.business_unit.id;
+    repo::jobs::get(tx, unit, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    scope.ctx.require_in(unit, UnitPermission::JobsManage)?;
+    Ok(())
+}
+
 fn require_draft(job: &Job) -> Result<(), ApiError> {
     if job.status == JobStatus::Draft {
         Ok(())
@@ -1051,11 +1072,11 @@ pub async fn update_job(
     let id = job_id(&raw_id)?;
     let unit = scope.business_unit.id;
     let mut tx = scope.ctx.tenant_tx().await?;
+    require_manage(&mut tx, &scope, id).await?;
     // Every change to a job locks its row first (ADR 0005 §1).
     let current = repo::jobs::get_for_update(&mut tx, unit, id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    scope.ctx.require_in(unit, UnitPermission::JobsManage)?;
     require_draft(&current)?;
     let mut input = current.content.to_input();
     if let Some(title) = request.title {
@@ -1155,11 +1176,11 @@ pub async fn replace_job_openings(
     let id = job_id(&raw_id)?;
     let unit = scope.business_unit.id;
     let mut tx = scope.ctx.tenant_tx().await?;
+    require_manage(&mut tx, &scope, id).await?;
     // Every change to a job or its openings locks the job's row first (ADR 0005 §1).
     let job = repo::jobs::get_for_update(&mut tx, unit, id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    scope.ctx.require_in(unit, UnitPermission::JobsManage)?;
     require_draft(&job)?;
     let current: Vec<_> = repo::jobs::openings(&mut tx, unit, &[id])
         .await?
@@ -1234,6 +1255,65 @@ mod tests {
         for shown in [format!("{create:?}"), format!("{update:?}")] {
             assert!(!shown.contains("Confidential"), "{shown}");
         }
+    }
+
+    /// The OpenAPI document lists each closed set with the values the server reads and writes,
+    /// not the Rust variant names. Every type made by `api_enum!` is checked here.
+    #[test]
+    fn enum_schemas_list_the_values_on_the_wire() {
+        fn check<T>(document: &serde_json::Value, schema: &str, all: &[T], stored: usize)
+        where
+            T: Serialize + serde::de::DeserializeOwned + PartialEq + fmt::Debug,
+        {
+            assert_eq!(
+                all.len(),
+                stored,
+                "{schema}: one API value per stored value"
+            );
+            let wire: Vec<serde_json::Value> = all
+                .iter()
+                .map(|value| serde_json::to_value(value).unwrap())
+                .collect();
+            let listed = &document["components"]["schemas"][schema]["enum"];
+            assert_eq!(listed, &serde_json::Value::Array(wire), "{schema}");
+            for (value, expected) in listed.as_array().unwrap().iter().zip(all) {
+                let read: T = serde_json::from_value(value.clone()).unwrap();
+                assert_eq!(&read, expected, "{schema}");
+            }
+        }
+        let document: serde_json::Value = serde_json::from_str(&crate::openapi::to_json()).unwrap();
+        let d = &document;
+        check(d, "JobStatusName", JobStatusName::ALL, JobStatus::ALL.len());
+        check(
+            d,
+            "OpeningStatusName",
+            OpeningStatusName::ALL,
+            OpeningStatus::ALL.len(),
+        );
+        check(
+            d,
+            "JobLanguageName",
+            JobLanguageName::ALL,
+            JobLanguage::ALL.len(),
+        );
+        check(
+            d,
+            "WorkplaceTypeName",
+            WorkplaceTypeName::ALL,
+            WorkplaceType::ALL.len(),
+        );
+        check(
+            d,
+            "SalaryPeriodName",
+            SalaryPeriodName::ALL,
+            SalaryPeriod::ALL.len(),
+        );
+        check(
+            d,
+            "DisqualifyingAnswerName",
+            DisqualifyingAnswerName::ALL,
+            DisqualifyingAnswer::ALL.len(),
+        );
     }
 
     #[test]

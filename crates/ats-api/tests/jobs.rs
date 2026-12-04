@@ -603,6 +603,43 @@ async fn criteria_weights_sum_to_100_and_the_scorecard_rates_the_jobs_criteria()
         "/requirements_json/criteria/0/weight",
         "criterion.weight_out_of_range",
     );
+    // Weights at the ends of `i64` are a validation failure, never an overflow, on create and on
+    // edit.
+    let job = org.created(org.us_unit, json!({ "title": "T" })).await;
+    for weights in [
+        [i64::MAX, i64::MAX],
+        [i64::MIN, i64::MIN],
+        [i64::MAX, 1],
+        [i64::MIN, -1],
+    ] {
+        let requirements =
+            json!({ "criteria": [criterion("A", weights[0]), criterion("B", weights[1])] });
+        let created = org
+            .create(
+                org.us_unit,
+                json!({ "title": "T", "requirements_json": requirements }),
+            )
+            .await;
+        let edited = org
+            .patch(
+                org.us_unit,
+                &job,
+                json!({ "requirements_json": requirements }),
+            )
+            .await;
+        for response in [&created, &edited] {
+            let found = codes(response);
+            for pointer in [
+                "/requirements_json/criteria",
+                "/requirements_json/criteria/0/weight",
+            ] {
+                assert!(
+                    found.iter().any(|(p, _)| p == pointer),
+                    "{weights:?} {pointer}: {found:?}"
+                );
+            }
+        }
+    }
     let many: Vec<Value> = (0..21).map(|n| criterion(&format!("C{n}"), 5)).collect();
     let too_many = org
         .create(
@@ -858,6 +895,54 @@ async fn an_interviewer_reads_and_every_write_is_forbidden() {
         .call(&elsewhere, "GET", &job_uri(org.us_unit, &job), None)
         .await;
     assert_problem(&denied, 403, "forbidden");
+}
+
+/// A caller without `jobs.manage` is refused before the job's row is locked: while another
+/// transaction holds that lock, an edit by an interviewer still returns `403` at once instead of
+/// waiting for it.
+#[tokio::test]
+async fn a_denied_edit_does_not_wait_for_the_job_lock() {
+    let org = Org::new().await;
+    let job = org.created(org.us_unit, json!({ "title": "T" })).await;
+    let interviewer = org
+        .member(
+            "interviewer@example.com",
+            org.us_unit,
+            BusinessUnitRole::Interviewer,
+        )
+        .await;
+    let lock = jobs_testing::lock_job(&org.app.pool, job_id(&job)).await;
+    for (method, uri, body) in [
+        (
+            "PATCH",
+            job_uri(org.us_unit, &job),
+            json!({ "title": "Mine" }),
+        ),
+        (
+            "PUT",
+            format!("{}/openings", job_uri(org.us_unit, &job)),
+            json!([{}]),
+        ),
+    ] {
+        let response = tokio::time::timeout(
+            Duration::from_secs(30),
+            org.call(&interviewer, method, &uri, Some(body)),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{method} {uri} waited for the job lock"));
+        assert_problem(&response, 403, "forbidden");
+    }
+    drop(lock);
+    // An unknown job is still `404` for the same caller.
+    let unknown = org
+        .call(
+            &interviewer,
+            "PATCH",
+            &format!("{}/{}", jobs_uri(org.us_unit), JobId::new()),
+            Some(json!({ "title": "Mine" })),
+        )
+        .await;
+    assert_problem(&unknown, 404, "not-found");
 }
 
 #[tokio::test]

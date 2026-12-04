@@ -488,3 +488,51 @@ async fn pages_follow_each_other_and_filter_on_the_status() {
     assert_eq!(drafts.len(), 7);
     tx.commit().await.unwrap();
 }
+
+/// A target start date reads back as the date that was written whatever the session's
+/// `DateStyle`: under `SQL, DMY` Postgres prints a date as `25/12/2026`, which is not ISO 8601.
+#[tokio::test]
+async fn target_start_dates_round_trip_under_a_non_iso_date_style() {
+    let test_db = TestDatabase::create().await;
+    let pool = migrated(&test_db).await;
+    let w = world(&pool).await;
+    // The driver asks for `ISO, MDY` at startup, so the style is set after it connects.
+    let dmy = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET DateStyle = 'SQL, DMY'")
+                    .execute(conn)
+                    .await
+                    .map(|_| ())
+            })
+        })
+        .connect_with(test_db.connect_options())
+        .await
+        .expect("connect with DateStyle SQL, DMY");
+    let style: String = sqlx::query_scalar("SHOW DateStyle")
+        .fetch_one(&dmy)
+        .await
+        .unwrap();
+    assert_eq!(style, "SQL, DMY");
+
+    let written = drafts::parse_date("2026-12-25").unwrap();
+    let added = JobOpeningId::new();
+    let mut tx = testing::tenant_tx(&dmy, w.a).await;
+    repo::jobs::add_opening(&mut tx, w.a1, w.in_a1.0, added, Some(written), now())
+        .await
+        .unwrap();
+    assert!(
+        repo::jobs::set_opening_date(&mut tx, w.a1, w.in_a1.0, w.in_a1.1, Some(written))
+            .await
+            .unwrap()
+    );
+    let openings = repo::jobs::openings(&mut tx, w.a1, &[w.in_a1.0])
+        .await
+        .expect("read the openings back");
+    tx.commit().await.unwrap();
+    assert_eq!(openings.len(), 2);
+    for opening in &openings {
+        assert_eq!(opening.target_start_date, Some(written), "{:?}", opening.id);
+    }
+}

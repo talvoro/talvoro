@@ -1334,8 +1334,8 @@
       "DisqualifyingAnswerName": {
         "description": "The answer to a knockout question that does not meet the requirement.",
         "enum": [
-          "Yes",
-          "No"
+          "yes",
+          "no"
         ],
         "type": "string"
       },
@@ -1663,8 +1663,8 @@
       "JobLanguageName": {
         "description": "The language of the job's content.",
         "enum": [
-          "EnUs",
-          "PtBr"
+          "en-US",
+          "pt-BR"
         ],
         "type": "string"
       },
@@ -1694,11 +1694,11 @@
       "JobStatusName": {
         "description": "A job's status: `draft` until it is submitted for approval.",
         "enum": [
-          "Draft",
-          "PendingApproval",
-          "Open",
-          "Closed",
-          "Filled"
+          "draft",
+          "pending_approval",
+          "open",
+          "closed",
+          "filled"
         ],
         "type": "string"
       },
@@ -2246,9 +2246,9 @@
       "OpeningStatusName": {
         "description": "An opening's status.",
         "enum": [
-          "Open",
-          "Filled",
-          "Cancelled"
+          "open",
+          "filled",
+          "cancelled"
         ],
         "type": "string"
       },
@@ -3074,11 +3074,11 @@
       "SalaryPeriodName": {
         "description": "The period a salary is stated for.",
         "enum": [
-          "Year",
-          "Month",
-          "Week",
-          "Day",
-          "Hour"
+          "year",
+          "month",
+          "week",
+          "day",
+          "hour"
         ],
         "type": "string"
       },
@@ -3509,9 +3509,9 @@
       "WorkplaceTypeName": {
         "description": "Where the work happens.",
         "enum": [
-          "Onsite",
-          "Hybrid",
-          "Remote"
+          "onsite",
+          "hybrid",
+          "remote"
         ],
         "type": "string"
       }

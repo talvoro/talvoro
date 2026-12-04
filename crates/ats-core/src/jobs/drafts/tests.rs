@@ -276,6 +276,29 @@ fn criteria_get_ids_and_weights_that_sum_to_100() {
         "/requirements_json/criteria/0/description",
         "criterion.description_too_long",
     );
+    // Weights at the ends of `i64` are refused, never summed into an overflow.
+    for weights in [
+        vec![i64::MAX, i64::MAX],
+        vec![i64::MIN, i64::MIN],
+        vec![i64::MAX, 1],
+        vec![i64::MIN, -1],
+        vec![i64::MAX, i64::MIN + 101],
+    ] {
+        let mut input = br();
+        input.criteria = weights.iter().map(|&w| criterion("A", w)).collect();
+        has(
+            input,
+            "/requirements_json/criteria/0/weight",
+            "criterion.weight_out_of_range",
+        );
+    }
+    let mut input = br();
+    input.criteria = vec![criterion("A", i64::MAX), criterion("B", i64::MAX)];
+    has(
+        input,
+        "/requirements_json/criteria",
+        "requirements.weights_sum",
+    );
     let id = Uuid::new_v4();
     let mut input = br();
     input.criteria = vec![criterion("A", 50), criterion("B", 50)];
@@ -459,7 +482,14 @@ fn a_replacement_keeps_adds_and_removes_openings() {
         ])
         .contains(&("/1/id".to_owned(), "opening.unknown_id"))
     );
-    for bad in ["2027-2-1", "2027-02-30", "tomorrow", "2027-02-01T00:00:00"] {
+    for bad in [
+        "2027-2-1",
+        "2027-02-30",
+        "tomorrow",
+        "2027-02-01T00:00:00",
+        "0000-01-01",
+        "-000001-01-01",
+    ] {
         assert!(
             codes(vec![opening(Some(c), Some(bad))]).contains(&(
                 "/0/target_start_date".to_owned(),
@@ -483,6 +513,23 @@ proptest! {
             id: JobId::from_uuid(Uuid::from_u128(id)),
         };
         prop_assert_eq!(ListCursor::decode(&cursor.encode()), Some(cursor));
+    }
+
+    /// Any signed weights: validation never panics, and the criteria pass exactly when there are
+    /// at most 20, each weight is from 1 to 100, and they sum to 100.
+    #[test]
+    fn any_weights_are_checked_without_overflow(
+        weights in proptest::collection::vec(
+            prop_oneof![any::<i64>(), 1i64..=100, Just(i64::MAX), Just(i64::MIN)],
+            0..24,
+        ),
+    ) {
+        let mut input = br();
+        input.criteria = weights.iter().map(|&w| criterion("A", w)).collect();
+        let valid = weights.len() <= 20
+            && weights.iter().all(|w| (1..=100).contains(w))
+            && (weights.is_empty() || weights.iter().sum::<i64>() == 100);
+        prop_assert_eq!(validate(input).is_ok(), valid);
     }
 
     /// Validation never panics and never echoes a submitted text in an issue.

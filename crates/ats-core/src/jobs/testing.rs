@@ -102,3 +102,19 @@ pub async fn set_opening_status(
     .expect("set opening status");
     tx.commit().await.expect("commit");
 }
+
+/// A job's row lock, held until this value is dropped (which rolls its transaction back).
+#[must_use = "the lock ends when this value is dropped"]
+pub struct JobLock(#[allow(dead_code)] SystemTx);
+
+/// Locks job `job_id`'s row as every change to a job does, in a transaction of its own.
+pub async fn lock_job(pool: &PgPool, job_id: JobId) -> JobLock {
+    let mut tx = SystemTx::begin(pool).await.expect("begin");
+    let locked = sqlx::query("SELECT id FROM jobs WHERE id = $1 FOR UPDATE")
+        .bind(job_id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await
+        .expect("lock job");
+    assert!(locked.is_some(), "no job {job_id}");
+    JobLock(tx)
+}

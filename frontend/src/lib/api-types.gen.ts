@@ -1567,7 +1567,7 @@ export interface components {
          * @description The answer to a knockout question that does not meet the requirement.
          * @enum {string}
          */
-        DisqualifyingAnswerName: "Yes" | "No";
+        DisqualifyingAnswerName: "yes" | "no";
         /**
          * @description A distance unit.
          * @enum {string}
@@ -1699,7 +1699,7 @@ export interface components {
          * @description The language of the job's content.
          * @enum {string}
          */
-        JobLanguageName: "EnUs" | "PtBr";
+        JobLanguageName: "en-US" | "pt-BR";
         /** @description A page of a business unit's jobs. */
         JobList: {
             /** @description Newest first. */
@@ -1711,7 +1711,7 @@ export interface components {
          * @description A job's status: `draft` until it is submitted for approval.
          * @enum {string}
          */
-        JobStatusName: "Draft" | "PendingApproval" | "Open" | "Closed" | "Filled";
+        JobStatusName: "draft" | "pending_approval" | "open" | "closed" | "filled";
         /** @description A yes-or-no question asked when a candidate applies. */
         KnockoutQuestionBody: {
             disqualifying_answer: components["schemas"]["DisqualifyingAnswerName"];
@@ -1931,7 +1931,7 @@ export interface components {
          * @description An opening's status.
          * @enum {string}
          */
-        OpeningStatusName: "Open" | "Filled" | "Cancelled";
+        OpeningStatusName: "open" | "filled" | "cancelled";
         /**
          * @description An organization role.
          * @enum {string}
@@ -2259,7 +2259,7 @@ export interface components {
          * @description The period a salary is stated for.
          * @enum {string}
          */
-        SalaryPeriodName: "Year" | "Month" | "Week" | "Day" | "Hour";
+        SalaryPeriodName: "year" | "month" | "week" | "day" | "hour";
         /** @description An attribute interviewers rate. */
         ScorecardAttributeBody: {
             /**
@@ -2434,7 +2434,7 @@ export interface components {
          * @description Where the work happens.
          * @enum {string}
          */
-        WorkplaceTypeName: "Onsite" | "Hybrid" | "Remote";
+        WorkplaceTypeName: "onsite" | "hybrid" | "remote";
     };
     responses: never;
     parameters: never;

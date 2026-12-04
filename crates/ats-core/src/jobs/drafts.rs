@@ -424,8 +424,11 @@ fn validate_criteria(input: Vec<CriterionInput>, issues: &mut Vec<JobIssue>) -> 
         "criterion.duplicate_id",
         issues,
     );
-    let sum: i64 = input.iter().map(|c| c.weight).sum();
-    if !input.is_empty() && sum != 100 {
+    // Any `i64` may arrive: a sum that overflows is not 100 either.
+    let sum = input
+        .iter()
+        .try_fold(0i64, |sum, criterion| sum.checked_add(criterion.weight));
+    if !input.is_empty() && sum != Some(100) {
         issues.push(issue(
             PREFIX,
             "requirements.weights_sum",
@@ -663,10 +666,11 @@ pub fn plan_openings(
     }
 }
 
-/// A calendar date written exactly `YYYY-MM-DD`.
+/// A calendar date written exactly `YYYY-MM-DD`, in the years 1 to 9999 that a Postgres `date`
+/// takes and prints with four digits.
 pub fn parse_date(text: &str) -> Option<Date> {
     let date: Date = text.parse().ok()?;
-    (date.to_string() == text).then_some(date)
+    ((1..=9999).contains(&date.year()) && date.to_string() == text).then_some(date)
 }
 
 /// The position after which the next page of a unit's job list starts. The list runs from the
