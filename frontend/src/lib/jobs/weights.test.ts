@@ -31,6 +31,9 @@ describe("normalizeWeights (spec §5.3)", () => {
     expect(normalizeWeights([0, 5])).toEqual([1, 99]);
     expect(normalizeWeights(Array(20).fill(MAX_WEIGHT_INPUT))).toEqual(Array(20).fill(5));
     expect(normalizeWeights([...Array(19).fill(1), 10_000])).toEqual([...Array(19).fill(1), 81]);
+    expect(normalizeWeights([0, MAX_WEIGHT_INPUT])).toEqual([1, 99]);
+    // Large weights keep their proportions: no cap below the API's `u32`.
+    expect(normalizeWeights([2_000_000, 1_000_000])).toEqual([67, 33]);
   });
 
   it("holds the properties of the API's proptest for generated lists", () => {

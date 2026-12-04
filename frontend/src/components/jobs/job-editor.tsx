@@ -84,8 +84,9 @@ export function JobEditor({ businessUnitId, job, unitCurrency }: JobEditorProps)
   const mutation = useMutation({
     mutationFn: (values: JobFormValues) =>
       saveJob(queryClient, businessUnitId, job.id, updateJobBody(values), openingsBody(values, job)),
-    onSuccess: (saved) => {
-      form.reset(jobFormValues(saved, unitCurrency));
+    onSuccess: (saved, values) => {
+      // Without a salary the job body states no currency: keep the one the person chose.
+      form.reset(jobFormValues(saved, saved.salary ? unitCurrency : values.currency));
       setSavedAt(saved.updated_at);
     },
     onError: (error) => {
@@ -176,9 +177,7 @@ function BasicsSection() {
   return (
     <EditorSection testId="job-section-basics" title={t("jobs.editor.sections.basics")}>
       <FieldShell testId="job-title" label={t("jobs.editor.fields.title")} error={errorText(errors.title?.message)}>
-        {(props) => (
-          <Input {...props} data-testid="field-job-title" autoComplete="off" maxLength={200} {...register("title")} />
-        )}
+        {(props) => <Input {...props} data-testid="field-job-title" autoComplete="off" {...register("title")} />}
       </FieldShell>
       <div className="grid gap-4 sm:grid-cols-3">
         <FieldShell
@@ -380,13 +379,7 @@ function LocationSection() {
           error={errorText(errors.location_city?.message)}
         >
           {(props) => (
-            <Input
-              {...props}
-              data-testid="field-job-city"
-              autoComplete="off"
-              maxLength={120}
-              {...register("location_city")}
-            />
+            <Input {...props} data-testid="field-job-city" autoComplete="off" {...register("location_city")} />
           )}
         </FieldShell>
       </div>
@@ -541,7 +534,6 @@ function DescriptionSection() {
             {...props}
             data-testid="field-job-description"
             rows={8}
-            maxLength={20_000}
             className="min-h-40"
             {...register("description")}
           />
@@ -626,9 +618,9 @@ function CriteriaSection() {
   const balanced = total === WEIGHT_TOTAL;
 
   const normalize = () => {
-    // Blank or invalid entries count as 0; very large ones are capped, which keeps their order.
+    // Blank or invalid entries count as 0; one above the API's `u32` range is capped there.
     const weights = getValues("criteria").map(({ weight }) =>
-      /^\d+$/.test(weight.trim()) ? Math.min(Number.parseInt(weight.trim(), 10), MAX_WEIGHT_INPUT) : 0,
+      /^\d+$/.test(weight.trim()) ? Number(bigMin(BigInt(weight.trim()), BigInt(MAX_WEIGHT_INPUT))) : 0,
     );
     normalizeWeights(weights).forEach((weight, index) => {
       setValue(`criteria.${index}.weight`, String(weight), {
@@ -678,7 +670,6 @@ function CriteriaSection() {
                     <Input
                       {...props}
                       autoComplete="off"
-                      maxLength={120}
                       data-testid={`field-job-criterion-${index}-name`}
                       {...register(`criteria.${index}.name`)}
                     />
@@ -718,7 +709,6 @@ function CriteriaSection() {
                 <Textarea
                   {...props}
                   rows={2}
-                  maxLength={500}
                   data-testid={`field-job-criterion-${index}-description`}
                   {...register(`criteria.${index}.description`)}
                 />
@@ -814,7 +804,6 @@ function KnockoutSection() {
                   <Input
                     {...props}
                     autoComplete="off"
-                    maxLength={300}
                     data-testid={`field-job-knockout-${index}-question`}
                     {...register(`knockout_questions.${index}.question`)}
                   />
@@ -916,7 +905,6 @@ function ScorecardSection() {
                     <Input
                       {...props}
                       autoComplete="off"
-                      maxLength={120}
                       data-testid={`field-job-attribute-${index}-name`}
                       {...register(`attributes.${index}.name`)}
                     />
@@ -991,7 +979,6 @@ function ScorecardSection() {
                 <Textarea
                   {...props}
                   rows={2}
-                  maxLength={500}
                   data-testid={`field-job-attribute-${index}-description`}
                   {...register(`attributes.${index}.description`)}
                 />
@@ -1003,6 +990,10 @@ function ScorecardSection() {
       <ListError testId="job-attributes-error" error={errorText(errors?.root?.message ?? errors?.message)} />
     </EditorSection>
   );
+}
+
+function bigMin(a: bigint, b: bigint): bigint {
+  return a < b ? a : b;
 }
 
 function RemoveButton({ label, testId, onClick }: { label: string; testId: string; onClick: () => void }) {

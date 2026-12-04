@@ -54,16 +54,22 @@ export type JobFormValues = {
 const key = (name: string) => name as ParseKeys;
 const V = "jobs.editor.validation";
 
+/** Characters as the API counts them: Unicode code points, not UTF-16 units. */
+export function characterCount(value: string): number {
+  return [...value].length;
+}
+
 /** The text of a line field: trimmed, from `min` to `max` characters. */
 function line(min: number, max: number, requiredKey: string, tooLongKey: string) {
   return z
     .string()
-    .refine((value) => value.trim().length >= min, { error: key(requiredKey) })
-    .refine((value) => value.trim().length <= max, { error: key(tooLongKey) });
+    .refine((value) => characterCount(value.trim()) >= min, { error: key(requiredKey) })
+    .refine((value) => characterCount(value.trim()) <= max, { error: key(tooLongKey) });
 }
 
+/** Free text, counted as written. */
 function text(max: number, tooLongKey: string) {
-  return z.string().refine((value) => value.length <= max, { error: key(tooLongKey) });
+  return z.string().refine((value) => characterCount(value) <= max, { error: key(tooLongKey) });
 }
 
 /** A weight as typed: a whole number from 1 to 100. */
@@ -79,7 +85,9 @@ export const jobFormSchema = z
     workplace_type: z.enum(["onsite", "hybrid", "remote"]),
     location_country_code: z.string().min(1, { error: key(`${V}.countryRequired`) }),
     location_subdivision_code: z.string(),
-    location_city: text(120, `${V}.cityTooLong`),
+    location_city: z
+      .string()
+      .refine((value) => characterCount(value.trim()) <= 120, { error: key(`${V}.cityTooLong`) }),
     salary_min: z.string(),
     salary_max: z.string(),
     currency: z.string().min(1, { error: key(`${V}.currencyRequired`) }),
@@ -239,7 +247,8 @@ export function updateJobBody(values: JobFormValues): UpdateJob {
     location_country_code: values.location_country_code,
     location_subdivision_code: orNull(values.location_subdivision_code),
     location_city: orNull(values.location_city),
-    currency: values.currency,
+    // The currency belongs to the salary: without one the job keeps the currency it has.
+    ...(hasSalary ? { currency: values.currency } : {}),
     salary_min_cents: hasSalary ? amount(values.salary_min) : null,
     salary_max_cents: hasSalary ? amount(values.salary_max) : null,
     salary_period: values.salary_period === "" ? null : values.salary_period,

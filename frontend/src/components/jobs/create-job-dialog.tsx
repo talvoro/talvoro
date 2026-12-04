@@ -19,8 +19,10 @@ import { fieldErrorKey } from "@/lib/server-errors";
 const createJobSchema = z.object({
   title: z
     .string()
-    .refine((value) => value.trim().length >= 1, { error: "jobs.editor.validation.titleRequired" satisfies ParseKeys })
-    .refine((value) => value.trim().length <= 200, {
+    .refine((value) => [...value.trim()].length >= 1, {
+      error: "jobs.editor.validation.titleRequired" satisfies ParseKeys,
+    })
+    .refine((value) => [...value.trim()].length <= 200, {
       error: "jobs.editor.validation.titleTooLong" satisfies ParseKeys,
     }),
 });
@@ -85,13 +87,7 @@ function CreateJobForm({ businessUnitId, onCancel }: { businessUnitId: string; o
           error={titleError ? t(titleError as ParseKeys) : undefined}
         >
           {(control) => (
-            <Input
-              {...control}
-              data-testid="field-job-create-title"
-              autoComplete="off"
-              maxLength={200}
-              {...form.register("title")}
-            />
+            <Input {...control} data-testid="field-job-create-title" autoComplete="off" {...form.register("title")} />
           )}
         </FieldShell>
         {generalError ? (

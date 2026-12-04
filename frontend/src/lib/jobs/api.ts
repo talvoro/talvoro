@@ -125,7 +125,10 @@ export async function saveJob(
       });
     } catch (error) {
       // The content was saved: the editor shows it, with the openings' errors.
-      await queryClient.invalidateQueries({ queryKey: jobQueryOptions(businessUnitId, jobId).queryKey });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: jobQueryOptions(businessUnitId, jobId).queryKey }),
+        queryClient.invalidateQueries({ queryKey: [...JOBS_QUERY_KEY, businessUnitId, "list"] }),
+      ]);
       throw new JobSaveError("openings", error);
     }
   }
