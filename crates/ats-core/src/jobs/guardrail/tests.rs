@@ -189,13 +189,16 @@ fn every_pack_passes_its_test_vectors() {
     assert!(checked > 100, "{checked}");
 }
 
-/// The source phrases of every pack and language, as written in the files.
-fn source_phrases() -> Vec<(
+/// A phrase as its file writes it: its pack, language, rule ID, and text.
+type SourcePhrase = (
     &'static dyn CountryPack,
     JobLanguage,
     &'static str,
     &'static str,
-)> {
+);
+
+/// The source phrases of every pack and language, as written in the files.
+fn source_phrases() -> Vec<SourcePhrase> {
     let mut all = Vec::new();
     for &pack in CountryPackRegistry::packs() {
         for &(language, file) in pack.job_rule_files().phrases {
@@ -380,7 +383,8 @@ fn the_report_lists_findings_in_field_order_with_utf16_offsets() {
     content.requirements.criteria = vec![criterion("Leadership", "Christians preferred")];
     content.knockout_questions = vec![question("Are you under 30 years old?")];
     let report = JobGuardrail::check(&content);
-    let summary: Vec<(&str, &str, Option<(usize, usize)>)> = report
+    type Summary<'a> = (&'a str, &'a str, Option<(usize, usize)>);
+    let summary: Vec<Summary<'_>> = report
         .findings
         .iter()
         .map(|f| {
