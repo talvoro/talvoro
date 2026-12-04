@@ -264,10 +264,15 @@ jobs:
       WEB_PORT: "4173"
     services: *test-services
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Record the tested commit and tree
         env: *tested-tree-env
         run: *record-tested-tree
+      # A fresh checkout has neither directory unless the pull request commits one. Removing them
+      # first keeps the upload at the end, which runs also when an earlier step fails, to what
+      # this run's Playwright wrote.
+      - name: Clear the Playwright output directories
+        run: rm -rf frontend/test-results frontend/playwright-report
       - name: Detect the frontend
         id: frontend
         run: echo "present=$([ -f frontend/package.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
@@ -279,7 +284,7 @@ jobs:
         with:
           package_json_file: frontend/package.json
       - if: steps.frontend.outputs.present == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       # The pnpm store and the Playwright browsers are cached by the lockfile. As with the Rust
@@ -320,7 +325,10 @@ jobs:
           PGPASSWORD: talvoro
         run: *create-test-role
       - if: steps.frontend.outputs.present == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        # Pinned by commit, so the toolchain is named here instead of by the ref.
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
       # Its own cache entry: this job builds only the Community Edition API binary, not the tests.
       - if: steps.frontend.outputs.present == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
