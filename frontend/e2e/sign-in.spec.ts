@@ -11,6 +11,7 @@
 import type { Locator, Page, Response } from "@playwright/test";
 
 import { type AppDriver, expect, test } from "./support/app-test";
+import { jobsListRequests } from "./support/jobs-list";
 import { endSessionThroughApi } from "./support/session";
 import { REMOTE_TAG } from "./support/target";
 
@@ -164,7 +165,7 @@ test.describe("Sign-in and sign-out", () => {
       await expect.poll(() => signInLocation(page)).toEqual({ pathname: "/auth/sign-in", redirect: "/jobs" });
       await expectSignInPage(app);
       await app.expectGlobalCriteria("auth.signIn.title", {
-        apiRequests: [monitor.signInUrl(), monitor.signOutUrl()],
+        apiRequests: [monitor.signInUrl(), monitor.signOutUrl(), ...jobsListRequests(monitor)],
       });
       await screenshot(page, `signed-out-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
     },
@@ -338,7 +339,9 @@ test.describe("Sign-in and sign-out", () => {
     app.signedIn();
     await expect(page).toHaveURL("/candidates");
     await expect(page.getByTestId("page-candidates")).toBeVisible();
-    await app.expectGlobalCriteria("nav.candidates", { apiRequests: [monitor.signInUrl()] });
+    await app.expectGlobalCriteria("nav.candidates", {
+      apiRequests: [monitor.signInUrl(), ...jobsListRequests(monitor)],
+    });
   });
 
   test("when the API cannot answer the session check, an app page shows a retry, never its content", async ({

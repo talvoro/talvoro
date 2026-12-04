@@ -1,0 +1,51 @@
+/**
+ * The translated names of a job's values (job requisitions spec §9 S5): statuses, workplace types,
+ * salary periods, languages, contract types, and a job's pay. The API sends IDs and
+ * codes; the names come from the locale bundles, and money from `Intl`.
+ */
+import { useTranslation } from "react-i18next";
+
+import { isTranslationKey } from "@/lib/i18n";
+import type { Job, JobLanguage, JobStatus, SalaryPeriod, WorkplaceType } from "@/lib/jobs/api";
+import { formatSalaryRange } from "@/lib/jobs/money";
+import { currencyExponent } from "@/lib/jobs/reference-data";
+
+export type JobLabels = {
+  status: (status: JobStatus) => string;
+  workplaceType: (type: WorkplaceType) => string;
+  period: (period: SalaryPeriod) => string;
+  language: (language: JobLanguage) => string;
+  /**
+   * A contract type's name in the UI locale, by pack and ID (spec §6.1); the API's `en-US` label
+   * for a type the bundles do not name yet.
+   */
+  contractType: (pack: string, id: string, apiLabel?: string) => string;
+  /** The job's pay with `Intl`, such as "R$ 8.000,00 – R$ 12.000,00 per month", or `null`. */
+  salary: (salary: Job["salary"]) => string | null;
+};
+
+export function useJobLabels(): JobLabels {
+  const { t, i18n } = useTranslation();
+
+  return {
+    status: (status) => t(`jobs.statuses.${status}`),
+    workplaceType: (type) => t(`jobs.workplaceTypes.${type}`),
+    period: (period) => t(`jobs.salaryPeriods.${period}`),
+    language: (language) => t(`jobs.languages.${language}`),
+    contractType: (pack, id, apiLabel) => {
+      const key = `jobs.contractTypes.${pack}.${id}`;
+      return isTranslationKey(i18n, key) ? t(key) : (apiLabel ?? id);
+    },
+    salary: (salary) => {
+      if (!salary) {
+        return null;
+      }
+      const exponent = currencyExponent(salary.currency);
+      if (exponent === undefined) {
+        return null;
+      }
+      const amount = formatSalaryRange(i18n.language, salary, exponent);
+      return t(`jobs.salaryPerPeriod.${salary.period}`, { amount });
+    },
+  };
+}

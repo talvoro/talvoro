@@ -321,6 +321,219 @@
     "empty": {
       "title": "Nenhuma vaga ainda",
       "description": "As vagas que você abrir para contratação vão aparecer aqui."
+    },
+    "description": "As vagas da unidade de negócio ativa, das mais recentes às mais antigas.",
+    "newJob": "Nova vaga",
+    "loading": "Carregando vagas",
+    "loadFailed": "Não foi possível carregar as vagas.",
+    "retry": "Tentar novamente",
+    "noSalary": "Não informado",
+    "emptyFiltered": {
+      "title": "Nenhuma vaga com este status",
+      "description": "Escolha outro status ou mostre todas as vagas."
+    },
+    "filter": {
+      "label": "Status da vaga",
+      "all": "Todos os status"
+    },
+    "columns": {
+      "title": "Título",
+      "status": "Situação",
+      "headcount": "Número de vagas",
+      "location": "Local",
+      "salary": "Salário"
+    },
+    "statuses": {
+      "draft": "Rascunho",
+      "pending_approval": "Aguardando aprovação",
+      "open": "Aberta",
+      "closed": "Encerrada",
+      "filled": "Preenchida"
+    },
+    "workplaceTypes": {
+      "onsite": "Presencial",
+      "hybrid": "Híbrido",
+      "remote": "Remoto"
+    },
+    "salaryPeriods": {
+      "year": "Por ano",
+      "month": "Por mês",
+      "week": "Por semana",
+      "day": "Por dia",
+      "hour": "Por hora"
+    },
+    "salaryPerPeriod": {
+      "year": "{{amount}} por ano",
+      "month": "{{amount}} por mês",
+      "week": "{{amount}} por semana",
+      "day": "{{amount}} por dia",
+      "hour": "{{amount}} por hora"
+    },
+    "languages": {
+      "en-US": "Inglês (Estados Unidos)",
+      "pt-BR": "Português (Brasil)"
+    },
+    "disqualifyingAnswers": {
+      "yes": "Sim",
+      "no": "Não"
+    },
+    "contractTypes": {
+      "us": {
+        "full_time": "Funcionário em tempo integral",
+        "part_time": "Funcionário em meio período",
+        "temporary": "Funcionário temporário",
+        "contractor": "Prestador independente (1099)",
+        "internship": "Estágio"
+      },
+      "eu": {
+        "permanent": "Contrato por tempo indeterminado",
+        "fixed_term": "Contrato por prazo determinado",
+        "part_time": "Contrato de meio período",
+        "temporary_agency": "Trabalho temporário por agência",
+        "freelance": "Autônomo (freelancer)",
+        "internship": "Estágio ou trainee"
+      },
+      "br": {
+        "clt": "CLT",
+        "pj": "Pessoa jurídica (PJ)",
+        "temporary": "Trabalho temporário (Lei 6.019/1974)",
+        "internship": "Estágio (Lei 11.788/2008)",
+        "apprentice": "Aprendiz (Lei 10.097/2000)"
+      },
+      "generic": {
+        "full_time": "Tempo integral",
+        "part_time": "Meio período",
+        "temporary": "Temporário",
+        "contractor": "Prestador de serviços",
+        "internship": "Estágio"
+      }
+    },
+    "create": {
+      "title": "Nova vaga",
+      "description": "Dê um título à vaga para criar o rascunho. O restante você preenche no editor.",
+      "cancel": "Cancelar",
+      "submit": "Criar rascunho",
+      "creating": "Criando",
+      "failed": "Não foi possível criar a vaga. Tente novamente."
+    },
+    "details": {
+      "notSet": "Não definido",
+      "disqualifyingAnswer": "Resposta que desclassifica: {{answer}}",
+      "ratesCriterion": "Avalia o critério"
+    },
+    "editor": {
+      "pageTitle": "Vaga",
+      "back": "Todas as vagas",
+      "loading": "Carregando a vaga",
+      "loadFailed": "Não foi possível carregar a vaga.",
+      "description": "Um rascunho não fica visível para candidatos. Salve as alterações conforme avança.",
+      "readOnlyNotDraft": "Só um rascunho pode ser editado; por isso esta vaga é somente leitura.",
+      "readOnlyNoPermission": "Sua função permite ver esta vaga, mas não alterá-la.",
+      "save": "Salvar rascunho",
+      "saving": "Salvando",
+      "saved": "Todas as alterações foram salvas.",
+      "errors": {
+        "failed": "Não foi possível salvar a vaga. Tente novamente.",
+        "invalid": "Alguns campos precisam de atenção. Nada foi salvo ainda.",
+        "conflict": "Esta vaga não é mais um rascunho e não pode ser alterada. Recarregue a página para vê-la."
+      },
+      "sections": {
+        "basics": "Informações básicas",
+        "location": "Local de trabalho",
+        "locationHint": "O país de contratação define o Country Pack da vaga: seus tipos de contrato e regras.",
+        "salary": "Remuneração",
+        "salaryHint": "Informe a faixa na unidade principal da moeda ou deixe os dois valores em branco.",
+        "description": "Descrição",
+        "openings": "Posições",
+        "openingsHint": "Uma posição por pessoa a contratar, cada uma com uma data de início prevista opcional.",
+        "criteria": "Critérios",
+        "criteriaHint": "Requisitos com pesos. Os pesos devem somar 100.",
+        "knockout": "Perguntas eliminatórias",
+        "knockoutHint": "Perguntas de sim ou não sobre requisitos obrigatórios, com a resposta que não os atende.",
+        "scorecard": "Scorecard de avaliação",
+        "scorecardHint": "Os atributos que os entrevistadores avaliam, cada um opcionalmente ligado a um critério."
+      },
+      "fields": {
+        "title": "Título da vaga",
+        "language": "Idioma do conteúdo",
+        "languageHint": "O idioma em que os candidatos leem a vaga.",
+        "contractType": "Tipo de contrato",
+        "contractTypeNone": "Ainda não escolhido",
+        "workplaceType": "Modelo de trabalho",
+        "country": "País",
+        "subdivision": "Estado ou região",
+        "subdivisionNone": "Nenhum",
+        "city": "Cidade",
+        "salaryMin": "Mínimo",
+        "salaryMax": "Máximo",
+        "amountHint": "Em {{currency}}, como 8000 ou 8000,50",
+        "currency": "Moeda",
+        "period": "Período",
+        "periodNone": "Escolha um período",
+        "description": "Descrição da vaga",
+        "descriptionHint": "Texto simples. Deixe uma linha em branco entre parágrafos e comece uma linha com hífen e espaço para um item de lista."
+      },
+      "openings": {
+        "targetStartDate": "Posição {{number}}: data de início prevista",
+        "add": "Adicionar posição",
+        "remove": "Remover posição {{number}}"
+      },
+      "criteria": {
+        "name": "Critério {{number}}",
+        "description": "O que significa",
+        "weight": "Peso",
+        "mustHave": "Obrigatório",
+        "add": "Adicionar critério",
+        "remove": "Remover critério {{number}}",
+        "empty": "Nenhum critério ainda.",
+        "total": "Peso total",
+        "normalize": "Ajustar para 100"
+      },
+      "knockout": {
+        "question": "Pergunta {{number}}",
+        "disqualifyingAnswer": "Resposta que desclassifica",
+        "add": "Adicionar pergunta",
+        "remove": "Remover pergunta {{number}}",
+        "empty": "Nenhuma pergunta eliminatória."
+      },
+      "attributes": {
+        "name": "Atributo {{number}}",
+        "description": "O que os entrevistadores observam",
+        "criterion": "Critério avaliado",
+        "noCriterion": "Nenhum critério",
+        "unnamedCriterion": "Critério {{number}} (ainda sem nome)",
+        "add": "Adicionar atributo",
+        "remove": "Remover atributo {{number}}",
+        "empty": "Nenhum atributo no scorecard."
+      },
+      "validation": {
+        "titleRequired": "Informe um título.",
+        "titleTooLong": "Use no máximo 200 caracteres.",
+        "countryRequired": "Escolha um país.",
+        "cityTooLong": "Use no máximo 120 caracteres.",
+        "currencyRequired": "Escolha uma moeda.",
+        "descriptionTooLong": "Use no máximo 20.000 caracteres.",
+        "openingsRequired": "Mantenha pelo menos uma posição.",
+        "openingsTooMany": "Uma vaga tem no máximo 100 posições.",
+        "criterionNameRequired": "Dê um nome ao critério.",
+        "criterionNameTooLong": "Use no máximo 120 caracteres.",
+        "itemDescriptionTooLong": "Use no máximo 500 caracteres.",
+        "weightRange": "Informe um número inteiro de 1 a 100.",
+        "weightsSum": "Os pesos devem somar exatamente 100. Ajuste-os ou use Ajustar para 100.",
+        "criteriaTooMany": "Uma vaga tem no máximo 20 critérios.",
+        "questionRequired": "Escreva a pergunta.",
+        "questionTooLong": "Use no máximo 300 caracteres.",
+        "questionsTooMany": "Uma vaga tem no máximo 10 perguntas eliminatórias.",
+        "attributeNameRequired": "Dê um nome ao atributo.",
+        "attributeNameTooLong": "Use no máximo 120 caracteres.",
+        "attributesTooMany": "Um scorecard tem no máximo 20 atributos.",
+        "salaryBothBounds": "Informe o mínimo e o máximo, ou nenhum dos dois.",
+        "amountFormat": "Informe um valor como 8000 ou 8000,50, sem símbolo de moeda nem separador de milhar.",
+        "amountDecimals": "Esta moeda não tem tantas casas decimais. Digite o valor sem separador de milhar, como 8000.",
+        "salaryMinAboveMax": "O máximo deve ser pelo menos igual ao mínimo.",
+        "salaryPeriodRequired": "Escolha o período a que o salário se refere.",
+        "salaryWithoutAmounts": "Informe os valores ou volte o período para nenhum."
+      }
     }
   },
   "candidates": {
@@ -832,6 +1045,80 @@
       },
       "provider": {
         "unknown": "Escolha um dos provedores compatíveis."
+      },
+      "title": {
+        "invalid_length": "Use de 1 a 200 caracteres.",
+        "control_characters": "Remova os caracteres especiais."
+      },
+      "location_city": {
+        "invalid_length": "Use de 1 a 120 caracteres.",
+        "control_characters": "Remova os caracteres especiais."
+      },
+      "location_country_code": {
+        "unknown": "Escolha um país da lista."
+      },
+      "location_subdivision_code": {
+        "unknown": "Escolha um estado ou região da lista.",
+        "not_in_country": "Escolha um estado ou região do país da vaga."
+      },
+      "contract_type": {
+        "not_in_pack": "Escolha um tipo de contrato do país da vaga."
+      },
+      "currency": {
+        "unknown": "Escolha uma moeda da lista."
+      },
+      "salary": {
+        "incomplete": "Informe o mínimo e o máximo, ou nenhum dos dois.",
+        "min_above_max": "O máximo deve ser pelo menos igual ao mínimo.",
+        "out_of_range": "Este valor é alto demais."
+      },
+      "salary_period": {
+        "required": "Escolha o período a que o salário se refere.",
+        "without_salary": "Informe os valores ou volte o período para nenhum."
+      },
+      "description": {
+        "too_long": "Use no máximo 20.000 caracteres.",
+        "control_characters": "Remova os caracteres especiais."
+      },
+      "requirements": {
+        "weights_sum": "Os pesos devem somar exatamente 100.",
+        "too_many": "Uma vaga tem no máximo 20 critérios."
+      },
+      "criterion": {
+        "name_invalid_length": "Use de 1 a 120 caracteres.",
+        "name_control_characters": "Remova os caracteres especiais.",
+        "description_too_long": "Use no máximo 500 caracteres.",
+        "description_control_characters": "Remova os caracteres especiais.",
+        "weight_out_of_range": "Informe um número inteiro de 1 a 100.",
+        "duplicate_id": "Este critério aparece duas vezes. Recarregue a página e tente novamente."
+      },
+      "knockout_questions": {
+        "too_many": "Uma vaga tem no máximo 10 perguntas eliminatórias."
+      },
+      "knockout_question": {
+        "invalid_length": "Use de 1 a 300 caracteres.",
+        "control_characters": "Remova os caracteres especiais.",
+        "duplicate_id": "Esta pergunta aparece duas vezes. Recarregue a página e tente novamente."
+      },
+      "scorecard": {
+        "too_many": "Um scorecard tem no máximo 20 atributos."
+      },
+      "scorecard_attribute": {
+        "name_invalid_length": "Use de 1 a 120 caracteres.",
+        "name_control_characters": "Remova os caracteres especiais.",
+        "description_too_long": "Use no máximo 500 caracteres.",
+        "description_control_characters": "Remova os caracteres especiais.",
+        "unknown_criterion": "Escolha um dos critérios desta vaga.",
+        "duplicate_id": "Este atributo aparece duas vezes. Recarregue a página e tente novamente."
+      },
+      "openings": {
+        "count": "Uma vaga tem de 1 a 100 posições.",
+        "filled_removed": "Uma posição preenchida não pode ser removida."
+      },
+      "opening": {
+        "target_start_date_invalid": "Informe uma data válida.",
+        "unknown_id": "Esta posição não existe mais. Recarregue a página e tente novamente.",
+        "duplicate_id": "Esta posição aparece duas vezes. Recarregue a página e tente novamente."
       }
     }
   },

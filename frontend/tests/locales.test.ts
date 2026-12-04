@@ -34,6 +34,21 @@ const COUNTRY_CODES = readFileSync(
   .filter((line) => line.trim() !== "" && !line.startsWith("#"))
   .map((line) => line.split("\t")[0] ?? "");
 
+/**
+ * The contract type IDs of each Country Pack (job requisitions spec §6.1), read from the packs'
+ * committed sources: the API sends IDs and `en-US` labels; the bundles name them in each locale.
+ */
+const CONTRACT_TYPES: Record<string, string[]> = Object.fromEntries(
+  ["us", "eu", "br", "generic"].map((pack) => {
+    const source = readFileSync(
+      join(FRONTEND_ROOT, "..", "crates", "ats-core", "src", "country_packs", pack, "mod.rs"),
+      "utf8",
+    );
+    const table = /static CONTRACT_TYPES[^=]*=\s*\[([\s\S]*?)\n\];/.exec(source)?.[1] ?? "";
+    return [pack, [...table.matchAll(/id: "([a-z_]+)"/g)].map(([, id]) => id ?? "")];
+  }),
+);
+
 function flatten(value: unknown, prefix = ""): Map<string, string> {
   const entries = new Map<string, string>();
   if (typeof value === "string") {
@@ -124,6 +139,16 @@ describe("locale bundles", () => {
       ["title", "description"].map((part) => `${prefix}.empty.${part}`).filter((key) => !english.has(key)),
     );
     expect(missing).toEqual([]);
+  });
+
+  it("name every contract type of every Country Pack, and only those, in both bundles (spec §6.1)", () => {
+    expect(Object.values(CONTRACT_TYPES).every((ids) => ids.length >= 5)).toBe(true);
+    const expected = Object.entries(CONTRACT_TYPES)
+      .flatMap(([pack, ids]) => ids.map((id) => `jobs.contractTypes.${pack}.${id}`))
+      .toSorted();
+    for (const bundle of [english, portuguese]) {
+      expect([...bundle.keys()].filter((key) => key.startsWith("jobs.contractTypes.")).toSorted()).toEqual(expected);
+    }
   });
 
   it("keep the coming-soon copy free of dates and numbers (AC-R4)", () => {
