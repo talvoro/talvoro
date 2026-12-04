@@ -190,6 +190,7 @@ const USER_CONTENT_FILES = [
   "src/components/business-units/active-unit-card.tsx",
   "src/components/business-units/business-unit-page.tsx",
   "src/components/business-units/business-units-page.tsx",
+  "src/components/jobs/user-content.ts",
   "src/components/privacy/notice-text.tsx",
   "src/components/privacy/portal-format.ts",
   "src/components/roles/roles-page.tsx",

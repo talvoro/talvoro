@@ -1,0 +1,225 @@
+/**
+ * Job drafts through the generated client (job requisitions spec §7.1, §9 S5). Jobs belong to one
+ * business unit and live under its path; React Query keeps them per unit, and every write refreshes
+ * the unit's list and the job.
+ */
+import { type QueryClient, queryOptions } from "@tanstack/react-query";
+
+import { type ApiClient, type ApiError, apiClient } from "../api-client";
+import type { components } from "../api-types.gen";
+import { VALIDATION_FAILED_TYPE } from "../business-units";
+
+export type Job = components["schemas"]["JobBody"];
+export type JobStatus = components["schemas"]["JobStatusName"];
+export type JobLanguage = components["schemas"]["JobLanguageName"];
+export type WorkplaceType = components["schemas"]["WorkplaceTypeName"];
+export type SalaryPeriod = components["schemas"]["SalaryPeriodName"];
+export type DisqualifyingAnswer = components["schemas"]["DisqualifyingAnswerName"];
+export type JobProfile = components["schemas"]["CountryJobProfile"];
+export type UpdateJob = components["schemas"]["UpdateJob"];
+export type OpeningRequest = components["schemas"]["OpeningRequest"];
+
+export const JOB_STATUSES: readonly JobStatus[] = ["draft", "pending_approval", "open", "closed", "filled"];
+export const JOB_LANGUAGES: readonly JobLanguage[] = ["en-US", "pt-BR"];
+export const WORKPLACE_TYPES: readonly WorkplaceType[] = ["onsite", "hybrid", "remote"];
+export const SALARY_PERIODS: readonly SalaryPeriod[] = ["year", "month", "week", "day", "hour"];
+export const DISQUALIFYING_ANSWERS: readonly DisqualifyingAnswer[] = ["yes", "no"];
+
+/** The problem type of an edit to a job that is no longer a `draft` (spec §4). */
+export const JOB_STATE_CONFLICT_TYPE = "urn:talvoro:problem:job-state-conflict";
+
+export const JOBS_QUERY_KEY = ["jobs"] as const;
+
+/** One page of the list: the API's maximum, newest first (spec §7.1). */
+export const JOBS_PAGE_SIZE = 100;
+
+/** `GET /v1/business-units/{bu}/jobs`, optionally only one status. */
+export function jobsQueryOptions(businessUnitId: string, status: JobStatus | undefined, client: ApiClient = apiClient) {
+  return queryOptions({
+    queryKey: [...JOBS_QUERY_KEY, businessUnitId, "list", status ?? "all"],
+    queryFn: ({ signal }) =>
+      client.GET("/v1/business-units/{business_unit_id}/jobs", {
+        params: {
+          path: { business_unit_id: businessUnitId },
+          query: { ...(status ? { status } : {}), limit: JOBS_PAGE_SIZE },
+        },
+        signal,
+      }),
+  });
+}
+
+/** `GET /v1/business-units/{bu}/jobs/{job_id}`. */
+export function jobQueryOptions(businessUnitId: string, jobId: string, client: ApiClient = apiClient) {
+  return queryOptions({
+    queryKey: [...JOBS_QUERY_KEY, businessUnitId, "job", jobId],
+    queryFn: ({ signal }) =>
+      client.GET("/v1/business-units/{business_unit_id}/jobs/{job_id}", {
+        params: { path: { business_unit_id: businessUnitId, job_id: jobId } },
+        signal,
+      }),
+  });
+}
+
+/** `GET /v1/countries/{country_code}/job-profile`: public reference data of a release. */
+export function jobProfileQueryOptions(countryCode: string, client: ApiClient = apiClient) {
+  return queryOptions({
+    queryKey: ["job-profile", countryCode],
+    queryFn: ({ signal }) =>
+      client.GET("/v1/countries/{country_code}/job-profile", {
+        params: { path: { country_code: countryCode } },
+        signal,
+      }),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+/** After a write: the unit's lists, and the job's cached answer replaced by the new one. */
+async function refreshJob(queryClient: QueryClient, businessUnitId: string, job: Job): Promise<void> {
+  queryClient.setQueryData(jobQueryOptions(businessUnitId, job.id).queryKey, job);
+  await queryClient.invalidateQueries({ queryKey: [...JOBS_QUERY_KEY, businessUnitId, "list"] });
+}
+
+/** `POST /v1/business-units/{bu}/jobs`: a draft with a title; everything else takes its defaults. */
+export async function createJob(
+  queryClient: QueryClient,
+  businessUnitId: string,
+  title: string,
+  client: ApiClient = apiClient,
+): Promise<Job> {
+  const job = await client.POST("/v1/business-units/{business_unit_id}/jobs", {
+    params: { path: { business_unit_id: businessUnitId } },
+    body: { title },
+  });
+  await refreshJob(queryClient, businessUnitId, job);
+  return job;
+}
+
+/**
+ * Saves a draft: its content with `PATCH`, then its openings with `PUT …/openings` when they
+ * changed. A failure of either rejects with the API's error, tagged with the step that failed, so
+ * the editor maps the field errors of each to the right fields.
+ */
+export async function saveJob(
+  queryClient: QueryClient,
+  businessUnitId: string,
+  jobId: string,
+  content: UpdateJob,
+  openings: OpeningRequest[] | null,
+  client: ApiClient = apiClient,
+): Promise<Job> {
+  const path = { business_unit_id: businessUnitId, job_id: jobId };
+  let job: Job;
+  try {
+    job = await client.PATCH("/v1/business-units/{business_unit_id}/jobs/{job_id}", {
+      params: { path },
+      body: content,
+    });
+  } catch (error) {
+    throw new JobSaveError("content", error);
+  }
+  if (openings) {
+    try {
+      job = await client.PUT("/v1/business-units/{business_unit_id}/jobs/{job_id}/openings", {
+        params: { path },
+        body: openings,
+      });
+    } catch (error) {
+      // The content was saved: the editor shows it, with the openings' errors.
+      await queryClient.invalidateQueries({ queryKey: jobQueryOptions(businessUnitId, jobId).queryKey });
+      throw new JobSaveError("openings", error);
+    }
+  }
+  await refreshJob(queryClient, businessUnitId, job);
+  return job;
+}
+
+/** Which request of a save failed, and its error. */
+export class JobSaveError extends Error {
+  override readonly name = "JobSaveError";
+
+  constructor(
+    readonly step: "content" | "openings",
+    override readonly cause: unknown,
+  ) {
+    super(`Saving the job's ${step} failed`, { cause });
+  }
+}
+
+/** One server validation error, at the path of an editor field (`criteria.2.weight`). */
+export type JobFieldError = { path: string; code: string | undefined };
+
+/** Request members whose pointer is the editor field of the same name. */
+const DIRECT_FIELDS = new Set([
+  "title",
+  "language",
+  "contract_type",
+  "workplace_type",
+  "location_country_code",
+  "location_subdivision_code",
+  "location_city",
+  "currency",
+  "salary_period",
+  "description",
+]);
+
+/** JSON Pointer prefixes of lists, with the editor's list name and its item fields. */
+const LISTS: readonly { pointer: string; list: string; fields: Readonly<Record<string, string>> }[] = [
+  {
+    pointer: "/requirements_json/criteria",
+    list: "criteria",
+    fields: { name: "name", description: "description", weight: "weight" },
+  },
+  { pointer: "/knockout_questions", list: "knockout_questions", fields: { question: "question" } },
+  {
+    pointer: "/scorecard_template/attributes",
+    list: "attributes",
+    fields: { name: "name", description: "description", criterion_id: "criterion_key" },
+  },
+  { pointer: "/openings", list: "openings", fields: { target_start_date: "target_start_date" } },
+];
+
+/**
+ * The editor field a request's JSON Pointer names, or `null` for one no field shows (the whole
+ * body, `autopilot_mode`, an item's `id`). A list's own pointer is its `root` (the weights' sum).
+ */
+export function jobFieldPath(pointer: string): string | null {
+  const member = pointer.slice(1);
+  if (pointer.startsWith("/") && DIRECT_FIELDS.has(member)) {
+    return member;
+  }
+  if (pointer === "/salary_min_cents") {
+    return "salary_min";
+  }
+  if (pointer === "/salary_max_cents") {
+    return "salary_max";
+  }
+  if (pointer === "/salary") {
+    return "salary_min";
+  }
+  for (const { pointer: prefix, list, fields } of LISTS) {
+    if (pointer === prefix) {
+      return `${list}.root`;
+    }
+    const match = new RegExp(`^${prefix}/(\\d+)/([a-z_]+)$`).exec(pointer);
+    const field = match?.[2] ? fields[match[2]] : undefined;
+    if (match && field) {
+      return `${list}.${match[1]}.${field}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The field errors of a `422 validation-failed` answer to a save. The openings' answer points into
+ * the request body, which is the list itself (`/0/target_start_date`), so its pointers get the
+ * list's prefix first.
+ */
+export function jobFieldErrors(error: ApiError, step: JobSaveError["step"] = "content"): JobFieldError[] {
+  if (error.type !== VALIDATION_FAILED_TYPE) {
+    return [];
+  }
+  return (error.errors ?? []).flatMap(({ pointer, code }) => {
+    const path = jobFieldPath(step === "openings" ? `/openings${pointer}` : pointer);
+    return path ? [{ path, code }] : [];
+  });
+}
