@@ -19,7 +19,7 @@ import {
 } from "@/lib/jobs/api";
 import { minorToInput, parseAmount, toApiMinorUnits } from "@/lib/jobs/money";
 import { currencyExponent } from "@/lib/jobs/reference-data";
-import { MAX_CRITERIA, WEIGHT_TOTAL } from "@/lib/jobs/weights";
+import { MAX_CRITERIA, parseWeight, WEIGHT_TOTAL, weightTotal } from "@/lib/jobs/weights";
 
 export const MAX_OPENINGS = 100;
 export const MAX_KNOCKOUT_QUESTIONS = 10;
@@ -70,11 +70,6 @@ function line(min: number, max: number, requiredKey: string, tooLongKey: string)
 /** Free text, counted as written. */
 function text(max: number, tooLongKey: string) {
   return z.string().refine((value) => characterCount(value) <= max, { error: key(tooLongKey) });
-}
-
-/** A weight as typed: a whole number from 1 to 100. */
-export function parseWeight(value: string): number | null {
-  return /^\d{1,3}$/.test(value.trim()) ? Number.parseInt(value.trim(), 10) : null;
 }
 
 export const jobFormSchema = z
@@ -137,10 +132,7 @@ export const jobFormSchema = z
   .superRefine((values, context) => {
     // Spec §5.3: when a draft has criteria, their weights sum to exactly 100.
     const weights = values.criteria.map(({ weight }) => parseWeight(weight));
-    if (
-      values.criteria.length > 0 &&
-      weights.reduce<number>((sum, weight) => sum + (weight ?? 0), 0) !== WEIGHT_TOTAL
-    ) {
+    if (values.criteria.length > 0 && weightTotal(weights) !== WEIGHT_TOTAL) {
       context.addIssue({ code: "custom", path: ["criteria", "root"], message: key(`${V}.weightsSum`) });
     }
     // Spec §5.1: both salary bounds or neither, each a valid amount of the currency, with a period.

@@ -38,7 +38,7 @@ import {
   WORKPLACE_TYPES,
 } from "@/lib/jobs/api";
 import { CURRENCY_CODES, subdivisionsOf } from "@/lib/jobs/reference-data";
-import { MAX_CRITERIA, MAX_WEIGHT_INPUT, normalizeWeights, WEIGHT_TOTAL } from "@/lib/jobs/weights";
+import { MAX_CRITERIA, normalizeWeights, parseWeight, WEIGHT_TOTAL, weightTotal } from "@/lib/jobs/weights";
 import { fieldErrorKey } from "@/lib/server-errors";
 import { cn } from "@/lib/utils";
 
@@ -51,7 +51,6 @@ import {
   MAX_KNOCKOUT_QUESTIONS,
   MAX_OPENINGS,
   openingsBody,
-  parseWeight,
   updateJobBody,
 } from "./job-form";
 import { useJobLabels } from "./job-labels";
@@ -614,14 +613,12 @@ function CriteriaSection() {
   const { fields, append, remove } = useFieldArray({ control, name: "criteria", keyName: "rowKey" });
   const criteria = useWatch({ control, name: "criteria" });
   const errors = formState.errors.criteria;
-  const total = criteria.reduce((sum, criterion) => sum + (parseWeight(criterion.weight) ?? 0), 0);
+  const total = weightTotal(criteria.map(({ weight }) => parseWeight(weight)));
   const balanced = total === WEIGHT_TOTAL;
 
   const normalize = () => {
     // Blank or invalid entries count as 0; one above the API's `u32` range is capped there.
-    const weights = getValues("criteria").map(({ weight }) =>
-      /^\d+$/.test(weight.trim()) ? Number(bigMin(BigInt(weight.trim()), BigInt(MAX_WEIGHT_INPUT))) : 0,
-    );
+    const weights = getValues("criteria").map(({ weight }) => parseWeight(weight) ?? 0);
     normalizeWeights(weights).forEach((weight, index) => {
       setValue(`criteria.${index}.weight`, String(weight), {
         shouldDirty: true,
@@ -990,10 +987,6 @@ function ScorecardSection() {
       <ListError testId="job-attributes-error" error={errorText(errors?.root?.message ?? errors?.message)} />
     </EditorSection>
   );
-}
-
-function bigMin(a: bigint, b: bigint): bigint {
-  return a < b ? a : b;
 }
 
 function RemoveButton({ label, testId, onClick }: { label: string; testId: string; onClick: () => void }) {

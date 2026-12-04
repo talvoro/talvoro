@@ -1,8 +1,10 @@
+import { QueryClient } from "@tanstack/react-query";
+
 import { describe, expect, it } from "vitest";
 
-import { ApiError } from "../api-client";
+import { ApiError, createApiClient } from "../api-client";
 import { VALIDATION_FAILED_TYPE } from "../business-units";
-import { jobFieldErrors, jobFieldPath } from "./api";
+import { type Job, jobFieldErrors, jobFieldPath, jobsQueryOptions } from "./api";
 
 function validationFailed(errors: { pointer: string; code?: string }[]): ApiError {
   return new ApiError({
@@ -72,5 +74,32 @@ describe("jobFieldErrors", () => {
   it("returns nothing for other problems", () => {
     const conflict = new ApiError({ type: "urn:talvoro:problem:job-state-conflict", title: "Conflict", status: 409 });
     expect(jobFieldErrors(conflict)).toEqual([]);
+  });
+});
+
+describe("jobsQueryOptions", () => {
+  const UNIT = "11111111-1111-4111-8111-111111111111";
+  const fakeJob = (id: string) => ({ id }) as Job;
+
+  it("follows next_cursor until the last page, so no job is cut from the list", async () => {
+    const pages: Record<string, { items: Job[]; next_cursor: string | null }> = {
+      "": { items: [fakeJob("j3"), fakeJob("j2")], next_cursor: "c1" },
+      c1: { items: [fakeJob("j1")], next_cursor: null },
+    };
+    const queries: string[] = [];
+    const client = createApiClient({
+      origin: "https://app.example.com",
+      fetch: async (request) => {
+        const url = new URL(request.url);
+        queries.push(url.search);
+        const page = pages[url.searchParams.get("cursor") ?? ""];
+        return new Response(JSON.stringify(page), { status: 200, headers: { "Content-Type": "application/json" } });
+      },
+    });
+
+    const jobs = await new QueryClient().fetchQuery(jobsQueryOptions(UNIT, "draft", client));
+
+    expect(jobs.items.map(({ id }) => id)).toEqual(["j3", "j2", "j1"]);
+    expect(queries).toEqual(["?status=draft&limit=100", "?status=draft&limit=100&cursor=c1"]);
   });
 });

@@ -64,7 +64,21 @@ export function normalizeWeights(input: readonly number[]): number[] {
   return out.map(Number);
 }
 
-/** The sum of the weights as the editor shows it: blank or invalid entries count as 0. */
-export function weightTotal(weights: readonly number[]): number {
-  return weights.reduce((total, weight) => total + (Number.isFinite(weight) ? weight : 0), 0);
+/**
+ * A weight as typed: a whole number, with any surrounding spaces; one above the API's `u32` range
+ * is capped there. Anything else (blank, a sign, decimals) is `null`. The editor's range check, its
+ * live total, and "Normalize to 100" all read weights through this one parser.
+ */
+export function parseWeight(value: string): number | null {
+  const typed = value.trim();
+  if (!/^\d+$/.test(typed)) {
+    return null;
+  }
+  const weight = BigInt(typed);
+  return Number(weight < BigInt(MAX_WEIGHT_INPUT) ? weight : BigInt(MAX_WEIGHT_INPUT));
+}
+
+/** The sum of the weights as the editor shows it: a blank or invalid entry (`null`) counts as 0. */
+export function weightTotal(weights: readonly (number | null)[]): number {
+  return weights.reduce<number>((total, weight) => total + (weight ?? 0), 0);
 }

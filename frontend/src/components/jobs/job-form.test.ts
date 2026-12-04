@@ -118,4 +118,24 @@ describe("job form checks", () => {
       "salary_max jobs.editor.validation.salaryMinAboveMax",
     ]);
   });
+
+  it("refuses an amount typed with a thousands separator instead of reading it as a smaller one", () => {
+    // `8.000` (pt-BR) and `8,000` (en-US) mean eight thousand: never 8 BRL, which would pass as 8 <= 12000.
+    for (const typed of ["8.000", "8,000"]) {
+      const values = {
+        ...valid,
+        currency: "BRL",
+        salary_min: typed,
+        salary_max: "12000",
+        salary_period: "month" as const,
+      };
+      expect(issues(values)).toEqual(["salary_min jobs.editor.validation.amountDecimals"]);
+    }
+    expect(
+      issues({ ...valid, currency: "BRL", salary_min: "8000", salary_max: "12.000", salary_period: "month" }),
+    ).toEqual(["salary_max jobs.editor.validation.amountDecimals"]);
+    expect(issues({ ...valid, currency: "JPY", salary_min: "1.0", salary_max: "2", salary_period: "month" })).toEqual([
+      "salary_min jobs.editor.validation.amountDecimals",
+    ]);
+  });
 });

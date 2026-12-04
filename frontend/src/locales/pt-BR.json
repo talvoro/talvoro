@@ -529,7 +529,7 @@
         "attributesTooMany": "Um scorecard tem no máximo 20 atributos.",
         "salaryBothBounds": "Informe o mínimo e o máximo, ou nenhum dos dois.",
         "amountFormat": "Informe um valor como 8000 ou 8000,50, sem símbolo de moeda nem separador de milhar.",
-        "amountDecimals": "Esta moeda não tem tantas casas decimais.",
+        "amountDecimals": "Esta moeda não tem tantas casas decimais. Digite o valor sem separador de milhar, como 8000.",
         "salaryMinAboveMax": "O máximo deve ser pelo menos igual ao mínimo.",
         "salaryPeriodRequired": "Escolha o período a que o salário se refere.",
         "salaryWithoutAmounts": "Informe os valores ou volte o período para nenhum."

@@ -33,18 +33,29 @@ export const JOBS_QUERY_KEY = ["jobs"] as const;
 /** One page of the list: the API's maximum, newest first (spec §7.1). */
 export const JOBS_PAGE_SIZE = 100;
 
-/** `GET /v1/business-units/{bu}/jobs`, optionally only one status. */
+/**
+ * `GET /v1/business-units/{bu}/jobs`, optionally only one status: every page, following
+ * `next_cursor` until the last, so a unit with more jobs than one page lists them all, newest first.
+ */
 export function jobsQueryOptions(businessUnitId: string, status: JobStatus | undefined, client: ApiClient = apiClient) {
   return queryOptions({
     queryKey: [...JOBS_QUERY_KEY, businessUnitId, "list", status ?? "all"],
-    queryFn: ({ signal }) =>
-      client.GET("/v1/business-units/{business_unit_id}/jobs", {
-        params: {
-          path: { business_unit_id: businessUnitId },
-          query: { ...(status ? { status } : {}), limit: JOBS_PAGE_SIZE },
-        },
-        signal,
-      }),
+    queryFn: async ({ signal }) => {
+      const items: Job[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await client.GET("/v1/business-units/{business_unit_id}/jobs", {
+          params: {
+            path: { business_unit_id: businessUnitId },
+            query: { ...(status ? { status } : {}), limit: JOBS_PAGE_SIZE, ...(cursor ? { cursor } : {}) },
+          },
+          signal,
+        });
+        items.push(...page.items);
+        cursor = page.next_cursor ?? undefined;
+      } while (cursor);
+      return { items };
+    },
   });
 }
 

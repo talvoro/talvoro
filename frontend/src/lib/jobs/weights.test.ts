@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_WEIGHT_INPUT, normalizeWeights, weightTotal } from "./weights";
+import { MAX_WEIGHT_INPUT, normalizeWeights, parseWeight, weightTotal } from "./weights";
 
 /** A small deterministic generator, so the property checks are the same on every run. */
 function* lists(count: number): Generator<number[]> {
@@ -68,10 +68,28 @@ describe("normalizeWeights (spec §5.3)", () => {
   });
 });
 
+describe("parseWeight", () => {
+  it("reads a typed whole number, and caps one above the API's range", () => {
+    expect(parseWeight("50")).toBe(50);
+    expect(parseWeight(" 7 ")).toBe(7);
+    expect(parseWeight("0")).toBe(0);
+    expect(parseWeight("1000")).toBe(1000);
+    expect(parseWeight(String(MAX_WEIGHT_INPUT))).toBe(MAX_WEIGHT_INPUT);
+    expect(parseWeight("99999999999999999999")).toBe(MAX_WEIGHT_INPUT);
+  });
+
+  it("refuses anything that is not a whole number", () => {
+    for (const input of ["", " ", "-1", "+1", "1.5", "1,5", "1e3", "abc"]) {
+      expect(parseWeight(input)).toBeNull();
+    }
+  });
+});
+
 describe("weightTotal", () => {
   it("adds the weights and counts a blank entry as 0", () => {
     expect(weightTotal([50, 30, 30])).toBe(110);
-    expect(weightTotal([50, Number.NaN])).toBe(50);
+    expect(weightTotal([50, null])).toBe(50);
+    expect(weightTotal(["50", "", "x", "30"].map(parseWeight))).toBe(80);
     expect(weightTotal([])).toBe(0);
   });
 });

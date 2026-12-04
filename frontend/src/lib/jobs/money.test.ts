@@ -21,8 +21,23 @@ describe("parseAmount", () => {
     expect(parseAmount("1.5", 0)).toEqual({ ok: false, error: "too_many_decimals" });
     expect(parseAmount("1.234", 3)).toEqual({ ok: true, minorUnits: 1_234n });
     expect(parseAmount("1.2345", 3)).toEqual({ ok: false, error: "too_many_decimals" });
-    // Trailing zero decimals are not more precision.
-    expect(parseAmount("7.500", 2)).toEqual({ ok: true, minorUnits: 750n });
+    expect(parseAmount("7.50", 2)).toEqual({ ok: true, minorUnits: 750n });
+  });
+
+  it("counts the decimals as typed, so a thousands separator is never read as a decimal one", () => {
+    // Eight thousand written with a thousands separator, as pt-BR (`8.000`) or en-US (`8,000`) writes it.
+    for (const input of ["8.000", "8,000", "8.100", "7.500", "12.000", "8000.000"]) {
+      expect(parseAmount(input, 2)).toEqual({ ok: false, error: "too_many_decimals" });
+    }
+    // Exponent 0: any typed decimal is one too many, zero or not; a bare separator has none.
+    for (const input of ["1.0", "8.000", "8,000"]) {
+      expect(parseAmount(input, 0)).toEqual({ ok: false, error: "too_many_decimals" });
+    }
+    expect(parseAmount("8.", 0)).toEqual({ ok: true, minorUnits: 8n });
+    // Exponent 3: three decimals are the currency's own; four are one too many.
+    expect(parseAmount("8.000", 3)).toEqual({ ok: true, minorUnits: 8_000n });
+    expect(parseAmount("8,000", 3)).toEqual({ ok: true, minorUnits: 8_000n });
+    expect(parseAmount("8.0000", 3)).toEqual({ ok: false, error: "too_many_decimals" });
   });
 
   it("refuses anything that is not a plain amount", () => {

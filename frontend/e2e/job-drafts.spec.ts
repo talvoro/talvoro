@@ -4,9 +4,10 @@
  * (`support/team-api.ts`); no permission is stubbed.
  *
  * - **Recruiter:** the empty jobs list; "New job"; the editor of the draft: the `clt` contract type
- *   from the BR job profile, a BRL salary range per month, a server validation error shown on its
- *   field, openings, three criteria weighted 50, 30, and 30 whose total of 110 is normalized to 46,
- *   27, and 27, a knockout question, and a scorecard attribute linked to a criterion; saved,
+ *   from the BR job profile, a BRL salary range per month, openings, three criteria weighted 50,
+ *   30, and 30 whose total of 110 is normalized to 46, 27, and 27, eight thousand typed with the
+ *   locale's thousands separator refused on its field, a server validation error shown on its
+ *   field, a knockout question, and a scorecard attribute linked to a criterion; saved,
  *   reloaded, and every value read back; then the list with the job and its status filter.
  * - **Interviewer:** the same job read-only, and no "New job".
  *
@@ -263,6 +264,24 @@ test.describe("Job drafts", () => {
         }
         await expect(total).toHaveText("100");
         await expect(total).toHaveAttribute("data-balanced", "true");
+      });
+
+      await test.step("eight thousand typed with the locale's thousands separator is refused on its field, never saved as 8", async () => {
+        // `8.000` in pt-BR, `8,000` in en-US: more decimals than BRL has, so the editor refuses it
+        // before any request, instead of reading it as 8 BRL.
+        const typed = app.locale === "pt-BR" ? "8.000" : "8,000";
+        const salaryMin = page.getByTestId("field-job-salary-min");
+        const requestsBefore = app.monitor.apiRequests().length;
+        await salaryMin.fill(typed);
+        await page.getByTestId("job-save").click();
+        await expect(page.getByTestId("field-job-salary-min-error")).toHaveText(
+          app.t("jobs.editor.validation.amountDecimals"),
+        );
+        await expect(salaryMin).toHaveAttribute("aria-invalid", "true");
+        await expect(salaryMin).toHaveValue(typed);
+        expect(app.monitor.apiRequests()).toHaveLength(requestsBefore);
+        await salaryMin.fill(DRAFT.salaryMin);
+        await expect(page.getByTestId("field-job-salary-min-error")).toHaveCount(0);
       });
 
       await test.step("a server validation error shows on its field, translated", async () => {

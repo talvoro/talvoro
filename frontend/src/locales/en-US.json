@@ -529,7 +529,7 @@
         "attributesTooMany": "A scorecard has at most 20 attributes.",
         "salaryBothBounds": "Enter both the minimum and the maximum, or neither.",
         "amountFormat": "Enter an amount such as 8000 or 8000.50, without currency symbols or thousands separators.",
-        "amountDecimals": "This currency does not have that many decimal places.",
+        "amountDecimals": "This currency does not have that many decimal places. Type the amount without a thousands separator, such as 8000.",
         "salaryMinAboveMax": "The maximum must be at least the minimum.",
         "salaryPeriodRequired": "Choose the period the salary is for.",
         "salaryWithoutAmounts": "Enter the amounts, or set the period back to none."
