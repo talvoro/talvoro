@@ -7,6 +7,7 @@ use ats_core::privacy::registry::{self, CandidateRef, PrivacyError};
 use ats_core::privacy::requests::RequestedBy;
 use ats_core::repo;
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION};
 use axum::response::IntoResponse;
 use axum::{Extension, Json};
@@ -15,6 +16,7 @@ use utoipa::ToSchema;
 
 use crate::app::AppState;
 use crate::auth::Principal;
+use crate::auth::csrf::cross_site_read;
 use crate::auth::portal::PortalContext;
 use crate::auth::scope::BusinessUnitScope;
 use crate::error::{ApiError, ProblemDetails};
@@ -155,13 +157,20 @@ fn attachment(document: Value) -> impl IntoResponse {
         (status = 200, description = "The JSON candidate export.", body = CandidateExport,
             headers(("Content-Disposition" = String, description = "An attachment."))),
         (status = 401, description = "A valid portal session is required.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "The request comes from another site (`Sec-Fetch-Site` or `Origin`).", body = ProblemDetails, content_type = "application/problem+json"),
     ),
 )]
 pub async fn portal_export(
     State(state): State<AppState>,
     request_id: Option<Extension<RequestId>>,
+    headers: HeaderMap,
     ctx: PortalContext,
 ) -> Result<impl IntoResponse, ApiError> {
+    // The export writes a register row and an audit row, and the portal cookie reaches a
+    // top-level cross-site `GET` (`SameSite=Lax`), so refuse one before anything is written.
+    if cross_site_read(&headers, state.auth.public_origin.as_deref()) {
+        return Err(ApiError::CsrfRejected);
+    }
     let mut tx = ctx.tenant_tx().await?;
     let document = registry::export(
         &mut tx,

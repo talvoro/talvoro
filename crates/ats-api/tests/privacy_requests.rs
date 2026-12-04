@@ -12,9 +12,9 @@ use ats_core::privacy::audit::Actor;
 use ats_core::privacy::consents::ConsentAction;
 use ats_core::testing;
 use ats_core::testing::ai_feature::{self, ScoreOutcome, ScoringFeature, append_consent};
-use common::portal::{create_candidate, portal_call};
+use common::portal::{PORTAL_COOKIE, create_candidate, portal_call};
 use common::team::{MailpitSender, Org, assert_problem, org};
-use common::{AuthApp, ORIGIN, call, start_time};
+use common::{AuthApp, ORIGIN, PEER, call, from_peer, send, start_time};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
@@ -381,6 +381,62 @@ async fn both_exports_include_every_section_and_record_a_completed_request() {
             .count(),
         2
     );
+}
+
+/// `GET /v1/portal/export` writes a register row and an audit row, so a browser request from
+/// another site is refused before anything is written; a same-origin request, or one from a client
+/// that sends no fetch metadata, still downloads the export.
+#[tokio::test]
+async fn the_portal_export_refuses_cross_site_requests_and_writes_nothing() {
+    let app = AuthApp::new().await;
+    let org = org(&app, "export-csrf").await;
+    let id = candidate(&app, &org, "BR", "export-csrf@example.com").await;
+    let cookie = portal_session(&app, &org, id).await;
+    let export = |headers: &[(&str, &str)]| {
+        let mut builder = axum::http::Request::builder()
+            .method("GET")
+            .uri("/v1/portal/export")
+            .header("cookie", format!("{PORTAL_COOKIE}={cookie}"));
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        from_peer(builder.body(axum::body::Body::empty()).unwrap(), PEER)
+    };
+    let requests = testing::snapshot(&app.pool, "privacy_requests").await;
+    let audit = testing::snapshot(&app.pool, "audit_logs").await;
+
+    for headers in [
+        vec![("sec-fetch-site", "cross-site")],
+        vec![("sec-fetch-site", "same-site")],
+        vec![("sec-fetch-site", "cross-site"), ("origin", ORIGIN)],
+        vec![("origin", "https://evil.example.com")],
+        vec![
+            ("sec-fetch-site", "same-origin"),
+            ("origin", "https://evil.example.com"),
+        ],
+        vec![("origin", ORIGIN), ("origin", ORIGIN)],
+    ] {
+        let response = send(&app.router, export(&headers)).await;
+        assert_problem(&response, 403, "csrf-rejected");
+    }
+    assert_eq!(
+        testing::snapshot(&app.pool, "privacy_requests").await,
+        requests
+    );
+    assert_eq!(testing::snapshot(&app.pool, "audit_logs").await, audit);
+
+    for headers in [
+        vec![("sec-fetch-site", "same-origin"), ("origin", ORIGIN)],
+        vec![("sec-fetch-site", "same-origin")],
+        vec![("sec-fetch-site", "none")],
+        vec![("origin", ORIGIN)],
+        vec![],
+    ] {
+        let response = send(&app.router, export(&headers)).await;
+        assert_eq!(response.status, 200, "{headers:?}: {}", response.text);
+    }
+    let exports = testing::snapshot(&app.pool, "privacy_requests").await;
+    assert_eq!(exports.len(), requests.len() + 5);
 }
 
 /// These cases use real foreign request and evaluation IDs, including when the caller substitutes

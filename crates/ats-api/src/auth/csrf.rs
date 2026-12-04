@@ -6,11 +6,16 @@
 //! CSRF is blocked too. Bearer requests carry no ambient credential and skip the check. The
 //! layer wraps matched routes only and checks only methods a route serves (every route is in
 //! the OpenAPI document), so an unknown route is still `404` and a wrong method `405`.
+//!
+//! A `GET` that writes (the portal export records a request and an audit row) calls
+//! [`cross_site_read`] itself, because the session cookie is `SameSite=Lax` and so reaches a
+//! top-level `GET` from another site.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use axum::extract::{MatchedPath, Request, State};
+use axum::http::HeaderName;
 use axum::http::header::{AUTHORIZATION, ORIGIN};
 use axum::http::{HeaderMap, Method};
 use axum::middleware::Next;
@@ -82,6 +87,20 @@ pub fn has_bearer(headers: &HeaderMap) -> bool {
     })
 }
 
+/// Whether a state-changing `GET` comes from another site: its `Sec-Fetch-Site` is present and is
+/// not exactly one `same-origin` or `none`, or it carries an `Origin` that is not exactly one
+/// `PUBLIC_ORIGIN`. A request with neither header (a client without fetch metadata) passes.
+pub fn cross_site_read(headers: &HeaderMap, public_origin: Option<&str>) -> bool {
+    static SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
+    let mut sites = headers.get_all(&SEC_FETCH_SITE).iter();
+    let site_rejected = match (sites.next(), sites.next()) {
+        (None, _) => false,
+        (Some(site), None) => !matches!(site.as_bytes(), b"same-origin" | b"none"),
+        (Some(_), Some(_)) => true,
+    };
+    site_rejected || (headers.contains_key(ORIGIN) && !origin_matches(headers, public_origin))
+}
+
 fn origin_matches(headers: &HeaderMap, public_origin: Option<&str>) -> bool {
     let Some(public_origin) = public_origin else {
         return false;
@@ -130,6 +149,49 @@ mod tests {
             &headers(&[("origin", "https://ats.example.com")]),
             None
         ));
+    }
+
+    #[test]
+    fn a_cross_site_read_is_recognized_by_fetch_metadata_or_origin() {
+        let public = Some("https://ats.example.com");
+        for case in [
+            headers(&[]),
+            headers(&[("sec-fetch-site", "same-origin")]),
+            headers(&[("sec-fetch-site", "none")]),
+            headers(&[("origin", "https://ats.example.com")]),
+            headers(&[
+                ("sec-fetch-site", "same-origin"),
+                ("origin", "https://ats.example.com"),
+            ]),
+        ] {
+            assert!(!cross_site_read(&case, public), "{case:?}");
+        }
+        for case in [
+            headers(&[("sec-fetch-site", "cross-site")]),
+            headers(&[("sec-fetch-site", "same-site")]),
+            headers(&[("sec-fetch-site", "SAME-ORIGIN")]),
+            headers(&[
+                ("sec-fetch-site", "same-origin"),
+                ("sec-fetch-site", "none"),
+            ]),
+            headers(&[("origin", "https://evil.example.com")]),
+            headers(&[("origin", "null")]),
+            headers(&[
+                ("sec-fetch-site", "same-origin"),
+                ("origin", "https://evil.example.com"),
+            ]),
+            headers(&[
+                ("origin", "https://ats.example.com"),
+                ("origin", "https://ats.example.com"),
+            ]),
+        ] {
+            assert!(cross_site_read(&case, public), "{case:?}");
+        }
+        assert!(cross_site_read(
+            &headers(&[("origin", "https://ats.example.com")]),
+            None
+        ));
+        assert!(!cross_site_read(&headers(&[]), None));
     }
 
     #[test]
