@@ -268,9 +268,10 @@ jobs:
       - name: Record the tested commit and tree
         env: *tested-tree-env
         run: *record-tested-tree
-      # A fresh checkout has neither directory unless the pull request commits one. Removing them
-      # first keeps the upload at the end, which runs also when an earlier step fails, to what
-      # this run's Playwright wrote.
+      # A fresh checkout has neither directory unless the pull request commits one; this removes
+      # such committed copies. It does not cover files an earlier step of this run writes there
+      # (the install or a build runs the pull request's own scripts): the upload's own condition,
+      # that the Playwright step ran, covers that, so a failure before Playwright uploads nothing.
       - name: Clear the Playwright output directories
         run: rm -rf frontend/test-results frontend/playwright-report
       - name: Detect the frontend
@@ -364,10 +365,12 @@ jobs:
       # (frontend/playwright.config.ts). Playwright starts the API and the static server and waits on
       # their readiness URLs (`/healthz`, the app's origin); global setup migrates and bootstraps.
       - name: Playwright E2E
+        id: playwright
         if: steps.frontend.outputs.present == 'true'
         run: pnpm --dir frontend exec playwright test
+      # Also when Playwright fails, but only once it ran: a failure before it uploads nothing.
       - name: Upload the videos and the report
-        if: ${{ always() && steps.frontend.outputs.present == 'true' }}
+        if: ${{ always() && steps.frontend.outputs.present == 'true' && steps.playwright.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-e2e-${{ github.run_attempt }}
