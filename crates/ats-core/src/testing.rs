@@ -2,6 +2,7 @@
 //! test bucket. Enabled with the `test-support` feature.
 
 pub mod ai_feature;
+pub mod erasure;
 pub mod mailpit;
 pub mod s3;
 pub mod spec_matrix;
