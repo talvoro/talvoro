@@ -6,7 +6,8 @@
 //! a one-year hold), some of them two at a time on separate connections. The case ends with a
 //! sweeper run after the hold. The property: one anonymization (its time never changes once
 //! set), one erasure request, every receipt naming that request, one `erasure.scheduled` for a
-//! US candidate and none for an EU one, and one `erasure.completed`.
+//! US candidate whose first request came before the hold ended and none otherwise, and one
+//! `erasure.completed`.
 
 mod erasure_support;
 
@@ -23,6 +24,10 @@ use jiff::{SignedDuration, Timestamp};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use sqlx::PgPool;
+
+/// The US Country Pack's legal hold. It runs from the candidate's last activity, which is the
+/// moment the case seeds the candidate.
+const US_LEGAL_HOLD_DAYS: i64 = 365;
 
 #[derive(Debug, Clone, Copy)]
 enum Op {
@@ -122,10 +127,17 @@ async fn run_case(
     let mut now = start;
     let mut receipts = Vec::new();
     let mut anonymized_at = None;
+    let mut first_request_at = None;
     let steps = steps
         .into_iter()
         .chain([Step::One(Op::Advance(400)), Step::One(Op::Sweep)]);
     for step in steps {
+        if let Step::One(Op::Portal | Op::Staff)
+        | Step::Both(Op::Portal | Op::Staff, _)
+        | Step::Both(_, Op::Portal | Op::Staff) = step
+        {
+            first_request_at.get_or_insert(now);
+        }
         match step {
             Step::One(Op::Advance(days)) => now += SignedDuration::from_hours(i64::from(days) * 24),
             Step::One(op) => receipts.extend(run(&world, &candidate, op, now).await),
@@ -182,9 +194,12 @@ async fn run_case(
         audit_count(pool, "retention.anonymized", candidate.id).await,
         0
     );
+    let hold_end = start + SignedDuration::from_hours(US_LEGAL_HOLD_DAYS * 24);
+    let scheduled = us && first_request_at.is_some_and(|at| at < hold_end);
     assert_eq!(
         audit_count(pool, "erasure.scheduled", candidate.id).await,
-        usize::from(us)
+        usize::from(scheduled),
+        "a US erasure waits only while the hold runs"
     );
 }
 
@@ -211,4 +226,24 @@ fn any_mix_of_erasures_and_sweeps_erases_once() {
             Ok(())
         })
         .unwrap();
+}
+
+/// The boundary proptest found: a US request on the day the hold ends erases at once, and a
+/// request the day before is scheduled.
+#[test]
+fn a_us_request_on_the_last_hold_day_is_scheduled_and_the_next_day_erases_at_once() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let test_db = runtime.block_on(TestDatabase::create());
+    runtime.block_on(async {
+        let pool = db::connect(&test_db.settings()).await.unwrap();
+        db::migrate(&pool).await.unwrap();
+        let root = Arc::new(tempfile::tempdir().unwrap());
+        for (case, days) in [(0, 364), (1, 365)] {
+            let steps = vec![
+                Step::One(Op::Advance(days)),
+                Step::Both(Op::Portal, Op::Portal),
+            ];
+            run_case(&pool, root.clone(), true, steps, case).await;
+        }
+    });
 }
