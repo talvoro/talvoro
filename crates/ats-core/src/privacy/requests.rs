@@ -1,0 +1,138 @@
+//! Candidate rights requests and their deadlines (consent and privacy spec §5.6, §7.5).
+
+use jiff::Timestamp;
+use uuid::Uuid;
+
+use crate::candidates;
+use crate::country_packs::{CountryCode, RightsDeadlines};
+use crate::db::DbError;
+use crate::ids::{AiAuditEntryId, BusinessUnitId, CandidateId, UserId};
+use crate::privacy::audit::{Actor, AuditEvent, NewAuditEntry, Subject, TraceId};
+use crate::repo;
+use crate::tenancy::TenantTx;
+
+macro_rules! request_values {
+    ($name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name { $($variant),+ }
+
+        impl $name {
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $value),+ }
+            }
+
+            pub fn parse(value: &str) -> Option<Self> {
+                match value {
+                    $($value => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+request_values! {
+    RequestKind {
+        Export => "export",
+        Erasure => "erasure",
+        HumanReview => "human_review",
+        Dispute => "dispute",
+    }
+}
+
+request_values! {
+    RequestStatus {
+        Open => "open",
+        Scheduled => "scheduled",
+        Completed => "completed",
+        Rejected => "rejected",
+    }
+}
+
+request_values! {
+    Resolution {
+        Confirmed => "confirmed",
+        Changed => "changed",
+        NotApplicable => "not_applicable",
+    }
+}
+
+request_values! {
+    RequestedBy {
+        Candidate => "candidate",
+        Staff => "staff",
+    }
+}
+
+impl RequestKind {
+    pub fn is_review(self) -> bool {
+        matches!(self, Self::HumanReview | Self::Dispute)
+    }
+
+    pub fn deadline(self, now: Timestamp, profile: RightsDeadlines) -> Timestamp {
+        let days = match self {
+            Self::Export => profile.export,
+            Self::Erasure => profile.erasure,
+            Self::HumanReview | Self::Dispute => profile.review,
+        };
+        candidates::retention_until(now, days)
+    }
+}
+
+/// A stored request. The message and response may contain personal data.
+pub struct PrivacyRequest {
+    pub id: Uuid,
+    pub business_unit_id: BusinessUnitId,
+    pub candidate_id: CandidateId,
+    pub kind: RequestKind,
+    pub status: RequestStatus,
+    pub ai_audit_entry_id: Option<AiAuditEntryId>,
+    pub message: Option<String>,
+    pub resolution: Option<Resolution>,
+    pub response: Option<String>,
+    pub resolved_by: Option<UserId>,
+    pub requested_by: RequestedBy,
+    pub due_at: Timestamp,
+    pub execute_after: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub completed_at: Option<Timestamp>,
+}
+
+impl PrivacyRequest {
+    pub fn overdue(&self, now: Timestamp) -> bool {
+        matches!(self.status, RequestStatus::Open | RequestStatus::Scheduled) && self.due_at < now
+    }
+
+    pub async fn audit(
+        &self,
+        tx: &mut TenantTx,
+        actor: Actor,
+        event: AuditEvent,
+        trace_id: Option<TraceId>,
+        now: Timestamp,
+    ) -> Result<(), DbError> {
+        repo::audit_logs::append(
+            tx,
+            &NewAuditEntry {
+                business_unit_id: Some(self.business_unit_id),
+                actor,
+                subject: Subject::Candidate(self.candidate_id),
+                event,
+                trace_id,
+                occurred_at: now,
+            },
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+/// The effective pack combines the controller's rules and the candidate's country of residence.
+pub fn deadlines(
+    unit_country: &str,
+    candidate_country: Option<CountryCode>,
+) -> Result<RightsDeadlines, DbError> {
+    let unit_country = CountryCode::parse(unit_country)
+        .ok_or_else(|| DbError::Query("a business unit holds an unknown country code".into()))?;
+    Ok(candidates::effective_profile(unit_country, candidate_country).response_days)
+}

@@ -20,3 +20,5 @@ pub mod append_only;
 pub mod audit;
 pub mod consents;
 pub mod guard;
+pub mod registry;
+pub mod requests;

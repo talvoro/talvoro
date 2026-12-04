@@ -32,6 +32,8 @@ enum Requirement {
     /// A permission in the unit of the path, through `BusinessUnitScope` (an archived unit is
     /// `404` without `business_units.manage`).
     Unit(UnitPermission),
+    /// An organization permission behind the business unit scope.
+    StaffExport,
 }
 
 /// The permission each documented operation checks, as spec §7.3 to §7.8 (and consent and
@@ -338,6 +340,40 @@ fn requirement(
             "/v1/llm-credentials",
             None,
         ),
+        ("get", "/v1/portal/export") => (Nothing, "GET", "/v1/portal/export", None),
+        ("post", "/v1/portal/requests") => (
+            Nothing,
+            "POST",
+            "/v1/portal/requests",
+            Some(json!({ "kind": "dispute", "message": "Please check my record." })),
+        ),
+        ("get", "/v1/portal/requests/{id}") => {
+            (Nothing, "GET", "/v1/portal/requests/{review}", None)
+        }
+        ("post", "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/export") => (
+            StaffExport,
+            "POST",
+            "/v1/business-units/{u}/candidates/{c}/export",
+            None,
+        ),
+        ("get", "/v1/business-units/{business_unit_id}/privacy-requests") => (
+            Unit(UnitPermission::CandidatesManage),
+            "GET",
+            "/v1/business-units/{u}/privacy-requests",
+            None,
+        ),
+        ("post", "/v1/business-units/{business_unit_id}/privacy-requests/{id}/resolve") => (
+            Unit(UnitPermission::CandidatesManage),
+            "POST",
+            "/v1/business-units/{u}/privacy-requests/{review}/resolve",
+            Some(json!({ "resolution": "confirmed", "response": "We checked the record." })),
+        ),
+        ("get", "/v1/privacy-requests") => (
+            Organization(OrgPermission::PrivacyRead),
+            "GET",
+            "/v1/privacy-requests",
+            None,
+        ),
         _ => return None,
     })
 }
@@ -432,6 +468,26 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
         .await;
         invitations.push(invitation.to_string());
     }
+    let (_, portal) = ats_core::testing::insert_portal_session(
+        &app.pool,
+        tenant.id,
+        unit.id,
+        candidate,
+        "matrix@ats.talvoro.test",
+        common::start_time(),
+    )
+    .await;
+    let review = common::portal::portal_call(
+        &app.router,
+        "POST",
+        "/v1/portal/requests",
+        portal.cookie_value(),
+        Some(json!({ "kind": "dispute", "message": "Please review my data." })),
+    )
+    .await;
+    assert_eq!(review.status, 201, "{}", review.text);
+    let review = review.json()["id"].as_str().unwrap().to_owned();
+
     // A stored LLM configuration, so that reading it succeeds when the role may.
     let valid = ats_core::llm_credentials::validate(ats_core::llm_credentials::CredentialsInput {
         provider: "ollama".to_owned(),
@@ -459,7 +515,8 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
             .replace("{c}", &candidate.to_string())
             .replace("{target}", &target.to_string())
             .replace("{inv}", &invitations[0])
-            .replace("{revoked}", &invitations[1]);
+            .replace("{revoked}", &invitations[1])
+            .replace("{review}", &review);
         let body = body.map(|body| {
             let text = body
                 .to_string()
@@ -489,11 +546,29 @@ async fn run_case(app: &common::AuthApp, case: Case, n: u32) {
                     let allowed = spec_matrix::user_holds_in(user.role, membership, permission);
                     assert_eq!(response.status == 403, !allowed, "{what}");
                     if allowed {
-                        // `201` for a creation.
-                        let expected = if verb == "POST" { 201 } else { 200 };
+                        // A resolution updates an existing request. Other unit-scoped
+                        // POSTs create a resource.
+                        let expected = match (verb, path.as_str()) {
+                            (
+                                "POST",
+                                "/v1/business-units/{business_unit_id}/privacy-requests/{id}/resolve",
+                            ) => 200,
+                            ("POST", _) => 201,
+                            _ => 200,
+                        };
                         assert_eq!(response.status, expected, "{what}");
                     }
                 }
+            }
+            Requirement::StaffExport => {
+                let expected = if archived && !holds(OrgPermission::BusinessUnitsManage) {
+                    404
+                } else if holds(OrgPermission::PrivacyManage) {
+                    200
+                } else {
+                    403
+                };
+                assert_eq!(response.status, expected, "{what}");
             }
         }
         if response.status == 403 {

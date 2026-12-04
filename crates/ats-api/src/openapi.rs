@@ -25,8 +25,9 @@ use crate::app::AppState;
 use crate::error::{PROBLEM_JSON, ProblemDetails};
 use crate::health;
 use crate::routes::{
-    ai_audit_logs, audit_logs, auth, business_units, candidates, countries, files, invitations,
-    jobs, llm_credentials, organization, password_reset, portal, roles, users,
+    ai_audit_logs, audit_logs, auth, business_units, candidate_exports, candidates, countries,
+    files, invitations, jobs, llm_credentials, organization, password_reset, portal,
+    privacy_requests, roles, users,
 };
 
 /// The fixed parts of the document. The version is the API contract's version, written here by
@@ -125,6 +126,13 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(audit_logs::list_audit_logs))
         .routes(routes!(ai_audit_logs::list_ai_audit_logs))
         .routes(routes!(ai_audit_logs::verify_ai_audit_logs))
+        .routes(routes!(privacy_requests::create_portal_request))
+        .routes(routes!(privacy_requests::get_portal_request))
+        .routes(routes!(privacy_requests::list_unit_requests))
+        .routes(routes!(privacy_requests::list_requests))
+        .routes(routes!(privacy_requests::resolve_request))
+        .routes(routes!(candidate_exports::portal_export))
+        .routes(routes!(candidate_exports::staff_export))
         .routes(routes!(
             llm_credentials::get_llm_credentials,
             llm_credentials::put_llm_credentials,
