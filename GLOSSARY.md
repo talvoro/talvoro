@@ -176,3 +176,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Panel**: the people asked to submit a scorecard for one application at one stage.
 - **Scorecard**: one panelist's ratings, recommendation, and notes for one application at one stage; final once submitted.
 - **Blind review**: the rule that a panelist cannot read the other scorecards of a stage until they have submitted their own, enforced by the API.
+- **Held automations**: an application created by a public intake whose stage-entry automations wait until the candidate confirms; while held, no move of it sends anything.
+- **Keyset cursor**: a page position given by the last row's sort key (`stage_entered_at`, `id`), so a page at any depth reads only its own rows.
+- **Live board event**: an IDs-only notice that a committed change touched a job's board, after which each open board refetches what it shows.
+- **Volume run**: the scheduled load test of the board on a seeded dataset of 120,000 applications, compared with the p95 budgets; a green run is a release criterion.
