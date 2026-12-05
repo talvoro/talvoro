@@ -10,7 +10,8 @@ import type { E2eAccount } from "./accounts";
 import { emailedLink, linkToken } from "./mailpit";
 import { randomUUID } from "node:crypto";
 
-export type UnitRole = "recruiter" | "hiring_manager" | "interviewer";
+/** `client_reviewer` exists only in the Enterprise Edition, in an external-client unit. */
+export type UnitRole = "recruiter" | "hiring_manager" | "interviewer" | "client_reviewer";
 export type OrgRole = "owner" | "admin" | "member";
 export type Membership = { business_unit_id: string; role: UnitRole };
 
@@ -94,11 +95,16 @@ export class OwnerApi {
    */
   async createCandidate(
     businessUnitId: string,
-    candidate: { fullName: string; email: string; locale: "en-US" | "pt-BR" },
+    candidate: { fullName: string; email: string; locale: "en-US" | "pt-BR"; phone?: string },
   ): Promise<string> {
     const created = await ok<{ id: string }>(
       await this.context.post(`/v1/business-units/${businessUnitId}/candidates`, {
-        data: { full_name: candidate.fullName, email: candidate.email, locale: candidate.locale },
+        data: {
+          full_name: candidate.fullName,
+          email: candidate.email,
+          locale: candidate.locale,
+          ...(candidate.phone ? { phone: candidate.phone } : {}),
+        },
       }),
       "create a candidate",
       201,

@@ -72,6 +72,8 @@ describe("playwright.config.ts", () => {
       "DATABASE_URL",
       "MAILPIT_SMTP_PORT",
       "MAILPIT_HTTP_PORT",
+      "API_PORT",
+      "WEB_PORT",
     ]) {
       vi.stubEnv(name, env[name]);
     }
@@ -83,7 +85,8 @@ describe("playwright.config.ts", () => {
 
   it("keeps the local run unchanged: servers, bootstrap, four projects, every scenario, traces on failure", async () => {
     const config = await loadConfig(LOCAL_ENV);
-    expect(config.webServer).toHaveLength(2);
+    // The Community API and its static server, then the Enterprise pair.
+    expect(config.webServer).toHaveLength(4);
     expect(config.globalSetup).toBe("./e2e/support/global-setup.ts");
     expect(config.projects?.map((project) => project.name)).toEqual([
       "en-US-light",
@@ -94,6 +97,28 @@ describe("playwright.config.ts", () => {
     expect(config.grep).toBeUndefined();
     expect(config.testMatch).toBeUndefined();
     expect(config.use?.trace).toBe("retain-on-failure");
+  });
+
+  it("starts the Enterprise API and its static server on the Community ports plus 100, with the same email", async () => {
+    const config = await loadConfig({ ...LOCAL_ENV, API_PORT: "8102", WEB_PORT: "3102" });
+    const [api, web, enterpriseApi, enterpriseWeb] = config.webServer as {
+      command: string;
+      url: string;
+      env?: Record<string, string>;
+    }[];
+    expect(api?.env?.TALVORO_LISTEN_ADDR).toBe("127.0.0.1:8102");
+    expect(web?.url).toBe("http://127.0.0.1:3102");
+    expect(enterpriseApi?.command).toContain("-p ats-ee --features enterprise --bin talvoro-ee");
+    expect(enterpriseApi?.url).toBe("http://127.0.0.1:8202/healthz");
+    expect(enterpriseApi?.env).toMatchObject({
+      TALVORO_LISTEN_ADDR: "127.0.0.1:8202",
+      PUBLIC_ORIGIN: "http://127.0.0.1:3202",
+      EMAIL_BACKEND: "smtp",
+      SMTP_PORT: "1025",
+    });
+    expect(enterpriseWeb?.url).toBe("http://127.0.0.1:3202");
+    expect(enterpriseWeb?.command).toContain("--port 3202");
+    expect(enterpriseWeb?.command).toContain("--api-origin http://127.0.0.1:8202");
   });
 
   it("still needs DATABASE_URL for the local run", async () => {

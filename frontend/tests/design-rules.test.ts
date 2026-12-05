@@ -56,10 +56,11 @@ const SIGNAL_ALLOWED_FILES = ["components/shell/app-sidebar.tsx"];
 /**
  * Signal Teal utilities allowed in one file only, never a hover or focus state. An active consent
  * is a high-signal state (`BRAND_GUIDELINES.md` §3: "verified consent"; `FRONTEND_GUIDELINES.md`
- * §3.C): its status badge, and nothing else in that file.
+ * §3.C): its status badge, shared by the privacy portal and the staff candidate pages, and nothing
+ * else in that file.
  */
 const SIGNAL_ALLOWED_UTILITIES: Record<string, readonly string[]> = {
-  "components/privacy/consent-card.tsx": ["bg-signal-subtle", "text-signal-foreground"],
+  "components/privacy/consent-status-badge.tsx": ["bg-signal-subtle", "text-signal-foreground"],
 };
 
 function isSignalUtility(utility: string): boolean {
@@ -194,6 +195,13 @@ const USER_CONTENT_FILES = [
   "src/components/business-units/active-unit-card.tsx",
   "src/components/business-units/business-unit-page.tsx",
   "src/components/business-units/business-units-page.tsx",
+  "src/components/candidates/candidate-name.tsx",
+  "src/components/candidates/candidate-page.tsx",
+  "src/components/candidates/candidates-page.tsx",
+  "src/components/candidates/consent-summary.tsx",
+  "src/components/candidates/privacy-register-page.tsx",
+  "src/components/candidates/privacy-request-status.tsx",
+  "src/components/candidates/review-resolution-dialog.tsx",
   "src/components/jobs/job-details.tsx",
   "src/components/jobs/job-editor.tsx",
   "src/components/jobs/job-location.tsx",
