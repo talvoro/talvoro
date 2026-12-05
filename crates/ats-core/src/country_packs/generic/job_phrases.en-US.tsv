@@ -172,22 +172,19 @@ generic.knockout.children	are you planning to have children
 generic.knockout.children	are you planning to have kids
 generic.knockout.children	do you want to have children
 generic.knockout.children	are you a parent
-generic.knockout.children	are you a mother
-generic.knockout.children	are you a father
 generic.knockout.marital_status	what is your marital status
 generic.knockout.marital_status	what's your marital status
 generic.knockout.marital_status	your marital status
 generic.knockout.marital_status	are you married
-generic.knockout.marital_status	are you single
+generic.knockout.marital_status	are you single or married
 generic.knockout.marital_status	are you divorced
 generic.knockout.marital_status	are you widowed
 generic.knockout.sex	what is your gender
 generic.knockout.sex	what's your gender
-generic.knockout.sex	your gender
-generic.knockout.sex	your gender identity
+generic.knockout.sex	what is your gender identity
+generic.knockout.sex	what's your gender identity
 generic.knockout.sex	what is your sex
 generic.knockout.sex	what's your sex
-generic.knockout.sex	your sex
 generic.knockout.sex	are you male
 generic.knockout.sex	are you female
 generic.knockout.sex	are you a male
@@ -202,19 +199,16 @@ generic.knockout.age	your age
 generic.knockout.age	what is your date of birth
 generic.knockout.age	what's your date of birth
 generic.knockout.age	your date of birth
-generic.knockout.age	date of birth
 generic.knockout.age	your birth date
 generic.knockout.age	your birthdate
 generic.knockout.age	when were you born
 generic.knockout.age	what year were you born
 generic.knockout.age	in what year were you born
 generic.knockout.age	your year of birth
-generic.knockout.age	year of birth
 generic.knockout.age_bound	are you over {number}
 generic.knockout.age_bound	are you under {number}
 generic.knockout.age_bound	are you older than {number}
 generic.knockout.age_bound	are you younger than {number}
-generic.knockout.age_bound	are you at least {number}
 generic.knockout.age_bound	are you aged {number}
 generic.knockout.age_bound	are you between {number} and {number}
 generic.knockout.age_bound	at least {number} years old
@@ -252,7 +246,6 @@ generic.knockout.religion	do you attend church
 generic.knockout.religion	which church do you attend
 generic.knockout.race	what is your race
 generic.knockout.race	what's your race
-generic.knockout.race	your race
 generic.knockout.race	what race are you
 generic.knockout.race	what is your ethnicity
 generic.knockout.race	what's your ethnicity
@@ -262,24 +255,16 @@ generic.knockout.race	your ethnic origin
 generic.knockout.race	what ethnicity are you
 generic.knockout.race	your skin color
 generic.knockout.race	your skin colour
-generic.knockout.race	are you white
-generic.knockout.race	are you black
-generic.knockout.race	are you hispanic
-generic.knockout.race	are you latino
-generic.knockout.race	are you asian
 generic.knockout.origin	where were you born
 generic.knockout.origin	were you born in
 generic.knockout.origin	where are you from
 generic.knockout.origin	where are you originally from
 generic.knockout.origin	what country are you from
 generic.knockout.origin	your place of birth
-generic.knockout.origin	place of birth
 generic.knockout.origin	your birthplace
 generic.knockout.origin	your country of birth
-generic.knockout.origin	country of birth
 generic.knockout.origin	your country of origin
 generic.knockout.origin	your national origin
-generic.knockout.origin	national origin
 generic.knockout.origin	your native country
 generic.knockout.nationality	what is your nationality
 generic.knockout.nationality	what's your nationality
@@ -302,7 +287,6 @@ generic.knockout.sexual_orientation	are you a lesbian
 generic.knockout.sexual_orientation	are you bisexual
 generic.knockout.sexual_orientation	are you homosexual
 generic.knockout.sexual_orientation	are you heterosexual
-generic.knockout.sexual_orientation	are you straight
 generic.knockout.disability	do you have a disability
 generic.knockout.disability	do you have any disability
 generic.knockout.disability	do you have any disabilities
@@ -315,5 +299,7 @@ generic.knockout.disability	do you have a health condition
 generic.knockout.disability	do you have any health conditions
 generic.knockout.disability	do you have a chronic illness
 generic.knockout.disability	do you have any chronic illness
-generic.knockout.disability	your medical history
+generic.knockout.disability	what is your medical history
+generic.knockout.disability	what's your medical history
+generic.knockout.disability	describe your medical history
 generic.knockout.disability	your health condition

@@ -151,7 +151,6 @@ generic.knockout.marital_status	qual é o seu estado civil
 generic.knockout.marital_status	qual o seu estado civil
 generic.knockout.marital_status	qual seu estado civil
 generic.knockout.marital_status	seu estado civil
-generic.knockout.marital_status	estado civil
 generic.knockout.marital_status	você é casado
 generic.knockout.marital_status	você é casada
 generic.knockout.marital_status	você é solteiro
@@ -167,12 +166,12 @@ generic.knockout.marital_status	é solteira
 generic.knockout.sex	qual é o seu sexo
 generic.knockout.sex	qual o seu sexo
 generic.knockout.sex	qual seu sexo
-generic.knockout.sex	seu sexo
 generic.knockout.sex	qual é o seu gênero
 generic.knockout.sex	qual o seu gênero
 generic.knockout.sex	qual seu gênero
-generic.knockout.sex	seu gênero
-generic.knockout.sex	identidade de gênero
+generic.knockout.sex	qual é a sua identidade de gênero
+generic.knockout.sex	qual a sua identidade de gênero
+generic.knockout.sex	qual sua identidade de gênero
 generic.knockout.sex	você é homem
 generic.knockout.sex	você é mulher
 generic.knockout.sex	você é transgênero
@@ -182,9 +181,8 @@ generic.knockout.age	qual é a sua idade
 generic.knockout.age	qual a sua idade
 generic.knockout.age	qual sua idade
 generic.knockout.age	sua idade
-generic.knockout.age	data de nascimento
 generic.knockout.age	sua data de nascimento
-generic.knockout.age	ano de nascimento
+generic.knockout.age	seu ano de nascimento
 generic.knockout.age	em que ano você nasceu
 generic.knockout.age	quando você nasceu
 generic.knockout.age_bound	tem {number} anos ou mais
@@ -230,7 +228,10 @@ generic.knockout.race	qual é a sua cor
 generic.knockout.race	qual a sua cor
 generic.knockout.race	qual sua cor
 generic.knockout.race	sua cor ou raça
-generic.knockout.race	cor da pele
+generic.knockout.race	qual é a cor da sua pele
+generic.knockout.race	qual a cor da sua pele
+generic.knockout.race	qual é a sua cor de pele
+generic.knockout.race	qual a sua cor de pele
 generic.knockout.race	sua etnia
 generic.knockout.race	qual é a sua etnia
 generic.knockout.race	você é negro
@@ -244,11 +245,10 @@ generic.knockout.origin	onde você nasceu
 generic.knockout.origin	onde nasceu
 generic.knockout.origin	em que país você nasceu
 generic.knockout.origin	de onde você é
-generic.knockout.origin	local de nascimento
 generic.knockout.origin	seu local de nascimento
-generic.knockout.origin	país de nascimento
 generic.knockout.origin	seu país de nascimento
-generic.knockout.origin	sua naturalidade
+generic.knockout.origin	qual a sua naturalidade
+generic.knockout.origin	qual sua naturalidade
 generic.knockout.origin	qual é a sua naturalidade
 generic.knockout.origin	seu país de origem
 generic.knockout.nationality	qual é a sua nacionalidade

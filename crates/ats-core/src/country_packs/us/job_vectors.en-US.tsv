@@ -16,6 +16,8 @@ generic.age.range	Toys for children 5 or younger.
 # Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. Every knockout rule of the pack has at least one; a rule of scope all may be expected too.
 us.knockout.disability	Do you have a disability?	knockout_question
 us.knockout.disability	Do you have any medical conditions?	knockout_question
+us.knockout.disability	What is your medical history?	knockout_question
 us.citizenship.requirement	Are you a US citizen?	knockout_question
 none	Are you legally authorized to work in the United States?	knockout_question
 none	Can you perform the essential functions of this job with or without reasonable accommodation?	knockout_question
+none	Have you used your medical history-taking skills in an emergency department?	knockout_question

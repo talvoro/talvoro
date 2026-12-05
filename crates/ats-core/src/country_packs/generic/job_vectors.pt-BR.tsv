@@ -89,10 +89,19 @@ none	Você possui carteira de motorista válida?	knockout_question
 none	Voce possui carteira de motorista valida?	knockout_question
 none	Você tem autorização para trabalhar no Brasil?	knockout_question
 none	Você tem pelo menos 5 anos de experiência com Rust?	knockout_question
-# Lawful knockout questions that start like a question about a protected characteristic (conflict of interest, nepotism, care of patients of either sex).
+# Lawful knockout questions that start like, or contain the start of, a question about a protected characteristic (conflict of interest, nepotism, care of patients of either sex, certifications, training, records work).
 none	Você exerce alguma outra atividade remunerada?	knockout_question
 none	Voce exerce alguma outra atividade remunerada?	knockout_question
 none	Você tem esposa, marido ou parente que trabalha na empresa?	knockout_question
 none	Voce tem esposa, marido ou parente que trabalha na empresa?	knockout_question
 none	Você tem namorado ou namorada que trabalha na empresa?	knockout_question
 none	Você faz cortes de cabelo para homem ou mulher?	knockout_question
+none	Você tem experiência em conferir documentos de estado civil?	knockout_question
+none	Voce tem experiencia em conferir documentos de estado civil?	knockout_question
+none	Você tem experiência com políticas de identidade de gênero?	knockout_question
+none	Voce tem experiencia com politicas de identidade de genero?	knockout_question
+none	Você tem experiência com maquiagem para todos os tons de cor da pele?	knockout_question
+none	Você tem experiência em cadastros com data de nascimento e local de nascimento?	knockout_question
+none	Você tem experiência com registros de país de nascimento e ano de nascimento?	knockout_question
+none	Você é faixa preta em Lean Seis Sigma?	knockout_question
+none	Você tem pelo menos 2 anos de aprendizagem como eletricista?	knockout_question
