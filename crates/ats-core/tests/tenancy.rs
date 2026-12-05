@@ -113,6 +113,7 @@ async fn every_tenant_table_has_forced_row_level_security_and_the_policy() {
             "job_openings",
             "jobs",
             "llm_credentials",
+            "object_deletions",
             "organizations",
             "password_reset_tokens",
             "portal_links",

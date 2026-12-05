@@ -810,8 +810,10 @@ fn purpose(raw: &str) -> Result<Purpose, ApiError> {
 /// (`409 notice-changed` otherwise); a `talent_pool` grant expires after the pack's talent pool
 /// validity. Granting a purpose that is already active under the same notice changes nothing and
 /// returns the existing receipt. `withdraw` takes effect at once; withdrawing a purpose that is
-/// not active changes nothing. Only the candidate can do this: no staff route writes consent.
-/// The request must carry `Origin` equal to the public origin.
+/// not active changes nothing. While the candidate's erasure is scheduled behind a legal hold, a
+/// grant is refused (`409 erasure-scheduled`) and a withdrawal still works. Only the candidate
+/// can do this: no staff route writes consent. The request must carry `Origin` equal to the
+/// public origin.
 #[utoipa::path(
     put,
     path = "/v1/portal/consents/{purpose}",
@@ -824,7 +826,7 @@ fn purpose(raw: &str) -> Result<Purpose, ApiError> {
         (status = 401, description = "Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not Found: no such purpose.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Notice Changed: the grant names a notice version or hash that is not the current one.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Notice Changed: the grant names a notice version or hash that is not the current one. Erasure Scheduled: a grant while the candidate's erasure is scheduled behind a legal hold.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 410, description = "Candidate Anonymized: the candidate's personal data was erased.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation Failed: a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
@@ -859,6 +861,7 @@ pub async fn put_portal_consent(
         ConsentError::NotFound => ApiError::Unauthenticated,
         ConsentError::CandidateAnonymized => ApiError::CandidateAnonymized,
         ConsentError::NoticeChanged => ApiError::NoticeChanged,
+        ConsentError::ErasureScheduled => ApiError::ErasureScheduled,
         ConsentError::Database(err) => err.into(),
     })?;
     let receipt = match outcome.record.clone() {

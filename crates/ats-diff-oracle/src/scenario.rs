@@ -919,6 +919,22 @@ pub async fn run(binary: &Binary) -> String {
         Request::default(),
     )
     .await;
+    let erasure = format!("/v1/business-units/{engineering}/candidates/{candidate_id}/erasure");
+    for title in [
+        "the owner erases the candidate",
+        "erasing the candidate again returns the same receipt",
+    ] {
+        let erased = run
+            .call(
+                title,
+                owner,
+                Method::POST,
+                &erasure,
+                Request::json(json!({ "confirm": true })),
+            )
+            .await;
+        assert_eq!(erased.status, 200, "{}", erased.body);
+    }
 
     // Stops the server.
     run.server = None;
