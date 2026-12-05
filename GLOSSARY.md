@@ -170,8 +170,11 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Parsed profile (`parsed_profile_json`)**: the structured positions, skills with time windows, location, and languages extracted from a resume.
 - **Skill window**: a period, in months, during which a candidate used a skill.
 - **Postal geocoder**: the trait that turns a country and postal code into coordinates for distance.
-- **Inbound email**: a resume sent to a jobs address and posted to Talvoro by the operator's mail relay, accepted only when the relay reports a DMARC-aligned sender.
-- **Resume document (of an application)**: the document an application is scored and explained from: the one a staff member selected, else the newest accepted resume that came with the application.
+- **Inbound email**: a resume sent to a jobs address and posted to Talvoro by the operator's mail relay, accepted from the relay only when it reports a DMARC-aligned sender.
+- **Inbound relay key**: the one API key of a business unit created with `inbound_email_relay`, the only caller whose `Authentication-Results` header Talvoro reads. A message posted by anyone else has no sender authentication.
+- **Eligible document**: a resume document that may be parsed, scored, and read by AI: accepted, and, for Fast Apply, sent by a confirmed submission.
+- **Resume document (of an application)**: the document an application is scored and explained from: the one a staff member selected, else the newest eligible resume that came with the application.
+- **Current evaluation**: a stored score whose scoring parse, match settings version, and criteria digest all equal the application's and the job's now. Any other stored score is read as pending.
 - **Scoring parse**: the latest succeeded parse of an application's resume document.
 - **Document review**: a staff member's accept or reject of a document mailed in for an existing candidate, which waits as `pending_review` until then.
 - **Match settings**: a job's weights of the three score components, its recency window, and its seniority level.
