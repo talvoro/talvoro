@@ -166,7 +166,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Job calibration**: anchoring a job's match score to 1 to 3 anonymized reference profiles, through criteria a recruiter approves.
 - **Reference profile**: a resume of a current high performer (`internal`) or a profile written for the job (`model`), attached to a job to calibrate it. It is never a candidate.
 - **Anonymization pipeline**: the deterministic rules that remove a reference profile's personal data before it is stored, embedded, or read by an AI.
-- **Redaction term**: a word the uploader gives to be removed from a reference profile, such as the person's name. It is never stored.
+- **Redaction term**: a word the uploader gives to be removed from a reference profile, such as the person's name. Required for every profile except a model profile attested to describe no real person. It is never stored.
 - **Anonymized text**: a reference profile's text after the anonymization pipeline and any manual redactions; the only form of a reference profile Talvoro keeps or sends to a provider.
 - **Placeholder**: the marker (`[name]`, `[contact]`, `[education]`, and so on) that replaces a removed span in anonymized text.
 - **Reference embeddings**: the embeddings of the skills and domains extracted from a reference profile.
