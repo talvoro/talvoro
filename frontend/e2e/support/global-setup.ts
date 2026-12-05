@@ -7,7 +7,7 @@
 
 import type { FullConfig } from "@playwright/test";
 
-import { accountFor, otherAccountFor } from "./accounts";
+import { accountFor, enterpriseAccountFor, otherAccountFor } from "./accounts";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
@@ -27,9 +27,14 @@ function apiCommand(args: readonly string[], input = ""): void {
 
 export default function globalSetup(config: FullConfig): void {
   apiCommand(["migrate"]);
-  // Two organizations per project: the scenarios' own, and another one for the isolation
-  // scenarios between organizations.
-  const accounts = config.projects.flatMap((project) => [accountFor(project.name), otherAccountFor(project.name)]);
+  // Three organizations per project: the scenarios' own, another one for the isolation scenarios
+  // between organizations, and one for the Enterprise Edition scenarios (`editions.ts`). One test
+  // database serves both editions, so the Community command line creates all three.
+  const accounts = config.projects.flatMap((project) => [
+    accountFor(project.name),
+    otherAccountFor(project.name),
+    enterpriseAccountFor(project.name),
+  ]);
   for (const account of accounts) {
     apiCommand(
       [

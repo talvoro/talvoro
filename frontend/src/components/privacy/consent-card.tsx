@@ -5,13 +5,11 @@ import { FileText } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { AuthNotice } from "@/components/auth/auth-card";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   type ConsentDecisionAction,
   type ConsentPurpose,
   type ConsentReceipt,
-  type ConsentStatus,
   decideConsent,
   endPortalSession,
   isNoticeChanged,
@@ -23,15 +21,9 @@ import {
   portalReceiptQueryKey,
 } from "@/lib/portal";
 
+import { ConsentStatusBadge } from "./consent-status-badge";
 import { NoticeText } from "./notice-text";
 import { MONO_CLASSES, USER_CONTENT, useFormatDate } from "./portal-format";
-
-const STATUS_CLASSES: Record<ConsentStatus, string> = {
-  active: "bg-signal-subtle text-signal-foreground border-transparent",
-  withdrawn: "border-border text-foreground",
-  expired: "border-border text-foreground",
-  none: "border-border text-muted-foreground",
-};
 
 /**
  * One consent purpose in the portal (spec §7.4, §9 S4 AC 2): its notice, its status, and one
@@ -126,14 +118,7 @@ export function ConsentCard({
           </h3>
           <p className="text-muted-foreground text-sm">{t(`privacy.purposes.${purpose}.summary`)}</p>
         </div>
-        <Badge
-          variant="outline"
-          className={STATUS_CLASSES[state.status]}
-          data-testid={`consent-status-${purpose}`}
-          data-status={state.status}
-        >
-          {t(`privacy.consents.status.${state.status}`)}
-        </Badge>
+        <ConsentStatusBadge status={state.status} testId={`consent-status-${purpose}`} />
       </header>
       <NoticeText
         text={notice.text}

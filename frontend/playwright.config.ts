@@ -1,6 +1,7 @@
 import { defineConfig, devices, type PlaywrightTestConfig } from "@playwright/test";
 
 import type { AppOptions } from "./e2e/support/app-test";
+import { e2ePorts, enterpriseAppOrigin } from "./e2e/support/editions";
 import { e2eTarget, REMOTE_TAG, REMOTE_VARIABLES } from "./e2e/support/target";
 
 const target = e2eTarget();
@@ -31,6 +32,35 @@ const browser = {
 } satisfies PlaywrightTestConfig<AppOptions>["use"];
 
 /**
+ * The environment of an E2E API server: one edition's listen port and the origin of the app it
+ * serves, with the run's test database (`DATABASE_URL`, inherited) and Mailpit.
+ */
+function apiEnvironment(listenPort: number, publicOrigin: string, smtpPort: string): Record<string, string> {
+  return {
+    TALVORO_LISTEN_ADDR: `127.0.0.1:${listenPort}`,
+    // One origin (ADR 0003 §3): the browser talks to the API through the static server, so
+    // the API's `PUBLIC_ORIGIN` is the app's origin, its `Origin` check runs for real, and the
+    // emailed links open the app under test.
+    PUBLIC_ORIGIN: publicOrigin,
+    // Plain SMTP to the local Mailpit (loopback only, so no TLS).
+    EMAIL_BACKEND: "smtp",
+    EMAIL_FROM: "Talvoro E2E <no-reply@talvoro.test>",
+    SMTP_HOST: "127.0.0.1",
+    SMTP_PORT: smtpPort,
+    SMTP_TLS: "none",
+    // The static server stands in for the deployment's reverse proxy, so the API reads the
+    // client address from `X-Forwarded-For`, as behind a real proxy. A scenario that asks for
+    // password reset emails sends its own address (`support/client-address.ts`), so the
+    // per-address limits (20 requests per hour, spec §7.4) hold for each scenario and never
+    // carry over between scenarios or runs.
+    TRUSTED_PROXY_CIDRS: "127.0.0.1/32,::1/128",
+    // A fixed test-only key (version 1, 32 bytes of 0x5a), so the AI provider settings can store
+    // a BYOK key (spec §7.9). It encrypts only the E2E test database's made-up keys.
+    SECRETS_ENCRYPTION_KEYS: `1:${Buffer.alloc(32, 0x5a).toString("base64")}`,
+  };
+}
+
+/**
  * Local (the default): the app shell asks the API's `/readyz` on every load and every app page needs
  * a session, so the scenarios run against a real API on a dedicated test database. The API applies
  * its migrations on start; `e2e/support/global-setup.ts` creates each project's organizations with
@@ -40,10 +70,11 @@ const browser = {
  * `MAILPIT_HTTP_PORT` by `e2e/support/mailpit.ts`), which must be running before the run starts.
  */
 function localConfig(): PlaywrightTestConfig<AppOptions> {
-  const port = Number(process.env.WEB_PORT ?? 4173);
+  const { webPort: port, apiPort, enterpriseWebPort, enterpriseApiPort } = e2ePorts();
   const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://127.0.0.1:${port}`;
-  const apiPort = Number(process.env.API_PORT ?? 8080);
   const apiOrigin = `http://127.0.0.1:${apiPort}`;
+  const enterpriseOrigin = enterpriseAppOrigin();
+  const enterpriseApiOrigin = `http://127.0.0.1:${enterpriseApiPort}`;
   if (!process.env.DATABASE_URL) {
     throw new Error("E2E needs DATABASE_URL: a dedicated test database for the API the app shell calls.");
   }
@@ -64,28 +95,7 @@ function localConfig(): PlaywrightTestConfig<AppOptions> {
         // The Community Edition API, built from this checkout. The first run compiles it.
         command: "cargo run --locked --quiet -p ats-api --no-default-features",
         cwd: "..",
-        env: {
-          TALVORO_LISTEN_ADDR: `127.0.0.1:${apiPort}`,
-          // One origin (ADR 0003 §3): the browser talks to the API through the static server, so
-          // the API's `PUBLIC_ORIGIN` is the app's origin, its `Origin` check runs for real, and the
-          // emailed links open the app under test.
-          PUBLIC_ORIGIN: new URL(baseURL).origin,
-          // Plain SMTP to the local Mailpit (loopback only, so no TLS).
-          EMAIL_BACKEND: "smtp",
-          EMAIL_FROM: "Talvoro E2E <no-reply@talvoro.test>",
-          SMTP_HOST: "127.0.0.1",
-          SMTP_PORT: smtpPort,
-          SMTP_TLS: "none",
-          // The static server stands in for the deployment's reverse proxy, so the API reads the
-          // client address from `X-Forwarded-For`, as behind a real proxy. A scenario that asks for
-          // password reset emails sends its own address (`support/client-address.ts`), so the
-          // per-address limits (20 requests per hour, spec §7.4) hold for each scenario and never
-          // carry over between scenarios or runs.
-          TRUSTED_PROXY_CIDRS: "127.0.0.1/32,::1/128",
-          // A fixed test-only key (version 1, 32 bytes of 0x5a), so the AI provider settings can store
-          // a BYOK key (spec §7.9). It encrypts only the E2E test database's made-up keys.
-          SECRETS_ENCRYPTION_KEYS: `1:${Buffer.alloc(32, 0x5a).toString("base64")}`,
-        },
+        env: apiEnvironment(apiPort, new URL(baseURL).origin, smtpPort),
         url: `${apiOrigin}/healthz`,
         timeout: 15 * 60_000,
         reuseExistingServer: false,
@@ -96,6 +106,27 @@ function localConfig(): PlaywrightTestConfig<AppOptions> {
         // paths are forwarded to the API, as a same-origin deployment does (`scripts/api-proxy.ts`).
         command: `node e2e/static-server.ts --port ${port} --host 127.0.0.1 --api-origin ${apiOrigin}`,
         url: baseURL,
+        reuseExistingServer: false,
+        stdout: "pipe",
+      },
+      {
+        // The Enterprise Edition API (`e2e/support/editions.ts`), on the same test database and
+        // the same Mailpit, for the scenarios that need an Enterprise extension. Both APIs apply
+        // the migrations on start; the migrator's database lock runs them one after the other.
+        // Started on every local run, so the gate always runs those scenarios. The first run
+        // compiles it.
+        command: "cargo run --locked --quiet -p ats-ee --features enterprise --bin talvoro-ee",
+        cwd: "..",
+        env: apiEnvironment(enterpriseApiPort, enterpriseOrigin, smtpPort),
+        url: `${enterpriseApiOrigin}/healthz`,
+        timeout: 15 * 60_000,
+        reuseExistingServer: false,
+        stdout: "pipe",
+      },
+      {
+        // The same built app, served with the Enterprise API behind it.
+        command: `node e2e/static-server.ts --port ${enterpriseWebPort} --host 127.0.0.1 --api-origin ${enterpriseApiOrigin}`,
+        url: enterpriseOrigin,
         reuseExistingServer: false,
         stdout: "pipe",
       },
