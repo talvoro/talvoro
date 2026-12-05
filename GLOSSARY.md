@@ -176,6 +176,8 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Identity mismatch**: the fields a submission sent that differ from the matched candidate's stored values, shown to staff.
 - **Duplicate hint**: another candidate of the unit that shares a submission's tax ID or phone, shown to staff; never merged or changed automatically.
 - **Application submission**: one public submission of the application form: its resume, answers, contact, identity checks, and pending consent choices.
+- **Confirming a submission**: the person's proof of control of the email address for one submission, from the confirmation link bound to it or in the privacy portal; it grants the submission's ticked consent purposes and starts its first-stage automations.
+- **Dropped submission**: a public submission that stores nothing because it went over the per-email limit or was a sixth to one application; staff see only a count per job.
 - **Candidate document**: a stored file about a candidate, such as a resume, kept per submission.
 - **Knockout flag**: the mark on an application with a disqualifying knockout answer; it never moves or rejects the application.
 - **Application source**: how an application arrived: `staff`, `career_site`, `job_board`, or `referral`.
