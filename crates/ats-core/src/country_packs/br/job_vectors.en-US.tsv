@@ -1,5 +1,5 @@
 # The br pack's test vectors in en-US (job requisitions spec §6.3). Source: the spec's minimum list, as of 2026-12-04.
-# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+# Columns: expected (a rule_id, or none), text, and an optional field (text or knockout_question; empty means text). Test data only: never part of rules_version.
 br.appearance.good_appearance	Good appearance required.
 br.sex.military_certificate	Military reservist certificate required.
 br.origin.nationality	Brazilians only.
@@ -7,3 +7,8 @@ generic.sex.preference	Men only.
 none	Must be at least 18 years old.
 none	Salesman of the year award.
 none	The appearance of the reports.
+# Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. The pack adds no knockout rule: the baseline's apply, and so do the pack's rules of scope all.
+generic.knockout.disability	Do you have a disability?	knockout_question
+generic.knockout.nationality	What is your nationality?	knockout_question
+br.sex.military_certificate	Do you have a reservist certificate?	knockout_question
+none	Do you have the right to work in Brazil?	knockout_question
