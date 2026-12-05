@@ -1373,6 +1373,7 @@
       "withdraw": "Withdraw consent",
       "withdrawing": "Withdrawing…",
       "noticeChanged": "This notice changed since you opened the page. We loaded the current version: read it, then grant your consent again.",
+      "erasureScheduled": "You asked us to erase your data. A legal hold delays the erasure, and until it runs you cannot give consent. You can still withdraw it.",
       "failed": "We could not save your decision. Try again.",
       "status": {
         "active": "Granted",

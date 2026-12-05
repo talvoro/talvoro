@@ -90,6 +90,18 @@ DATABASE_URL=postgres://talvoro_api:…@db.example.com/talvoro
 TALVORO_MIGRATE_ON_START=false
 ```
 
+Erasure and the retention sweeper (consent and privacy spec §7.6, §7.8) only insert into the
+append-only tables: they write `withdrawn` and `expired` consent rows and audit rows, and never
+change or delete one. They need no privilege beyond the ones above.
+
+## Connections
+
+One API process opens two connection pools with the same `DATABASE_URL`: the API's own, of
+`TALVORO_DB_MAX_CONNECTIONS` (default 10), and the job workers', of 24. The workers hold 14 of
+theirs while idle (each job's notification listeners, and each scheduled job's scheduler), so
+they have their own pool and never take a connection the API's requests need. Size the
+server's `max_connections` for 34 connections per API process, plus your other clients.
+
 ## Checking an install
 
 Connected as the API role, this query must return no rows:

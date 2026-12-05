@@ -64,6 +64,7 @@ Everything in §4 of the shared core spec and §4 of the multi-tenant spec appli
 | :--- | :--- | :--- |
 | `consent-required` | 409 | An AI operation needs a purpose the candidate has not actively consented to. The body names the `purpose`, never the candidate's data. |
 | `notice-changed` | 409 | A consent grant names a notice version or hash that is no longer current. |
+| `erasure-scheduled` | 409 | A consent grant while the candidate's erasure is `scheduled` behind a legal hold (§7.6). A withdrawal is never refused for it. |
 | `recent-sign-in-required` | 403 | A portal erasure request comes from a portal session created more than 15 minutes ago. |
 | `candidate-anonymized` | 410 | A write or a portal sign-in targets an anonymized candidate. |
 
@@ -187,7 +188,7 @@ Erasure deletes the candidate's payloads. The chained rows stay unchanged and st
 | `resolution` | text, nullable | `confirmed`, `changed`, or `not_applicable` for review requests. |
 | `response` | text, nullable | Staff's answer to the candidate, 1 to 4,000 characters. Erased by anonymization. |
 | `resolved_by` | uuid, nullable | The user who resolved it. |
-| `requested_by` | text | `candidate` or `staff`. |
+| `requested_by` | text | `candidate`, `staff`, or `system` (the retention sweeper's erasure of a candidate whose retention ended, S7). |
 | `due_at` | timestamptz | Creation time plus the effective profile's deadline for that right (§6.2). |
 | `execute_after` | timestamptz, nullable | For `scheduled` erasures: the end of the legal hold. |
 | `created_at`, `completed_at` | timestamptz | |
@@ -338,7 +339,7 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
 
 | Operation | Request | Success | Errors |
 | :--- | :--- | :--- | :--- |
-| `PUT /v1/portal/consents/{purpose}` | `{ action: "grant" \| "withdraw", notice_version, notice_sha256 }` | `200` the consent state and receipt | `409 notice-changed`, `403 csrf-rejected`, `401` |
+| `PUT /v1/portal/consents/{purpose}` | `{ action: "grant" \| "withdraw", notice_version, notice_sha256 }` | `200` the consent state and receipt | `409 notice-changed`, `409 erasure-scheduled`, `403 csrf-rejected`, `401` |
 | `GET /v1/portal/consents/receipts/{consent_id}` | — | `200` receipt | `404` |
 
 - **Grant** writes a `granted` row with the notice the candidate saw and the session's evidence; for `talent_pool` it sets `expires_at`. Granting an already active purpose with the current notice is idempotent (no new row) and returns the existing receipt.
@@ -370,7 +371,7 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
 | `POST /v1/business-units/{bu}/candidates/{id}/erasure` | `privacy.manage` (users only, never an API key) | `{ confirm: true }` | same | `404`, `410` |
 
 - **Without a legal hold**, erasure is one atomic operation: every PII column of the candidate becomes null, free text in their requests is removed, the candidate's AI audit payloads are deleted (the chained rows stay), the candidate's stored objects are queued for hard deletion in the same transaction (the `object_deletions` outbox; the job deletes them with `ObjectStore::delete_permanently` after the commit, see below), active consents are withdrawn, and every portal session and link of the candidate is deleted. The response carries the erasure receipt (`request_id`, `erased_at`), which the portal shows so the candidate can keep it; no email is sent afterwards, because the address is gone.
-- **Under a legal hold** (`last_activity_at + legal_hold_days` is in the future), the request is `scheduled` with `execute_after` set to the end of the hold. Every consent is withdrawn at once, so no AI processing happens during the hold; the sweeper erases on the date (§7.8). The portal shows the date.
+- **Under a legal hold** (`last_activity_at + legal_hold_days` is in the future), the request is `scheduled` with `execute_after` set to the end of the hold. Every consent is withdrawn at once, so no AI processing happens during the hold: until the erasure runs, a grant is refused (`409 erasure-scheduled`) and the consent guard (§7.2) treats every purpose as not consented. The sweeper erases on the date (§7.8). The portal shows the date.
 - **Idempotent.** Erasing an anonymized candidate returns the original receipt. A portal erasure and the sweeper racing on one candidate produce one anonymization.
 - **How (ADR 0004 §7).** A `CandidateDataProvider` registry in `ats-core` lists, per module, the tables that hold candidate data and how to export and erase them; a schema test fails when a table with a `candidate_id` column is not claimed (only `privacy_consents` is exempt). Erasure is one transaction: lock the candidate row (an anonymized candidate returns the original receipt), call every provider's erase, write the withdrawals, insert one `object_deletions` row per object, enqueue `privacy.delete_objects` in the same transaction, complete the request, write `erasure.completed`, commit. The job payload is `{ organization_id, erasure_request_id }`; it deletes each object (a missing object counts as done) and then its row, and Underway retries failures.
 - Stored objects may exist for the seconds until that job runs; the receipt is issued at the commit, because Talvoro no longer reads the data from then on.
