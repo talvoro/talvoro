@@ -76,6 +76,8 @@ test.describe("Candidate PII masking (Enterprise)", () => {
       const row = page.getByTestId(`candidate-row-${candidateId}`);
       await expect(row.getByTestId("candidate-row-name")).toHaveText(shortName);
       await expect(row.getByTestId("candidate-row-name")).toHaveAttribute("data-masked", "true");
+      // The tooltip shows the masked name too, never the full one.
+      await expect(row.getByTestId("candidate-row-link")).toHaveAttribute("title", shortName);
       await expect(row.getByTestId("candidate-row-email")).toHaveText(app.t("candidates.masked"));
       await expect(row.getByTestId("candidate-row-email")).toHaveAttribute("data-masked", "true");
       await expect(row.getByTestId("candidate-row-consent-ai_scoring-status")).toHaveText(

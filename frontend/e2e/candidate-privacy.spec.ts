@@ -210,6 +210,8 @@ test.describe("Staff candidate and privacy pages", () => {
         await page.getByTestId("candidate-back").click();
         const row = page.getByTestId(`candidate-row-${candidateId}`);
         await expect(row.getByTestId("candidate-row-name")).toHaveText(fullName);
+        // The name cell truncates; its link carries the whole name as a tooltip.
+        await expect(row.getByTestId("candidate-row-link")).toHaveAttribute("title", fullName);
         await expect(row.getByTestId("candidate-row-email")).toHaveText(email);
         await expect(row.getByTestId("candidate-row-consent-ai_scoring-status")).toHaveText(
           app.t("privacy.consents.status.active"),

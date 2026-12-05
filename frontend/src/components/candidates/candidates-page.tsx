@@ -109,6 +109,8 @@ function CandidateRow({ candidate }: { candidate: Candidate }) {
           to="/candidates/$candidateId"
           params={{ candidateId: candidate.id }}
           className="text-foreground block truncate font-medium underline-offset-4 hover:underline"
+          // The cell truncates long names; the title shows the whole name on hover (FRONTEND_GUIDELINES §3.A).
+          title={candidate.full_name ?? undefined}
           data-testid="candidate-row-link"
         >
           <CandidateName candidate={candidate} testId="candidate-row-name" />
