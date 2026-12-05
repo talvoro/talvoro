@@ -1,0 +1,492 @@
+# Kanban Pipeline, Stage-Entry Automations, and Blind Scorecards
+
+- **Status:** Draft (revision 1). Slices S1 to S5 are ready to file once this spec is merged. S1 builds on ATS-003 S3 (open jobs and `jobs::accepts_applications`, not yet on `main`, §11.4). S1, S2, and S3 build on the architecture decisions A1 to A5 (§11.2), which the CTO answers in an ADR before each slice's own code starts.
+- **Edition:** Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`) for every requirement (§8). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
+- **Epic:** ATS-004. Depends on ATS-003 (`docs/specs/job-requisitions.md`, ADR 0005), ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADR 0004), ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003), and ATS-000 (`docs/specs/shared-core-infrastructure.md`).
+
+## 1. Why
+
+Once a job is open, the hiring team's daily work is moving people through it: who is new, who is waiting for an interview, who needs an answer. A recruiter needs to see the whole pipeline at a glance and move a candidate with one gesture, from a mouse or a keyboard, without waiting for the server. Each move must be recorded, so the history of every application is reliable, and the follow-up that a stage calls for (an email to the candidate, a note to the hiring manager) must happen once and only if the move really happened.
+
+Interview feedback has a second, quieter problem: anchoring. An interviewer who reads a colleague's "strong no" before writing their own evaluation tends to agree with it, and the panel stops being independent. Talvoro makes the evaluation blind by rule, not by convention: an interviewer cannot read the other evaluations of a stage until they have submitted their own, and the API, not the page, enforces it.
+
+This epic delivers:
+
+- a per-job **pipeline** of ordered **stages**, customizable by the hiring team, with stable ordering by fractional index;
+- **applications** that link a candidate to a job, and **stage moves**, single and bulk, that record their history and enqueue the stage's automations in one database transaction;
+- **stage-entry automations** that email the candidate or notify team members, run by the worker once per move, never twice for one run, and never when the move rolled back;
+- **blind scorecards**: per-stage templates, a panel of interviewers per application and stage, and a visibility rule that hides peer evaluations until the reader has submitted their own;
+- a keyboard-accessible **Kanban board** with optimistic moves, and a **scorecard drawer**.
+
+## 2. Scope
+
+The epic's acceptance criteria (the epics pack) and nothing more. Anything beyond them is in §12, Phase 2.
+
+1. **Pipeline stages (CE).** `pipeline_stages`, one ordered set per job, created with the job; adding, renaming, reordering, and archiving stages; the fractional index that orders them.
+2. **Applications (CE).** A minimal `applications` table: a candidate in a job, its current stage, and how it got there. Staff add an existing or a new candidate to an `open` job. ATS-005 extends this record with the public application form; it does not create another one.
+3. **Stage moves (CE).** `POST …/applications/{application_id}/move-stage` and a bulk move, which in one transaction change the stage, append `stage_transitions`, and enqueue the stage-entry automations.
+4. **Stage-entry automations (CE).** `entry_automations_json` on each stage, two automation types (`send_candidate_email`, `notify_users`), an Underway job per move, and a run record per automation.
+5. **Blind scorecards (CE).** `scorecard_templates` per stage, `scorecard_submissions` per interviewer, the panel, and the blind-review visibility rule, enforced in `ats-core`.
+6. **Frontend (CE).** The Kanban board (`@dnd-kit` with keyboard support, TanStack Query optimistic updates), the stage settings with the automation editor, the application drawer with its history, the scorecard drawer (`shadcn/ui` `Sheet`), and the interviewer's scorecard list, in `en-US` and `pt-BR`, Light and Dark.
+
+## 3. Out of scope
+
+- **The public application form, resumes, knockout answers, and deduplication (ATS-005).** This epic adds applications made by staff only. ATS-005 adds its own `source` values and intake path on the same table and follows the same `accepts_applications` contract (§7.3).
+- **Interview scheduling and calendars (ATS-012).** A panel here is a list of people asked for a scorecard; it has no time slot.
+- **AI scoring, matching, and explainability (ATS-006+018+019).** Nothing in this epic calls the LLM gateway or reads candidate data for AI.
+- **Automatic rejection of any kind.** No automation moves an application, and no automation type exists that could; a stage move is always a person's or an API client's explicit request (positioning: integrity signals never auto-reject, ATS-021).
+- **Filling openings from the pipeline.** Moving an application into the `hired` stage does not fill a job opening; a person fills it as in ATS-003 §7.5, and ATS-015 fills it when an offer is accepted.
+- **Offers (ATS-015), dashboards and funnel reports (ATS-016).** `stage_transitions` is the history they will read.
+- Everything listed in §12 (Phase 2).
+
+## 4. Conventions for every slice
+
+Everything in §4 of the shared core spec, the multi-tenant spec, the consent and privacy spec, and the job requisitions spec applies: typed configuration, no PII in logs, the injectable clock, no `sleep`, tenant-owned tables under forced row-level security with the schema test, `TenantTx` only through `AuthContext`, the cross-tenant proptest extended in every slice that adds a tenant table or an operation, `404` for another organization's IDs, and `403` inside the caller's organization. In addition:
+
+- **Typed IDs.** `PipelineStageId`, `ApplicationId`, `StageTransitionId`, `StageAutomationRunId`, `ScorecardTemplateId`, and `ScorecardSubmissionId` are distinct newtypes over UUID.
+- **Business-unit-owned.** Stages, applications, and scorecards belong to the job's business unit and live under `/v1/business-units/{business_unit_id}/…`. The epics pack writes the move route as `/api/v1/applications/{id}/move-stage`; Talvoro's convention (multi-tenant spec §7, job requisitions spec §4) puts it at `/v1/business-units/{bu}/applications/{application_id}/move-stage`. Repository functions take `(&mut TenantTx, BusinessUnitId, …)` and filter on both columns (REL-01).
+- **One lock order.** Every write that touches a candidate's application locks the candidate row first (ADR 0004 §1), then the application rows in ascending ID order. The exact order with stages and jobs is A3 (§11.2).
+- **Hiring events are candidate activity.** Creating an application, moving it, and submitting a scorecard set the candidate's `last_activity_at` to the operation's time and recompute `retention_until` (consent and privacy spec §5.1, §6.4), so a candidate in an active process is not anonymized by the retention sweeper mid-process. An anonymized candidate's activity is not changed.
+- **Staff free text** (email templates, notification messages, scorecard notes) never appears in logs, metric labels, Problem Details, `audit_logs` details, or job payloads.
+- **Default stage names are not stored as text.** A stage created by default has a `default_key` and a null `name`; the frontend shows the translated label of its key, and a person who renames it sets `name`. So no Portuguese text is written by `ats-core` (`CLAUDE.md` §1). Server-side text that must name a stage (the internal notification email, the candidate export) uses `name`, else the `en-US` label of its key.
+- **JSON columns** (`entry_automations_json`, `attributes`, `ratings`, `automation_json`) are typed in Rust, with `#[serde(default)]` on every optional member (REL-02) and unknown members rejected on write.
+- **Problem types added by this epic** (RFC 7807, as in shared core §5.3):
+
+| Type slug | Status | When |
+| :--- | :--- | :--- |
+| `stage-conflict` | 409 | A move's `from_stage_id` is not the application's current stage (another person moved it first). `detail` names nothing but the conflict; the body carries `current_stage_id` for each conflicting application. |
+| `pipeline-conflict` | 409 | A stage change breaks a pipeline rule: archiving a stage that holds applications, archiving the `hired` or `rejected` stage, the 21st active stage, a move to an archived stage. `detail` names the rule. |
+| `application-exists` | 409 | The candidate already has an application to this job. The body carries the existing `application_id`. |
+| `not-a-panelist` | 403 | Submitting a scorecard for an application and stage where the caller is not on the panel. |
+| `scorecard-already-submitted` | 409 | A second submission by the same panelist for the same application and stage. |
+
+- **Existing types reused:** `validation-failed`, `forbidden`, `not-found`, `job-state-conflict` (adding an application to a job that is not `open`), `candidate-anonymized` (adding, paneling, or scoring an anonymized candidate), `csrf-rejected`.
+
+## 5. Data model
+
+Column lists are the product contract. The ADR may add technical columns.
+
+### 5.1 `pipeline_stages` (CE, S1)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id` | uuid | Foreign keys; row-level security. |
+| `job_id` | uuid | Composite foreign key `(organization_id, business_unit_id, job_id)` to `jobs`. |
+| `category` | text | `active`, `hired`, or `rejected`. |
+| `default_key` | text, nullable | `applied`, `screening`, `interview`, `offer`, `hired`, or `rejected` for a stage created by default; null for a stage a person added. |
+| `name` | text, nullable | 1 to 60 characters after trimming. Null only while `default_key` is set (a `CHECK`). |
+| `position` | text | The fractional index key (§6), `COLLATE "C"`. Unique per job among stages that are not archived. Ordered only within the `active` category. |
+| `entry_automations_json` | jsonb | `[ Automation ]`, 0 to 5 (§7.4). Default `[]`. |
+| `archived_at` | timestamptz, nullable | An archived stage receives no move and is hidden from the board; its history stays. |
+| `created_at`, `updated_at` | timestamptz | |
+
+**Default pipeline.** Every job gets six stages in the transaction that creates it: `applied`, `screening`, `interview`, `offer` (category `active`, in that order), `hired` (category `hired`), and `rejected` (category `rejected`). S1's migration adds the same six stages to every job that exists when it runs.
+
+**Rules.** A job has 1 to 20 stages of category `active` that are not archived, exactly one `hired` stage, and exactly one `rejected` stage. The `hired` and `rejected` stages can be renamed and given automations, but never archived or reordered; the board always shows them after the active stages, `hired` first. A stage that holds an application cannot be archived (`409 pipeline-conflict`). Stage changes are allowed in every job status except `closed` and `filled`, where they get `409 job-state-conflict`.
+
+### 5.2 `applications` (CE, S1)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id` | uuid | Foreign keys; row-level security. |
+| `job_id` | uuid | Composite foreign key to `jobs`. |
+| `candidate_id` | uuid | Composite foreign key `(organization_id, business_unit_id, candidate_id)` to `candidates`: a candidate applies only to jobs of their own unit. Never cascades a delete (consent and privacy spec §5.8). |
+| `current_stage_id` | uuid | Composite foreign key to `pipeline_stages` of the same job. |
+| `stage_entered_at` | timestamptz | When the application entered its current stage. |
+| `source` | text | `staff` in this epic. ATS-005 adds its values. |
+| `created_by` | jsonb | The principal, `{ kind: "user" \| "api_key", id }`, as in `jobs.created_by`. |
+| `created_at`, `updated_at` | timestamptz | |
+
+One application per (job, candidate): a unique index; a second one gets `409 application-exists`.
+
+### 5.3 `stage_transitions` (CE, S1, append-only)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `job_id`, `application_id` | uuid | Foreign keys; row-level security. |
+| `from_stage_id` | uuid, nullable | Null for the transition that creates the application. |
+| `to_stage_id` | uuid | |
+| `moved_by` | jsonb | The principal, `{ kind, id }`. |
+| `bulk_move_id` | uuid, nullable | Shared by every transition of one bulk move. |
+| `moved_at` | timestamptz | |
+
+Append-only like `audit_logs` (consent and privacy spec §5.5, ADR 0004 §3): the existing `talvoro_append_only()` triggers refuse `UPDATE`, `DELETE`, and `TRUNCATE` with SQLSTATE `55000`, and the migration revokes those privileges. It holds no PII, so erasure keeps it whole.
+
+### 5.4 `stage_automation_runs` (CE, S2)
+
+One row per automation of a stage, per transition into that stage, written in the move's transaction.
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. Also the email idempotency key (§7.5). |
+| `organization_id`, `business_unit_id`, `application_id`, `transition_id` | uuid | Foreign keys; row-level security. |
+| `automation_id` | uuid | The automation's `id` in `entry_automations_json`. |
+| `automation_json` | jsonb | A copy of the automation as it was at the move, so a later edit never changes a queued run. |
+| `status` | text | `pending`, `succeeded`, `skipped`, or `failed`. |
+| `outcome_code` | text, nullable | Why a run was skipped or failed: `stage_left`, `candidate_anonymized`, `no_email`, `no_recipient`, `send_failed`. Never a provider's error text. |
+| `attempts` | integer | Send attempts so far. |
+| `created_at` | timestamptz | |
+| `completed_at` | timestamptz, nullable | Set when `status` leaves `pending`. |
+
+### 5.5 `scorecard_templates` (CE, S3)
+
+At most one per stage. A stage without one collects no scorecards.
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `job_id` | uuid | Foreign keys; row-level security. |
+| `stage_id` | uuid | Unique. Composite foreign key to `pipeline_stages` of the same job. |
+| `attributes` | jsonb | `[ { id, name, description, criterion_id } ]`, 1 to 20, with the limits of the job's `scorecard_template` (job requisitions spec §5.1). `criterion_id` is null or a criterion of the job. |
+| `created_at`, `updated_at` | timestamptz | |
+
+The editor offers "Copy from the job's scorecard template", which fills `attributes` from `jobs.scorecard_template`; the API copies nothing by itself.
+
+### 5.6 `scorecard_submissions` (CE, S3)
+
+One row per panelist per application and stage. The row exists from the moment the person is put on the panel (`requested`), so the panel and the submissions are one table.
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `job_id`, `application_id`, `stage_id` | uuid | Foreign keys; row-level security. |
+| `interviewer_user_id` | uuid | Composite foreign key to `users`. Unique per (application, stage). |
+| `status` | text | `requested` or `submitted`. |
+| `template_snapshot` | jsonb, nullable | The template's attributes at submission, so a later template edit never changes what an evaluation meant. |
+| `ratings` | jsonb, nullable | `[ { attribute_id, rating, note } ]`: one entry per snapshot attribute; `rating` is `strong_no`, `no`, `yes`, `strong_yes`, or null (not assessed); `note` at most 1,000 characters. |
+| `recommendation` | text, nullable | `strong_no`, `no`, `yes`, or `strong_yes`. Required to submit. |
+| `notes` | text, nullable | At most 10,000 characters. Staff free text (§4). |
+| `requested_by` | jsonb | The principal that put this person on the panel. |
+| `requested_at` | timestamptz | |
+| `submitted_at` | timestamptz, nullable | Set exactly when `status` is `submitted` (a `CHECK`), together with `template_snapshot`, `ratings`, and `recommendation`. |
+
+**Final once submitted (P4).** No operation changes a `submitted` row, and a panel change never removes one.
+
+## 6. Fractional indexing (CE, S1)
+
+Stages are ordered by a string key, so a reorder writes one row, never a renumbering of every stage.
+
+- **Keys.** Non-empty strings over the 62 characters `0-9A-Za-z`, compared byte by byte (PostgreSQL `COLLATE "C"`), that do not end in `0`. A key that ends in `0` is never produced, so there is always a key between any two keys.
+- **`ats_core::pipeline::position::key_between(before: Option<&Key>, after: Option<&Key>) -> Result<Key, PositionError>`** is pure. With both bounds, it returns a key strictly between them; with one, a key strictly before or after it; with none, a fixed first key. It fails only when `before >= after`.
+- **Placement in the API.** A client never sends a key. It sends `after_stage_id` (null for the first place), and the server computes the key between that stage and the next active stage in the same transaction, with the job's stage writes serialized (A1).
+- **Rebalancing.** When a new key would be longer than 32 characters, the server instead rewrites the keys of every active stage of the job, evenly spaced and in the same order, in the same transaction. The order never changes; only keys do.
+- **Properties** (the S1 proptest):
+  - for every pair of valid keys `a < b`, `key_between(a, b)` is valid and `a < k < b`; `key_between(None, b) < b`; `key_between(a, None) > a`;
+  - for every sequence of up to 200 stage operations (insert after any stage or first, move any stage after any stage or first, archive any stage), the order by key equals the order of a reference list, keys of active stages are unique, and every key is valid and at most 32 characters long;
+  - 1,000 inserts at the same place keep the order and the 32-character limit (rebalancing happens and is invisible in the order);
+  - the result is deterministic.
+
+## 7. Contracts
+
+### 7.1 Permissions (amends the multi-tenant spec §6.2)
+
+| Permission | Scope | Granted to |
+| :--- | :--- | :--- |
+| `applications.read` | unit | **new:** owner, admin, recruiter, hiring_manager, client_reviewer (masked, §8). Reads the board, applications, and their history. |
+| `applications.manage` | unit | **new:** owner, admin, recruiter, hiring_manager. Adds candidates to jobs, moves applications, and sets panels. |
+| `scorecards.read_all` | unit | **new:** owner, admin, recruiter, hiring_manager; users only, never an API key. Reads every submitted scorecard of the unit, except where the blind rule locks the reader as a panelist (§7.7). |
+| `jobs.manage` | unit | unchanged grants. Now also edits a job's stages, automations, and scorecard templates. |
+| `interviews.feedback.write` | unit | unchanged grants. A user with it may be put on a panel and submit their own scorecard; it never reads anyone else's. Users only: an API key never submits a scorecard. |
+
+S1 adds `applications.read` and `applications.manage`; S3 adds `scorecards.read_all`. Each slice updates the role matrix in `ats-core`, the multi-tenant spec's §6.2 table, `GET /v1/roles`, and its snapshot. An organization-wide `admin` API key gets `applications.read` and `applications.manage`, never `scorecards.read_all` (the permission-matrix property test asserts it).
+
+### 7.2 Pipeline stages (CE, S1)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET …/jobs/{job_id}/stages` | `jobs.read` | `?include_archived=true` | `200 { items }` in board order | `404` |
+| `POST …/jobs/{job_id}/stages` | `jobs.manage` | `{ name, after_stage_id? }` | `201` stage (category `active`) | `409 pipeline-conflict` (21st active stage), `409 job-state-conflict`, `422` |
+| `PATCH …/jobs/{job_id}/stages/{stage_id}` | `jobs.manage` | `{ name?, after_stage_id?, entry_automations? }` | `200` stage | `409 pipeline-conflict` (reordering `hired` or `rejected`), `409 job-state-conflict`, `422` |
+| `POST …/jobs/{job_id}/stages/{stage_id}/archive` | `jobs.manage` | — | `200` stage | `409 pipeline-conflict` (holds applications; `hired` or `rejected`; last active stage) |
+
+- `…` is `/v1/business-units/{business_unit_id}`.
+- The stage response is `{ id, job_id, category, default_key, name, position, entry_automations, has_scorecard_template, archived_at, created_at, updated_at }`. `entry_automations` is validated per §7.4 from S1, so the stage settings page can be built against S1; S2 makes them run.
+- Setting `name` to null on a default stage restores its translated label; on a stage without `default_key` it gets `422`.
+- `audit_logs`: `pipeline.stage_created`, `pipeline.stage_updated` (with the names of the changed fields, never their values), `pipeline.stage_archived`, with `subject: { kind: "job", id }` and the stage ID.
+
+### 7.3 Applications and the board (CE, S1)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST …/jobs/{job_id}/applications` | `applications.manage` | `{ candidate_id }` | `201` application, in the first active stage | `409 application-exists`, `409 job-state-conflict` (job not `open`), `410 candidate-anonymized`, `404` (candidate of another unit) |
+| `GET …/jobs/{job_id}/pipeline` | `applications.read` | `?limit_per_stage` (max 100, default 50) | `200 { job: { id, title, status }, stages: [ { stage, application_count, items, next_cursor } ] }` | `404` |
+| `GET …/jobs/{job_id}/applications` | `applications.read` | `?stage_id&cursor&limit` (max 100, default 50) | `200 { items, next_cursor }` | `404` |
+| `GET …/applications/{application_id}` | `applications.read` | — | `200` application with `history` | `404` |
+| `GET …/candidates/{candidate_id}/applications` | `applications.read` | — | `200 { items }` | `404` |
+
+- **Intake contract (ADR 0005 §1).** Creating an application locks the job row `FOR SHARE` in the transaction that stores it, reads the status under that lock, and calls `jobs::accepts_applications`; a job that is not `open` gets `409 job-state-conflict`. The candidate row is locked first (§4). The creation writes a `stage_transitions` row with a null `from_stage_id` and enqueues the first stage's automations like any move (S2).
+- **Cards** (`items`) are `{ id, job_id, candidate: { id, full_name, email, anonymized }, stage_id, stage_entered_at, created_at, scorecards: { requested, submitted } }`, ordered by `stage_entered_at`, oldest first. Candidate fields pass through `PiiMasker` (§8). `scorecards` holds counts only, never a rating or a recommendation (§7.7). An anonymized candidate's card shows `anonymized: true` and null PII.
+- **The application response** adds `history: [ { id, from_stage_id, to_stage_id, moved_by, moved_at, bulk_move_id } ]`, newest first, and, from S2, `automation_runs: [ { id, transition_id, automation_id, type, status, outcome_code, completed_at } ]`.
+- An application's job and candidate never change. There is no `DELETE`: an application leaves the process by moving to the `rejected` stage.
+- `audit_logs`: `application.created` with `subject: { kind: "candidate", id }` and the application and job IDs.
+
+### 7.4 Stage moves (CE, S1; automations S2)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST …/applications/{application_id}/move-stage` | `applications.manage` | `{ from_stage_id, to_stage_id }` | `200` application | `409 stage-conflict`, `409 pipeline-conflict` (archived target), `422` (target of another job; `from_stage_id = to_stage_id`) |
+| `POST …/jobs/{job_id}/applications/move-stage` | `applications.manage` | `{ to_stage_id, items: [ { application_id, from_stage_id } ] }`, 1 to 100 items | `200 { bulk_move_id, items }` | the same, plus `422` (an application of another job, a duplicate item) |
+
+- **One transaction (the epic's core rule).** A move locks the candidate, then the application, checks that `current_stage_id` equals `from_stage_id`, sets `current_stage_id` and `stage_entered_at`, appends one `stage_transitions` row, updates the candidate's activity (§4), writes one `stage_automation_runs` row per automation of the target stage, and enqueues the Underway job `pipeline.stage_entry` for the transition with `enqueue_using` on the same transaction (A2). It commits all of these or none: a move that fails or rolls back leaves no transition, no run, and no queued job, and a committed move always has its job queued.
+- **Optimistic concurrency.** `from_stage_id` is the stage the client saw. If another person moved the application first, the move gets `409 stage-conflict` with the application's `current_stage_id`, and nothing changes. Of two concurrent moves of one application from the same stage, exactly one succeeds (test).
+- **Bulk moves are all or nothing.** Every item must belong to the job in the path. The server locks the candidates and then the applications in ascending ID order (A3), checks every `from_stage_id`, and either moves them all, with one `bulk_move_id`, or moves none and answers `409 stage-conflict` listing every stale item with its `current_stage_id`. Items already in `to_stage_id` are stale like any other.
+- Moves are allowed in every job status, so a team can still reject the remaining candidates of a `filled` or `closed` job. A move to an archived stage gets `409 pipeline-conflict`.
+- `audit_logs`: `application.stage_moved` per application, with `subject: { kind: "candidate", id }` and the application, job, stage, and bulk move IDs.
+
+### 7.5 Stage-entry automations (CE, S2)
+
+An `Automation` is one of:
+
+| `type` | Members | Effect |
+| :--- | :--- | :--- |
+| `send_candidate_email` | `id`, `subject` (1 to 200 characters), `body` (1 to 5,000 characters, plain text) | One email to the candidate's address. |
+| `notify_users` | `id`, `user_ids` (1 to 20), `message` (optional, at most 1,000 characters) | One email per listed user who can read the application, naming the candidate, the job, and the stage, with a link to the application in the app. |
+
+- `id` is a UUID the server assigns when it is missing. A stage has 0 to 5 automations. Unknown types and members get `422 validation-failed`.
+- **Placeholders.** `subject` and `body` may use `{{candidate_name}}`, `{{job_title}}`, and `{{company_name}}` (the unit's `branding_config.display_name`, else the organization's name, as on public job pages). Any other `{{…}}` gets `422` (`automation.unknown_placeholder`). Values are inserted as plain text; the email is `text/plain` through the shared `EmailSender` (shared core §5.7), whose types refuse header injection.
+- **`notify_users` recipients** must, when the stage is saved, be active users of the organization with `applications.read` in the job's unit (`422 automation.recipient_without_access` otherwise). The worker checks again at send time and skips a recipient who lost access. The internal email is in `en-US` (P7).
+- **The worker job `pipeline.stage_entry`.** Payload `{ organization_id, transition_id }`: IDs only, no PII. It gets its `TenantScope` from an `ats-core` function that mints it for the organization in the payload (as the retention sweeper does, ADR 0004 §7), and processes each `pending` run of the transition in its own transaction:
+  - **skipped `stage_left`** when the transition is no longer the application's latest (the person moved it on before the job ran, for example an accidental move undone at once);
+  - **skipped `candidate_anonymized`** or **`no_email`** for a candidate email that cannot be sent; **skipped `no_recipient`** when no listed user can still read the application;
+  - otherwise it sends, with the run's `id` as the email idempotency key, and marks the run `succeeded`.
+  - A send failure leaves the run `pending` and fails the job, so Underway retries it with backoff, at most 5 attempts in total (`attempts` counts them); the last failure marks it `failed` with `send_failed`. A run that is no longer `pending` is never sent again, so a retried or duplicated job sends nothing twice for a run that has completed.
+  - **Delivery guarantee.** At least once per run, and exactly once with a provider that honours idempotency keys (Resend). With SMTP, a crash between the send and the commit can repeat one email; this is stated in `docs/deployment` by S2.
+- Edits to a stage's automations change future moves only; a queued run uses its `automation_json`.
+- `audit_logs`: `automation.email_sent` for a candidate email (subject: the candidate; details: the run, transition, and automation IDs), never the subject or body.
+
+### 7.6 Scorecard templates and panels (CE, S3)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET …/jobs/{job_id}/stages/{stage_id}/scorecard-template` | `jobs.read` | — | `200` template | `404` (none) |
+| `PUT …/jobs/{job_id}/stages/{stage_id}/scorecard-template` | `jobs.manage` | `{ attributes }` | `200` template | `409 job-state-conflict` (job `closed` or `filled`), `422` |
+| `PUT …/applications/{application_id}/stages/{stage_id}/panel` | `applications.manage` | `{ user_ids }` (0 to 10) | `200 { panel }` | `409 pipeline-conflict` (stage has no template), `410 candidate-anonymized`, `422` |
+
+- **Setting a panel** adds a `requested` row for each new user and removes the `requested` rows of users no longer listed; a `submitted` row always stays, listed or not. Each listed user must be an active user who holds `interviews.feedback.write` in the job's unit (`422 panel.user_without_access` otherwise). The stage may be any stage of the application's job, including one it has left (late feedback is normal).
+- **No reading before joining.** A user who holds `scorecards.read_all` in the unit can read a stage's submitted scorecards while not on its panel, so such a user can be added to the panel of an application and stage only while that stage has no submitted scorecard for that application (`409 pipeline-conflict`, `panel.already_readable`). Without this rule, a hiring manager could read the panel's scorecards, join the panel, and submit an anchored evaluation.
+- `panel` is `[ { user: { id, name }, status, requested_at, submitted_at } ]`.
+- Template edits change future submissions only; each submission keeps its `template_snapshot`.
+- `audit_logs`: `scorecard.panel_changed` with the user IDs added and removed.
+
+### 7.7 Blind scorecards (CE, S3)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET …/applications/{application_id}/scorecards` | see below | — | `200 ApplicationScorecards` | `404` |
+| `POST …/applications/{application_id}/stages/{stage_id}/scorecard` | `interviews.feedback.write`, and a `requested` row for the caller | `{ ratings, recommendation, notes? }` | `201 ApplicationScorecards` for that stage | `403 not-a-panelist`, `409 scorecard-already-submitted`, `410 candidate-anonymized`, `422` |
+| `GET …/scorecard-requests` | `interviews.feedback.write` | `?status=requested\|submitted&cursor&limit` | `200 { items }`: the caller's own panel rows, with candidate `{ id, full_name }`, job `{ id, title }`, and stage | |
+
+- **Who may call `GET …/scorecards`.** A user with `applications.read`, or a user who is on a panel of that application. Anyone else, including an interviewer of the unit who is on no panel of it, gets `404`. An API key gets `403`.
+- **`ApplicationScorecards`** = `{ application_id, candidate: { id, full_name }, job: { id, title }, stages: [ { stage_id, template, panel, locked, submissions } ] }`, one entry per stage that has a template or a panel row.
+- **The blind rule.** For each (application, stage) and each reader, `submissions` holds the full submitted rows the reader may see, and `locked` says whether the rule withheld any:
+  1. a reader on that stage's panel whose own row is `requested` sees no submission's content, not even a count of recommendations; `locked` is `true`;
+  2. a reader on that stage's panel who has submitted sees every submitted row of that stage, their own included;
+  3. a reader not on that stage's panel sees every submitted row of that stage if they hold `scorecards.read_all`, and none otherwise.
+  Every reader allowed to call the operation sees `panel` (names and statuses, never content). Rule 1 overrides `scorecards.read_all`: an admin or a hiring manager on a panel is locked like any interviewer until they submit.
+- **Enforced in `ats-core`, not in the page.** One function, `scorecards::visible_for(viewer, rows) -> Vec<VisibleSubmission>`, is the only path from a `scorecard_submissions` row to any response; the repository returns rows only to it (A4). The board, the application, the candidate export, and every later read of scorecards go through it. A route coverage test fails when an operation in the OpenAPI document returns a scorecard field without being on its list.
+- **Instant unlock.** A successful submission answers with that stage's `ApplicationScorecards` for the submitter, computed in the same transaction after the insert, so the peers' scorecards appear without another request.
+- **Submission** validates `ratings` against the template at that moment (one entry per attribute, no unknown attribute), stores the snapshot, sets `submitted_at`, updates the candidate's activity (§4), and writes `audit_logs` `scorecard.submitted` with IDs only. Two concurrent submissions by the same panelist give one `201` and one `409` (test).
+
+### 7.8 Candidate data (CE, S1 and S3)
+
+- **Providers.** S1 registers a `CandidateDataProvider` (consent and privacy spec §7.6, ADR 0004 §7) claiming `applications`, `stage_transitions`, and, from S2, `stage_automation_runs`; S3 adds `scorecard_submissions`. The schema test of unclaimed `candidate_id` tables passes.
+- **Export.** An `applications` section: for each application, the job title, the stage history with stage labels and times, and, from S3, each submitted scorecard's stage, `submitted_at`, ratings, recommendation, and notes, without the interviewer's identity (P5). Through `scorecards::visible_for` with an export viewer that sees every submitted row.
+- **Erasure.** Applications, transitions, and automation runs keep their rows (they hold no PII, and funnel counts depend on them, consent and privacy spec §5.8). Scorecard submissions keep their row, `status`, ratings, and recommendation, and lose `notes` and every rating `note`. Requested rows of an anonymized candidate are deleted.
+
+## 8. Edition split
+
+| Requirement | Edition | Crate |
+| :--- | :--- | :--- |
+| Pipelines, applications, moves, automations, scorecards, and every page of this epic | CE | `ats-core`, `ats-api`, `ats-workers`, `frontend/` |
+
+No requirement needs the Enterprise Edition. `client_reviewer` (EE) gets `applications.read` and sees the board with candidate fields masked by the Enterprise `PiiMasker` (multi-tenant spec §9); it gets no scorecard permission and cannot be put on a panel. The edition parity transcript gains an application created and moved (S1).
+
+## 9. Slices and acceptance criteria
+
+Each slice is one ticket and one pull request. Order: **S1 → (S2, S3, S4) → S5**. Backend engineers take S1, S2, and S3; the frontend engineer takes S4 as soon as S1 is merged and S5 after S2, S3, and S4.
+
+"Backend" below means the slice adds no page. Every slice that adds or changes an API operation regenerates `openapi/openapi.json` and `frontend/src/lib/api-types.gen.ts`, so it changes `frontend/` and passes the full gate, existing E2E suite included (§10).
+
+| Slice | Depends on | Waits for |
+| :--- | :--- | :--- |
+| S1 Pipeline stages, applications, and transactional moves (the API contract) | ATS-003 S3 (open jobs, `accepts_applications`) | ADR: A1, A3, A5 |
+| S2 Stage-entry automations | S1 | ADR: A2 |
+| S3 Blind scorecards | S1 | ADR: A4 |
+| S4 Kanban board and stage settings | S1 | — |
+| S5 Scorecard drawer, scorecard list, and automation results | S2, S3, S4 | — |
+
+### Files and tables shared with epics in flight
+
+Engineers on other epics change these at the same time; each slice rebases on `main` before its gate and keeps its edits to these files additive.
+
+| Slice | Shared with ATS-002 S7, S8, S10 and ATS-003 S2b, S3, S4, S6, S7 |
+| :--- | :--- |
+| S1 | Tables: `jobs` (stage rows added on create; S1 changes the ATS-003 create path), `candidates` (activity update), `audit_logs` (new actions). Files: the role matrix and its snapshot (`crates/ats-core/src/auth/permissions.rs`, ATS-003 S3 adds `jobs.approve`), the `AuditEvent` enum (`crates/ats-core/src/privacy/audit.rs`), the provider list (`crates/ats-core/src/privacy/registry.rs`, ATS-002 S7), the job create path in `crates/ats-core/src/jobs/`, the cross-tenant proptest harness (`crates/ats-api/tests/isolation/`, `tenant_isolation.rs`), the route coverage test (`auth_coverage.rs`), the edition parity transcript (`crates/ats-diff-oracle/`, a `CODEOWNERS` path), `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/`. |
+| S2 | Files: `crates/ats-workers/src/lib.rs` (ATS-002 S7 adds the sweeper jobs there), the `AuditEvent` enum, the provider list, `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, `docs/deployment/`, a new file in `migrations/`. |
+| S3 | Files: the role matrix and its snapshot, the `AuditEvent` enum, the provider list, the cross-tenant proptest harness, the route coverage test, `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/`. |
+| S4 | Files: `frontend/package.json` and `frontend/pnpm-lock.yaml` (adds `@dnd-kit`), the router tree (`frontend/src/routes/_app/jobs/`, `pipeline.tsx`; ATS-003 S6 and S7 change `jobs/$jobId.tsx`), `frontend/src/locales/en-US.json` and `pt-BR.json`, the candidate page (`frontend/src/routes/_app/candidates/$candidateId.tsx`, ATS-002 S8). |
+| S5 | Files: `frontend/src/routes/_app/interviews.tsx`, the locale bundles, the S4 board and drawer. |
+
+### S1. Pipeline stages, applications, and transactional moves (backend; full gate)
+
+Depends on: ATS-003 S3 (`open` jobs and `jobs::accepts_applications`, §11.4). Waits for: the ADR answers to A1, A3, and A5. Its pull request carries no spec change; this spec's PR added the `FEATURE_MAP.md` rows and the `GLOSSARY.md` entries.
+
+1. Migration adds `pipeline_stages`, `applications`, and `stage_transitions` (§5.1 to §5.3) with forced row-level security, the `tenant_isolation` policy, composite foreign keys, `CHECK` constraints on every closed set, and the append-only triggers and revoked privileges on `stage_transitions`; the schema test passes. It adds the six default stages to every existing job (test: a job inserted before the migration has them after it, A5).
+2. Every job created from now on gets the six default stages in its creation transaction (test through `POST …/jobs`).
+3. **Proptest, fractional indexing:** the properties of §6, over `key_between` and over a reference model of stage operations through the API's `ats-core` functions.
+4. The stage operations of §7.2 with their rules: 1 to 20 active stages, one `hired`, one `rejected`, archiving refused while a stage holds applications, `hired` and `rejected` never reordered or archived, `409 job-state-conflict` on a `closed` or `filled` job; `entry_automations` validated per §7.5 (types, members, limits, placeholders, recipients) and stored.
+5. The application operations of §7.3: the intake contract with `FOR SHARE` and `accepts_applications` (a job in each status other than `open` gets `409 job-state-conflict`; a test races a `close` against an application and gets one of the two orders, never an application on a closed job); `409 application-exists` with the existing ID; `410` for an anonymized candidate; `404` for a candidate of another unit; the board with counts, per-stage pages, oldest first, and scorecard counts at zero.
+6. The move operations of §7.4: one transaction with the transition and the activity update; `409 stage-conflict` with `current_stage_id`; two concurrent moves of one application give one success and one `409` (test); a bulk move of 100 applications is all or nothing, and a bulk move with one stale item moves nothing and lists that item; two bulk moves over overlapping applications in opposite orders finish without a deadlock (test).
+7. **Rollback leaves nothing.** A test hook that fails a move after its writes leaves no transition, no change to the application, and no change to the candidate's `last_activity_at`.
+8. `applications.read` and `applications.manage` join the role matrix per §7.1 (snapshot, `GET /v1/roles`, the multi-tenant spec table); an interviewer gets `403` on the board and every write; an organization-wide admin key and a recruiter's unit key can move; a unit key works only in its unit.
+9. Creating and moving an application set the candidate's `last_activity_at` and recompute `retention_until` (test with the injectable clock).
+10. The candidate data provider of §7.8 claims the new tables; the export has the `applications` section; erasure through the provider keeps every row (test calling the provider's `erase`).
+11. `audit_logs` rows of §7.2 to §7.4 with IDs only (a canary test: a stage name and a candidate name never appear in `audit_logs`).
+12. `client_reviewer` (EE) sees cards with masked candidate fields; the edition parity transcript gains an application created and moved.
+13. **Proptest, zero cross-tenant access:** the harness covers the three new tables and every new operation, with foreign organization, unit, job, stage, application, and candidate IDs in the path and the body.
+
+### S2. Stage-entry automations (backend; full gate)
+
+Depends on: S1. Waits for: the ADR answer to A2.
+
+1. Migration adds `stage_automation_runs` (§5.4) under forced row-level security; the provider of §7.8 claims it.
+2. Every move and every application creation writes one `pending` run per automation of the target stage, with its `automation_json`, and enqueues `pipeline.stage_entry` with `enqueue_using` in the same transaction (A2). **Atomicity (test):** a move committed has exactly one queued job for its transition; a move rolled back by the S1 test hook leaves no run and no queued job; a bulk move of 100 queues 100 jobs or none.
+3. The worker job of §7.5: `send_candidate_email` sends one email with the placeholders filled, to the candidate's address, through `EmailSender` (Mailpit integration test: subject and body as configured, `text/plain`, no header injection from a candidate name with a line break); `notify_users` sends one email per recipient who can still read the application.
+4. Skips: a move undone before the job runs gives `skipped stage_left` and no email; an anonymized candidate gives `candidate_anonymized`; a candidate without an email gives `no_email`; recipients without access give `no_recipient` (tests).
+5. **Reliability (tests with a failing `RecordingEmailSender`):** a failure retries with backoff and succeeds on a later attempt with one email; 5 failures mark the run `failed send_failed`; running the job twice for the same transition sends nothing more; the idempotency key passed to `EmailSender` is the run's ID.
+6. The application response carries `automation_runs` (§7.3); `audit_logs` gets `automation.email_sent` with IDs only (canary test over the subject and body).
+7. The worker job reads with the minted organization scope only: a job whose payload names another organization's transition finds nothing and sends nothing (test).
+8. `docs/deployment` states the delivery guarantee of §7.5.
+
+### S3. Blind scorecards (backend; full gate)
+
+Depends on: S1. Waits for: the ADR answer to A4.
+
+1. Migration adds `scorecard_templates` and `scorecard_submissions` (§5.5, §5.6) under forced row-level security with their unique indexes and `CHECK` constraints; the provider of §7.8 claims `scorecard_submissions`.
+2. The template and panel operations of §7.6, with the access rule for panelists and `requested` rows kept or removed as specified; `submitted` rows never removed (test); a hiring manager cannot join a panel once a scorecard of that stage is submitted, and can before (test).
+3. The operations of §7.7. `scorecards.read_all` joins the role matrix (snapshot, `GET /v1/roles`, the multi-tenant spec table); no API key grant carries it, the permission-matrix property test asserts it, and an organization-wide admin key gets `403` on `GET …/scorecards`.
+4. **Proptest, the blind rule:** for arbitrary panels (1 to 5 users of any role), arbitrary subsets that have submitted, and every reader (each panelist, a non-panelist with and without `scorecards.read_all`, an interviewer on no panel), the scorecards response equals the reference model of §7.7 rules 1 to 3; a locked reader's response contains no rating, recommendation, note, or count of recommendations for that stage, checked over the serialized JSON, not only the typed value; and the board's card for that application carries counts only.
+5. **API tests, two users:** interviewer A submits; interviewer B, on the same panel and not yet submitted, reads `locked: true` and no content; B submits and the `201` body already contains A's scorecard; an admin on the panel who has not submitted is locked too; a hiring manager on no panel reads both.
+6. Submissions are final: there is no update route, and a second submission gets `409 scorecard-already-submitted`; two concurrent submissions by one panelist give one `201` and one `409`.
+7. A non-panelist interviewer gets `404` on the application's scorecards and `403 not-a-panelist` on a submission; an interviewer's `GET …/scorecard-requests` lists only their own rows.
+8. The route coverage test of §7.7 fails when an operation returns a scorecard field without going through `scorecards::visible_for` (test with a deliberately unlisted fixture route in the test module).
+9. Erasure through the provider removes `notes` and rating notes, keeps ratings and recommendation, and deletes `requested` rows (test); the export lists submitted scorecards without the interviewer's identity.
+10. `audit_logs` gets `scorecard.panel_changed` and `scorecard.submitted` with IDs only (canary over notes).
+11. **Proptest, zero cross-tenant access** covers the two new tables and every new operation.
+
+### S4. Kanban board and stage settings (frontend)
+
+Depends on: S1. It adds `@dnd-kit` (a new dependency, MIT licensed, so a Class B pull request).
+
+1. `/jobs/{job_id}/pipeline` shows the job's board: one column per active stage in order, then `hired` and `rejected`; default stages labelled from the locale bundle by `default_key`, custom names as written; per-column counts; cards with the candidate's name and time in stage; "Load more" for a column's next page.
+2. **Drag and drop** with `@dnd-kit` moves a card to another column. **Keyboard:** a focused card is picked up with Space or Enter, moved between columns with the arrow keys, and dropped with Space or Enter, with screen reader announcements; every card also has a "Move to…" menu.
+3. **Optimistic moves** with TanStack Query: the card moves at once; on `409 stage-conflict` it returns to the server's current stage with a translated message, and the board refetches; any other error rolls back with a message.
+4. **Bulk move:** checkboxes on cards, a "Move selected to…" action, all or nothing, with the stale items named on a `409`.
+5. "Add candidate" on the board adds an existing candidate by picking from the unit's candidate list, or creates a new candidate and adds them; `409 application-exists` links to the existing application; the candidate page (`/candidates/{candidate_id}`) gains "Add to job" with the unit's `open` jobs and lists the candidate's applications.
+6. The application drawer (a `shadcn/ui` `Sheet`) opens from a card and shows the candidate, the current stage, and the stage history.
+7. Stage settings (`jobs.manage` only): add, rename, reorder, and archive stages, with server rules shown as translated messages; the automation editor for each stage (type, subject and body with the placeholder list, recipients from the unit's member directory).
+8. `/pipeline` lists the active unit's jobs that are `open`, `closed`, or `filled`, with application counts, each linking to its board. The `/jobs/{job_id}` page links to the board.
+9. Users without `applications.read` see no board link and get the translated `403` page on the route; users without `applications.manage` see no drag handle, no "Move to…", and no bulk action.
+10. Every interactive element has a deterministic `data-testid` (REL-07); semantic tokens only.
+11. Playwright E2E (`frontend/e2e/pipeline-board.spec.ts`): a recruiter adds two candidates to an open job, drags one from Applied to Screening, moves the other with the keyboard alone, reloads, and sees both in place with their history in the drawer; adds a stage "Technical test" after Screening and renames it; bulk-moves both to Rejected; with two browser contexts, a second recruiter's stale move of the same card shows the conflict message and the card in its real stage; an interviewer has no board. In `en-US` and `pt-BR`, Light and Dark.
+
+### S5. Scorecard drawer, scorecard list, and automation results (frontend)
+
+Depends on: S2, S3, S4.
+
+1. The scorecard drawer (a `shadcn/ui` `Sheet`) per application and stage: the template's attributes with a rating per attribute (strong no, no, yes, strong yes, not assessed) and an optional note, the overall recommendation (required), and notes; "Submit" asks for confirmation that a submitted scorecard is final.
+2. **Blind lock:** while the reader's own scorecard is `requested`, the drawer shows the panel's names and statuses and a translated notice that the others' scorecards unlock after submission, and no content; after the submission it shows every scorecard of the stage at once from the `201` body, without a reload.
+3. Stage settings gain the scorecard template editor with "Copy from the job's scorecard template"; the application drawer gains the panel editor per stage (users with `interviews.feedback.write` from the member directory) and the scorecards of each stage per §7.7.
+4. `/interviews` becomes the interviewer's scorecard list (`GET …/scorecard-requests`): requested first, then submitted, each opening the drawer.
+5. The application drawer shows each automation run with its status and outcome, translated.
+6. Playwright E2E (`frontend/e2e/blind-scorecards.spec.ts`), **with two simultaneous browser contexts:** a recruiter puts interviewers A and B on the Interview panel; A, in context 1, submits; B, in context 2, opens the drawer and sees the lock and A's status as submitted, and the page contains none of A's ratings or notes (asserted on the DOM and on the network responses B received); B submits and sees A's scorecard immediately, without a reload; A reloads and sees B's. In `en-US` and `pt-BR`, Light and Dark.
+7. Playwright E2E (`frontend/e2e/stage-automations.spec.ts`): a recruiter configures a `send_candidate_email` automation on Screening, moves a card there, the email reaches Mailpit with the placeholders filled, and the drawer shows the run as sent; moving a card into Screening and straight back shows the run as skipped and no second email. In `en-US` and `pt-BR`, Light and Dark.
+
+## 10. Verification gate
+
+Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its final commit, plus `cargo deny check licenses bans sources`. S4 adds `@dnd-kit` (MIT); any other new dependency goes to the CTO before it lands.
+
+Gate mode: every slice runs the full gate. A slice without pages still changes `frontend/` through the regenerated API types.
+
+- `proptest`: fractional indexing (S1); zero cross-tenant access (S1, S3); the blind-review visibility filter (S3).
+- Integration tests: the move transaction and its rollback (S1), the transactional enqueue and the worker's reliability with Mailpit (S2).
+- Playwright E2E, each in `en-US` and `pt-BR`, Light and Dark: the board with drag, keyboard, bulk, and conflict (S4); the blind-review lock before submission and its instant unlock after, with two simultaneous browser contexts, and the stage-entry email (S5).
+
+| Slice | `FEATURE_MAP.md` row (Feature) | E2E spec or test command | Gate mode |
+| :--- | :--- | :--- | :--- |
+| ATS-004 S1 | Pipeline stages with fractional indexing and the default pipeline, staff-created applications under the `accepts_applications` contract, transactional single and bulk stage moves with `stage_transitions` history and optimistic concurrency, `applications.read` and `applications.manage` | `cargo test -p ats-core -p ats-api` (fractional indexing proptest, move transaction and rollback, bulk all-or-nothing, cross-tenant proptest, parity transcript) | Full (existing E2E suite) |
+| ATS-004 S2 | Stage-entry automations: candidate email and team notification, run records written and the `pipeline.stage_entry` job enqueued in the move's transaction, skips, retries, and idempotent sends | `cargo test -p ats-core -p ats-api -p ats-workers` (transactional enqueue, worker reliability, Mailpit integration) | Full (existing E2E suite) |
+| ATS-004 S3 | Blind scorecards: per-stage templates, panels, final submissions, and the blind-review visibility rule enforced in `ats-core`, `scorecards.read_all` | `cargo test -p ats-core -p ats-api` (blind-review visibility proptest, two-user API tests, route coverage, cross-tenant proptest) | Full (existing E2E suite) |
+| ATS-004 S4 | Kanban board with drag and drop, keyboard moves, optimistic updates, bulk moves, stage settings, and the automation editor | `frontend/e2e/pipeline-board.spec.ts` | Full (UI) |
+| ATS-004 S5 | Scorecard drawer with the blind-review lock and instant unlock, the interviewer's scorecard list, and automation results | `frontend/e2e/blind-scorecards.spec.ts`, `frontend/e2e/stage-automations.spec.ts` | Full (UI) |
+
+## 11. Decisions
+
+### 11.1 Board questions
+
+None. The epic's acceptance criteria are all in scope, and every product choice below stays inside them.
+
+### 11.2 Architecture decisions for the CTO (ADR)
+
+| ID | Decision needed | What this spec assumes | Tickets it changes |
+| :--- | :--- | :--- | :--- |
+| A1 | The fractional index: the key alphabet and encoding, how `key_between` picks a key, the rebalancing threshold, and how stage writes of one job are serialized (a lock on the job row, or on its stages). | Base-62 keys compared with `COLLATE "C"`, no trailing `0`, rebalancing above 32 characters, the job row locked `FOR UPDATE` by every stage write; no new dependency. | S1 |
+| A2 | The transactional enqueue from `ats-api`: where the `pipeline.stage_entry` job type is defined so both `ats-api` (enqueue) and `ats-workers` (run) use it, how `enqueue_using` joins a `TenantTx`, how the worker mints its organization scope, the retry policy, and how the integration test inspects the queue. | The job type lives in `ats-core`; `ats-api` enqueues with `enqueue_using` on the `TenantTx`'s connection; the worker mints scope as the retention sweeper does (ADR 0004 §7); Underway's retry with exponential backoff, 5 attempts. | S2 |
+| A3 | The lock order of a move with the candidate rule of ADR 0004 §1: candidate, application, stage, job; how a bulk move of up to 100 applications locks them without deadlocks; how the intake's `FOR SHARE` on the job fits in. | Candidates, then applications, each in ascending ID order; the target stage read without a lock (an archive takes the job lock and checks for applications); the job `FOR SHARE` on intake only. | S1 |
+| A4 | Where the blind rule is enforced: a module boundary in `ats-core` that is the only reader of `scorecard_submissions` content (`scorecards::visible_for`), and how the route coverage test proves that no other path returns it. Whether row-level security should also filter by viewer. | A private repository returning rows only to `visible_for`, and a route coverage test over the OpenAPI document; no per-viewer row-level security (the rule depends on the panel, which changes at run time, like business unit scope in ADR 0003 §1). | S3 |
+| A5 | Adding default stages to jobs that already exist: in the migration (a data migration over `jobs`) or lazily on first read. | In the migration, with the same six rows the create path writes. | S1 |
+
+### 11.3 Made in this spec (product)
+
+| ID | Decision |
+| :--- | :--- |
+| P1 | Pipelines are per job, created from a fixed default of six stages; a later epic may add unit-level templates (§12). |
+| P2 | Applications in this epic are created by staff only, for `open` jobs only, through the ATS-003 intake contract; ATS-005 adds the public path to the same table. |
+| P3 | No automation moves an application or decides anything about a candidate: the two automation types only send email. Moving to `rejected` is always an explicit request. |
+| P4 | A submitted scorecard is final. Allowing edits after the peers unlock would let a reader revise their evaluation toward the panel, which is the anchoring the blind rule prevents. |
+| P5 | The candidate export includes submitted scorecards (ratings, recommendation, notes), because an evaluation of a person is their personal data (GDPR art. 15; CJEU C-434/16 *Nowak*), without the interviewer's identity, which is another person's data. |
+| P6 | The blind rule binds every panelist, whatever their role; `scorecards.read_all` reads only stages where the reader is not on the panel. Panel status (who has submitted) is never hidden; content is. |
+| P7 | Internal notification emails are in `en-US`; candidate emails are written by staff in the language they choose. Localized system emails come with user locale preferences (§12). |
+| P8 | Bulk moves are all or nothing, so a person never has to work out which half of a selection moved. |
+
+### 11.4 Assumptions on unmerged contracts
+
+| Contract | Delivered by | Used by |
+| :--- | :--- | :--- |
+| `jobs.status = 'open'` reachable through approval, `jobs::accepts_applications`, and the `FOR SHARE` intake contract of ADR 0005 §1 in code | ATS-003 S3 | S1 criterion 5; S4 and S5 E2E (an open job, approved through the API in setup) |
+| `jobs.approve` in the role matrix and its snapshot (S1 and S3 edit the same matrix after it) | ATS-003 S3 | S1 criterion 8, S3 criterion 3 |
+
+Already on `main`: `jobs` and `job_openings` with `scorecard_template` and the job create path (ATS-003 S1); the jobs pages (ATS-003 S5); `candidates`, `PiiMasker` for candidates, `audit_logs`, the candidate data provider registry and its schema test, the candidate export (ATS-002 S2, S3, S6); the member directory (ATS-001 S6); the role matrix, `BusinessUnitScope`, API keys, and the cross-tenant proptest harness (ATS-001); the Underway worker, `EmailSender` with `RecordingEmailSender` and the Mailpit harness (ATS-000). The erasure function and the retention sweeper (ATS-002 S7) call the providers this epic registers; S1 and S3 test their providers directly and do not wait for it.
+
+## 12. Phase 2
+
+Beyond the epic's acceptance criteria; none of these is a slice of this epic.
+
+- Unit-level pipeline templates and copying a pipeline between jobs.
+- Manual ordering of cards inside a column.
+- Delayed automations (an undo window before an email is sent) and more automation types (tags, scorecard requests, webhooks with ATS-014).
+- Localized system emails per user locale, and a privacy footer in candidate emails.
+- Editing a scorecard after submission with a recorded amendment.
+- Scorecards for `client_reviewer` (EE), and a record of which scorecards each user has viewed (today a user who lost `scorecards.read_all` after reading could still join a panel).
+- Filling an opening when an application reaches `hired` (ATS-015 owns the hire).
+
+## 13. Glossary additions
+
+Added to `GLOSSARY.md` by this spec's pull request, in a new "Pipeline and scorecards" section.
+
+- **Pipeline**: the ordered stages of one job that its applications move through.
+- **Pipeline stage**: one column of a pipeline; its category is `active`, `hired`, or `rejected`.
+- **Fractional index**: a string key that orders stages, chosen between its neighbours so that a reorder writes one row.
+- **Application**: one candidate in one job's pipeline, with its current stage.
+- **Stage move**: changing an application's stage, recorded as a stage transition in the same transaction as its automations.
+- **Stage transition**: the append-only record of one stage move: from, to, who, and when.
+- **Bulk move**: one all-or-nothing stage move of up to 100 applications of one job.
+- **Stage-entry automation**: an action a stage runs once for each application that enters it: an email to the candidate or a notification to team members.
+- **Automation run**: one execution of one automation for one stage transition, with its status.
+- **Stage scorecard template**: the attributes interviewers rate at one pipeline stage, often copied from the job's scorecard template. A stage without one collects no scorecards.
+- **Panel**: the people asked to submit a scorecard for one application at one stage.
+- **Scorecard**: one panelist's ratings, recommendation, and notes for one application at one stage; final once submitted.
+- **Blind review**: the rule that a panelist cannot read the other scorecards of a stage until they have submitted their own, enforced by the API.
