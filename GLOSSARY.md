@@ -180,3 +180,24 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Keyset cursor**: a page position given by the last row's sort key (`stage_entered_at`, `id`), so a page at any depth reads only its own rows.
 - **Live board event**: an IDs-only notice that a committed change touched a job's board, after which each open board refetches what it shows.
 - **Volume run**: the shared scheduled and on-demand load test (`ats-load`) that runs each epic's scenarios on a seeded dataset and compares them with their p95 budgets; for the pipeline board, 120,000 applications on one job. A green run is a release criterion.
+
+## Offers and onboarding
+
+- **Offer**: a proposal of employment or engagement to the candidate of one application, with pay, a start date, a contract type, and a letter; `draft`, `pending_approver`, `approved`, `sent_to_candidate`, `accepted`, `declined`, or `withdrawn`.
+- **Live offer**: an offer that is not `declined` or `withdrawn`; an application has at most one.
+- **Offer revision**: one submitted version of an offer; approvals belong to a revision, and any change after a submission makes a new one.
+- **Offer approver**: a user named on an offer who holds `offers.approve` and must approve its current revision before it can be sent.
+- **Dispatch lock**: the rule that an offer reaches the candidate only from `approved`, after every approver of its current revision has approved it, enforced in code and by database constraints.
+- **Offer letter**: the plain-text letter of an offer, rendered from placeholders and frozen at submission; the candidate signs its hash.
+- **Pay finding**: a non-blocking note on an offer's pay against the job's salary range, shown to approvers.
+- **Offer link**: the private link that lets a candidate read and answer one offer; derived from a key, never stored.
+- **E-signature evidence**: what Talvoro records when a candidate accepts: the typed name, the agreement to sign electronically, the letter and disclosure hashes, the time, the address, and the user agent.
+- **Atomic accept**: the one transaction that accepts an offer, fills its opening, moves the application to `hired`, and launches onboarding.
+- **Onboarding checklist**: the documents and questions a new hire completes for the job's Country Pack and contract type (Enterprise).
+- **Onboarding item**: one document of a checklist, with its status from `missing` to `accepted`.
+- **Onboarding room**: the new hire's private page to answer the checklist's questions, declare a tax ID, and upload documents.
+- **Legal minimum**: the items a Country Pack's vectors say the law requires for a contract type, against which the checklist completeness test checks the checklist.
+- **Declared tax ID**: the person tax ID a new hire gives in the onboarding room, stored only as a keyed digest and compared with the tax IDs found on documents.
+- **Document check**: the automatic reading of an upload for readability, document type, and the declared tax ID; it alerts, never rejects.
+- **OCR engine**: the pluggable reader that turns a document image into text for the document check: a deterministic fixture engine in tests and a local engine in production.
+- **Document marker**: a word or phrase that identifies a document type when it appears on the document.

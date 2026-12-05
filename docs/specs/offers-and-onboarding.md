@@ -1,0 +1,662 @@
+# Offer Management with Approval Gates, and Country Pack Digital Onboarding with Document Checks
+
+- **Status:** Draft (revision 1). Slices S1 to S6 are ready to file once this spec is merged. S1 builds on ATS-003 S3 (the openings state machine and `jobs::openings::fill`) and ATS-004 S1 (`applications` and the stage move function), neither on `main` yet; S3 builds on the tax ID digest of ATS-005 S2; S5 builds on the application drawer of ATS-004 S4 (§11.4). The slices build on the architecture decisions A1 to A6 (§11.2), which the CTO answers in an ADR before S1's own code starts; S1 needs A1 only.
+- **Edition:** offers are Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`). Digital onboarding (the Country Pack checklists, the onboarding room, and the document checks) is an Enterprise Edition feature behind a seam in `Extensions`, implemented in `crates/ats-ee` (§8). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
+- **Epic:** ATS-015. Depends on ATS-003 (`docs/specs/job-requisitions.md`, ADR 0005: jobs, openings, the filled state), ATS-004 (`docs/specs/pipeline-and-scorecards.md`, ADR 0008: applications, stage moves, the transactional enqueue and the claim pattern of queued sends), ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADR 0004: candidates, erasure, export, `audit_logs`), ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003: tenancy, roles, `Extensions`, Country Packs and tax IDs), and ATS-000 (`docs/specs/shared-core-infrastructure.md`: object storage, email, the Underway worker).
+
+## 1. Why
+
+The last step of a hire is where most systems hand the process back to email and spreadsheets: an offer drafted in a word processor, approved in a chat thread, sent as an attachment, signed on paper, and followed by weeks of "please send a better photo of your ID". In a global company the documents also change with the country: a US employee completes a Form W-4 and proves identity and work authorization for Form I-9, a US contractor completes a Form W-9, a Brazilian CLT employee brings the digital work card (CTPS Digital) and an occupational health certificate (ASO), a Brazilian PJ contractor brings the company's CNPJ registration, and an EU employee from outside the EU/EEA brings a residence and work permit.
+
+Talvoro closes that loop:
+
+- a recruiter drafts an **offer** with multi-currency pay and a letter in the job's language; it cannot reach the candidate until **every named approver** has signed off on that exact version (the **dispatch lock**);
+- the candidate opens the offer from a private link, reads the letter, and **accepts it with an electronic signature** or declines it;
+- the acceptance, in one transaction, **fills the job opening** (and the job when it was the last), moves the application to the `hired` stage, and, in the Enterprise Edition, **launches the onboarding room**;
+- the onboarding room asks for exactly the documents the job's **Country Pack** requires for its contract type, and every upload is **checked at once** for readability, document type, and the candidate's tax ID, so a blurry photo or the wrong document is caught while the candidate is still on the page, not a week later by a person. A check never rejects anything on its own: a person accepts every document.
+
+## 2. Scope
+
+1. **Offers (CE).** `job_offers` with the statuses `draft` → `pending_approver` → `approved` → `sent_to_candidate` → `accepted` or `declined`, plus `withdrawn`; multi-currency pay in minor units; a plain-text offer letter in the job's language, rendered from a Country Pack template with placeholders and frozen at submission; one live offer per application, reserving one job opening.
+2. **Approval gate and dispatch lock (CE).** 1 to 3 named approvers with the new `offers.approve` permission, each signing off on the submitted revision; separation of duties as for jobs; an offer is sent only from `approved`, enforced by conditional updates and database constraints and proven by a property test.
+3. **Candidate offer page and e-sign acceptance (CE).** A private link per offer; the candidate reads the letter and the terms, accepts with a typed-name electronic signature bound to the letter's hash, or declines with a reason.
+4. **Atomic acceptance (CE, launch EE).** Accepting fills the reserved opening through `jobs::openings::fill` (so the job becomes `filled` when it was the last open opening), moves the application to the `hired` stage, and launches the onboarding room through the onboarding seam, all in one transaction.
+5. **Country Pack onboarding checklists (EE).** Declarative checklists per pack and contract type for `us`, `eu`, `br`, and `generic`, with yes-or-no questions that make items conditional, and a declared person tax ID where the pack has one.
+6. **Onboarding room (EE).** The candidate's private page to answer the questions, declare the tax ID, and upload one document per item; staff review, accept, or ask for a new upload; the checklist is `completed` when every required item is accepted.
+7. **`validate_onboarding_docs_job` (EE).** Each upload is read by an `OcrEngine` (a deterministic fixture engine for tests and one real, local adapter) and checked for readability, document type, and, where the item requires it, the declared tax ID; a failed check alerts the candidate at once in the room and by email.
+8. **Frontend (CE and EE).** Offers on the application drawer and an offers list with the approval actions; the candidate offer page; the onboarding room; the staff onboarding review; in `en-US` and `pt-BR`, Light and Dark.
+
+## 3. Out of scope
+
+- **HRIS and payroll export (EE).** Named in the epic's license scope but not in its deliverables or verification gate: Phase 2 (§12).
+- **Form W-2.** A W-2 is the annual wage statement an employer issues after the year ends, not a document a new hire provides, so no US checklist asks for it. The US checklists cover W-4, I-9, and W-9 (§6.2).
+- **Employer-side legal steps:** Form I-9 Section 2 (the employer's examination of documents), E-Verify, US state withholding forms, and Brazil's eSocial admission event (S-2200). Talvoro collects the new hire's documents; it does not file anything (§12).
+- **Third-party e-signature providers** (DocuSign, Clicksign, and others) and advanced or qualified signatures (eIDAS AES or QES, ICP-Brasil). v1 records a simple electronic signature natively (§7.7, P6).
+- **Exchange rates.** An offer in a currency different from the job's salary range is not converted; approvers see that the two cannot be compared (§7.4).
+- **Offer letter PDFs and reusable letter templates per business unit.** The letter is plain text rendered on the page and in the receipt email (§7.5).
+- **Ordered or rule-based approval chains** (for example "finance after the hiring manager", or "a second approver above an amount"), delegation, and reminders.
+- **Rescinding an accepted offer, counter-offers, and negotiation rounds.** A hire that falls through is handled with the ATS-003 opening reopen (job requisitions spec §7.5) and the onboarding cancel (§7.11).
+- **OCR of PDF files and HEIC photos.** The real OCR adapter reads PNG and JPEG; a PDF upload goes to a person without an automatic check (§7.12, §12).
+- **Onboarding tasks that are not documents** (equipment, accounts, a buddy) and staff-side onboarding checklists.
+- **Signed webhooks** (`offer.approval_requested`): ATS-014 adds them on top of this epic's `audit_logs` actions.
+- **Offer dashboards** (ATS-016), which read `job_offers`.
+
+## 4. Conventions for every slice
+
+Everything in §4 of the shared core, multi-tenant, consent and privacy, job requisitions, and pipeline specs applies: typed configuration, no PII in logs, the injectable clock, no `sleep`, tenant-owned tables under forced row-level security with the schema test, `TenantTx` only through `AuthContext` (or a context type of A3 for the candidate's pages), the guarded `TenantTx` of ADR 0007 §1 for every write, the cross-tenant proptest extended in every slice that adds a tenant table or an operation, `404` for another organization's IDs, and `403` inside the caller's organization. In addition:
+
+- **Typed IDs.** `JobOfferId`, `OfferApprovalId`, `OfferEmailId`, `OnboardingChecklistId`, `OnboardingItemId`, and `OnboardingDocumentId` are distinct newtypes over UUID.
+- **Business-unit-owned.** Offers and checklists belong to the application's business unit and live under `/v1/business-units/{business_unit_id}/…` (`…` below). Repository functions take `(&mut TenantTx, BusinessUnitId, …)` and filter on both columns (REL-01). Composite foreign keys bind each row to its job, application, and candidate, as in the pipeline spec §4.
+- **One lock order** extends ADR 0008 §3: **candidate row, application row, offer row, checklist row, job row, opening row, stage row** (A1). Every operation of this epic that touches a candidate's data locks the candidate first and checks `anonymized_at` under that lock.
+- **Money** follows the job requisitions spec §4: integer minor units of an ISO 4217 currency from the committed table, never floating point.
+- **Country rules live in the packs** (REL-06). Offer letter templates, the e-signature disclosure, candidate email templates, onboarding checklists, document markers, and their test vectors live in `crates/ats-core/src/country_packs/<id>/`, the only place outside the locale bundles where Portuguese and other non-English text is allowed (`CLAUDE.md` §1). The Enterprise implementation in `ats-ee` reads the checklist data; it holds no non-English text itself (A4).
+- **Sensitive data.** Offer pay, the letter, the signature evidence, uploaded documents, check outcomes, and declared tax IDs never appear in logs, metric labels, Problem Details, `audit_logs` details, or job payloads; job payloads carry IDs only. A person tax ID is never stored: only its kind and the keyed digest of ATS-005 (A6). The text an `OcrEngine` reads is never stored, logged, or returned; only the outcome codes are kept (§7.12).
+- **Staff free text** (the letter body, additional terms, approval comments, re-upload notes) and **candidate free text** (the decline note) follow the same rule.
+- **Candidate-facing text** (the letter, emails, the e-signature disclosure, outcome messages) is in the candidate's `locale` (`en-US` or `pt-BR`), except the letter, which is in the job's `language` like every other text of the job.
+- **JSON columns** are typed in Rust, with `#[serde(default)]` on every optional member (REL-02) and unknown members rejected on write.
+- **Problem types added by this epic** (RFC 7807, as in shared core §5.3):
+
+| Type slug | Status | When |
+| :--- | :--- | :--- |
+| `offer-not-ready` | 422 | Submitting an offer that is incomplete or invalid. The `errors` array lists every problem with a `pointer` and a `code` (for example `/approver_user_ids` `offer.approvers_required`, `/letter_body` `offer.placeholder_without_value`). |
+| `offer-state-conflict` | 409 | The operation is not allowed in the offer's current status, or a racing operation changed it first. `detail` names the current status. |
+| `not-an-approver` | 403 | Approving or rejecting an offer revision the caller is not a pending approver of. |
+| `offer-expired` | 409 | Accepting an offer after its `expires_at`. |
+| `offer-exists` | 409 | A second live offer for the application. The body carries the existing `offer_id`. |
+| `onboarding-state-conflict` | 409 | An onboarding operation not allowed in the checklist's or the item's current status. |
+
+- **Existing types reused:** `validation-failed`, `forbidden`, `not-found`, `job-state-conflict` (a job or opening operation refused because a live offer holds the opening, §7.14), `self-approval-not-allowed`, `candidate-anonymized`, `enterprise-feature` (every onboarding operation in the Community build), `invalid-token` (as on `main`, for the candidate's links), `rate-limited`, `payload-too-large`, `unsupported-media-type` where the storage layer already answers it, `csrf-rejected`.
+
+## 5. Data model
+
+Column lists are the product contract. The ADR may add technical columns. Every table below is tenant-owned under forced row-level security.
+
+### 5.1 `job_offers` (CE, S1; dispatch and answer columns S2)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `job_id`, `application_id` | uuid | Foreign keys; composite foreign key to `applications`. |
+| `candidate_id` | uuid | Composite foreign key to `candidates`; the application's candidate. Never cascades a delete. |
+| `job_opening_id` | uuid | The opening the offer reserves; composite foreign key `(organization_id, business_unit_id, job_id, job_opening_id)` to `job_openings`. |
+| `status` | text | `draft`, `pending_approver`, `approved`, `sent_to_candidate`, `accepted`, `declined`, or `withdrawn` (§7.3). Default `draft`. |
+| `revision` | integer | Starts at 1; each submission after the first adds 1. Approvals belong to one revision. |
+| `contract_type` | text | A contract type ID of the pack of the job's `location_country_code` (job requisitions spec §6.1). Defaults to the job's. |
+| `start_date` | date | Required to submit; not before the submission date. |
+| `currency` | text | ISO 4217 code from the committed table. Defaults to the job's currency; may differ. |
+| `base_salary_cents` | bigint | Minor units, `1 ≤ value ≤ 100,000,000,000`. Required to submit. |
+| `salary_period` | text | `year`, `month`, `week`, `day`, or `hour`. |
+| `sign_on_bonus_cents`, `variable_pay_target_cents` | bigint, nullable | Minor units of `currency`, `1` to `100,000,000,000`. The variable pay target is per year. |
+| `additional_terms` | text | Plain text, at most 5,000 characters (benefits, equity, other terms). Default empty. Staff free text. |
+| `letter_body` | text | Plain text with placeholders (§7.5), at most 20,000 characters. Defaults to the pack template in the job's language. Staff free text. |
+| `rendered_letter` | text, nullable | The letter with every placeholder filled, written at submission (§7.5). Null in `draft`. |
+| `letter_sha256` | bytea, nullable | SHA-256 of `rendered_letter` in UTF-8. Set and cleared with it. |
+| `approver_user_ids` | uuid[] | 1 to 3 distinct users (§7.3). Required to submit. |
+| `submitted_by` | jsonb, nullable | The principal of the latest submission, `{ kind: "user" \| "api_key", id }`. |
+| `submitted_at`, `approved_at` | timestamptz, nullable | `approved_at` is set when the last approver of the current revision approves, and cleared when the offer returns to `draft`. |
+| `expires_in_days` | smallint | 1 to 30, default 7; the answer window counted from the send. |
+| `sent_at`, `expires_at` | timestamptz, nullable | Set by the send (S2); `expires_at` is moved by a resend (§7.6). |
+| `link_version` | integer | Starts at 0; the send sets 1 and each resend adds 1, which ends every older link (§7.6). |
+| `answered_at` | timestamptz, nullable | When the candidate accepted or declined. |
+| `signature_name` | text, nullable | The name the candidate typed to sign, 2 to 200 characters after trimming (§7.7). |
+| `signed_letter_sha256`, `signed_disclosure_sha256` | bytea, nullable | The letter and e-signature disclosure hashes the candidate accepted. |
+| `signature_ip` | inet, nullable | The client address of the acceptance, as the rate limiter resolves it. |
+| `signature_user_agent` | text, nullable | At most 500 characters. |
+| `decline_reason` | text, nullable | `compensation`, `accepted_other_offer`, `role_or_scope`, `location_or_remote`, `start_date`, `personal`, or `other`. |
+| `decline_note` | text, nullable | At most 1,000 characters. Candidate free text. |
+| `withdrawn_at` | timestamptz, nullable | |
+| `created_by` | jsonb | The creating principal. |
+| `created_at`, `updated_at` | timestamptz | |
+
+**Constraints (the database half of the dispatch lock, A1):**
+
+- `CHECK`: when `status` is `sent_to_candidate`, `accepted`, or `declined`, then `approved_at`, `rendered_letter`, `letter_sha256`, `sent_at`, and `expires_at` are not null and `link_version ≥ 1`.
+- `CHECK`: when `status` is `approved`, `approved_at` is not null; when `status` is `draft`, `approved_at` and `rendered_letter` are null.
+- `CHECK`: when `status = 'accepted'`, `signature_name`, `signed_letter_sha256`, `signed_disclosure_sha256`, and `answered_at` are not null, and `signed_letter_sha256 = letter_sha256`.
+- **One live offer per application:** a unique partial index on `application_id` where `status` is not `declined` or `withdrawn`; a second gets `409 offer-exists`.
+- **One live offer per opening:** a unique partial index on `job_opening_id` where `status` is `pending_approver`, `approved`, or `sent_to_candidate`.
+
+### 5.2 `offer_approvals` (CE, S1)
+
+One row per approver per submitted revision, so the history of who signed off on which version survives later edits.
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `offer_id` | uuid | Composite foreign key to `job_offers`. |
+| `revision` | integer | The offer revision submitted. |
+| `approver_user_id` | uuid | Composite foreign key to `users`. Unique per `(offer_id, revision, approver_user_id)`. |
+| `letter_sha256` | bytea | The letter hash of that revision. |
+| `decision` | text, nullable | `approved`, `rejected`, or `superseded` (the offer left `pending_approver` before this approver decided). Null while pending. |
+| `decided_at` | timestamptz, nullable | |
+| `comment` | text, nullable | 1 to 1,000 characters; required to reject. Staff free text. |
+| `self_approved` | boolean | True when an owner approved a revision they submitted (§7.3). |
+
+### 5.3 `offer_emails` (CE, S2; onboarding kinds S3 and S4)
+
+The outbox of this epic's emails, delivered with the guard, claim, send, and fenced result write of ADR 0008 §2.
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `offer_id` | uuid | Composite foreign key to `job_offers`. |
+| `checklist_id`, `document_id` | uuid, nullable | For the onboarding kinds. |
+| `kind` | text | `approval_request`, `offer_sent`, `offer_accepted_receipt`, `offer_answered`, `onboarding_invitation`, `onboarding_reupload_requested`, `onboarding_completed`, `onboarding_document_alert`. |
+| `recipient` | jsonb | `{ kind: "candidate" }` or `{ kind: "user", id }`. The address is read at send time, never stored here. |
+| `link_version` | integer, nullable | For a kind that carries a link: the version the link in this email has. |
+| `status` | text | `pending`, `sending`, `sent`, `skipped`, or `failed`, with the claim columns of ADR 0008 §2 (`claimed_until`, `claim_token`, `attempts`) and `message_id`. |
+| `skip_reason` | text, nullable | `candidate_erased`, `link_superseded`, `offer_withdrawn`, `recipient_inactive`. |
+| `created_at`, `completed_at` | timestamptz | |
+
+### 5.4 `digital_onboarding_checklists` (storage CE, behaviour EE; S3)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `job_id`, `application_id`, `candidate_id` | uuid | Composite foreign keys as for offers. |
+| `offer_id` | uuid | Composite foreign key to `job_offers`; unique (one checklist per accepted offer). |
+| `pack_id` | text | `us`, `eu`, `br`, or `generic`: the pack of the job's country. |
+| `country_code`, `contract_type` | text | The job's country and the offer's contract type at acceptance. |
+| `checklist_version` | text | The hash of the pack's checklist files at launch (A4), so a later build's checklist never changes a launched one. |
+| `status` | text | `in_progress`, `completed`, or `cancelled`. |
+| `answers` | jsonb | `{ <question_id>: "yes" \| "no" }` for the checklist's questions (§6.1). |
+| `declared_tax_id_kind` | text, nullable | A person tax ID kind of the pack (`ssn`, `ein`, `cpf`, `cnpj`) that this checklist asks for (§6.2). |
+| `declared_tax_id_digest` | bytea, nullable | The keyed digest of the normalized tax ID (A6). The value itself is never stored. Set together with the kind. |
+| `link_version` | integer | Starts at 1; a resend adds 1 (§7.10). |
+| `link_expires_at` | timestamptz | Launch plus 60 days; a resend sets it to the resend plus 60 days. |
+| `launched_at`, `completed_at`, `cancelled_at` | timestamptz | |
+| `created_at`, `updated_at` | timestamptz | |
+
+### 5.5 `onboarding_items` (storage CE, behaviour EE; S3)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `checklist_id` | uuid | Composite foreign key to the checklist. |
+| `item_key` | text | The pack item ID (§6.2); unique per checklist. |
+| `applicable` | boolean | From the item's condition and the current answers (§6.1). |
+| `status` | text | `missing`, `checking`, `needs_attention`, `ready_for_review`, `reupload_requested`, or `accepted` (§7.10, §7.11). |
+| `current_document_id` | uuid, nullable | The item's latest document. |
+| `reupload_note` | text, nullable | The staff note of the latest re-upload request, at most 500 characters. Staff free text shown to the candidate. |
+| `reviewed_by` | uuid, nullable | The user who accepted the item or asked for a new upload. |
+| `reviewed_at` | timestamptz, nullable | |
+| `accepted_with_failed_check` | boolean | True when a person accepted a document whose check failed (§7.11). |
+
+### 5.6 `onboarding_documents` (storage CE, behaviour EE; S3; check columns S4)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `checklist_id`, `item_id`, `candidate_id` | uuid | Composite foreign keys. |
+| `object_key` | text | `orgs/<organization_id>/onboarding/<document_id>` (shared core §5.4). No PII. |
+| `content_kind` | text | `pdf`, `png`, or `jpeg`, from the magic bytes. |
+| `byte_size` | integer | At most 10 MiB. |
+| `sha256` | bytea | Of the stored bytes. |
+| `file_name` | text | The uploaded name, sanitized to at most 200 characters; shown to the candidate and staff only. |
+| `check_status` | text | `not_checked` (S3, and when no engine is configured), `pending`, `passed`, `failed`, or `unsupported` (§7.12). |
+| `check_outcomes` | text[] | The failed checks (§7.12), empty unless `failed`. |
+| `checked_at` | timestamptz, nullable | |
+| `uploaded_at` | timestamptz | |
+| `superseded_at` | timestamptz, nullable | Set when a newer upload replaces it; its object is queued for hard deletion in the same transaction (§7.10). |
+
+## 6. Country Pack onboarding checklists (data CE, behaviour EE; S3)
+
+### 6.1 Format
+
+Each pack directory holds `onboarding/checklists.toml`, `onboarding/markers.tsv`, and `onboarding/vectors.tsv`; the exact syntax is A4's. A checklist is selected by the pack of the job's country and the offer's contract type:
+
+- **`checklists`**: one entry per contract type ID of the pack (job requisitions spec §6.1), listing its `items`, its `questions`, and its `declared_tax_id` (none, one kind, or a choice of kinds).
+- **An item** has an ID (stable English `snake_case`), an `en-US` label and hint (the `pt-BR` ones live in the locale bundles under the pack and item ID), `accepts` (a non-empty subset of `pdf`, `png`, `jpeg`), `required` (true or false), an optional `when` condition `{ question, answer }`, an optional `tax_id_check` (a person tax ID kind that must be the checklist's declared kind or one of its choices), and an optional `sensitive` flag (health data: shown only to users with `onboarding.manage`, §7.1).
+- **A question** has an ID, an `en-US` text (the `pt-BR` one in the locale bundles), and the answers `yes` and `no`. An item whose `when` does not match the answers is not applicable; while a question is unanswered, the items that depend on it are not applicable and the checklist cannot complete.
+- **Markers** (`markers.tsv`): per item, the words that identify the document type when they appear in its text (for example `Employee's Withholding Certificate` for a W-4 or `CARTEIRA NACIONAL DE HABILITAÇÃO` for a Brazilian driving licence), matched after case and diacritic folding at word boundaries, in any of the pack's languages. An item without markers gets no document type check.
+- **Vectors** (`vectors.tsv`): for each pack, contract type, and answer combination, the item IDs the law requires at least (the **legal minimum**). They are written independently of `checklists.toml`, so the completeness proptest (§6.3) compares two sources.
+
+### 6.2 Checklists in v1
+
+| Pack | Contract types | Questions | Items (required unless marked) | Declared tax ID |
+| :--- | :--- | :--- | :--- | :--- |
+| `us` | `full_time`, `part_time`, `temporary`, `internship` | `i9_list_a`: "Will you present a List A document (for example a U.S. passport or a permanent resident card)?" | `w4` (Form W-4; tax ID check `ssn`); `i9_section_1` (Form I-9 Section 1, completed and signed by the employee); `i9_list_a_document` when `i9_list_a = yes`; `i9_list_b_document` and `i9_list_c_document` when `i9_list_a = no` | `ssn` |
+| `us` | `contractor` | — | `w9` (Form W-9; tax ID check `ssn` or `ein`, as declared); `identity_document` | `ssn` or `ein` (the candidate chooses) |
+| `br` | `clt`, `temporary`, `apprentice` | — | `identity_document` (RG, CIN, or CNH; tax ID check `cpf`); `ctps_digital` (the CTPS Digital PDF); `proof_of_address`; `aso` (Atestado de Saúde Ocupacional; `sensitive`); `school_enrollment_certificate` for `apprentice` only | `cpf` |
+| `br` | `internship` | — | `identity_document` (tax ID check `cpf`); `proof_of_address`; `school_enrollment_certificate` | `cpf` |
+| `br` | `pj` | — | `cnpj_registration_card` (Comprovante de Inscrição e de Situação Cadastral; tax ID check `cnpj`); `articles_of_association` (contrato social or MEI certificate); `identity_document` (of the partner who will provide the service) | `cnpj` |
+| `eu` | `permanent`, `fixed_term`, `part_time`, `temporary_agency`, `internship` | `eu_eea_ch_national`: "Are you a national of an EU or EEA country or of Switzerland?" | `identity_document` (passport or national identity card); `proof_of_address`; `residence_and_work_permit` when `eu_eea_ch_national = no` | none |
+| `eu` | `freelance` | — | `identity_document`; `business_registration` | none |
+| `generic` | every contract type | — | `identity_document`; `proof_of_address` | none |
+
+The EU pack has no person tax ID kind (multi-tenant spec §8), so no EU item checks a tax ID in v1. These are product defaults that an operator's counsel should review, like the rules of the job requisitions spec §6.
+
+### 6.3 Completeness (the proptest)
+
+Two properties, in `cargo test -p ats-ee --features enterprise`:
+
+1. **Pack data.** For every pack, every contract type of its job profile, and every combination of answers: a checklist resolves (no contract type is left without one); item IDs are unique; the required, applicable items include every item of the legal minimum in `vectors.tsv`; at least one required, applicable item has the `identity_document` role (one of `identity_document`, `i9_list_a_document`, `i9_list_b_document`); every `tax_id_check` names a person tax ID kind the pack validates and that the checklist declares; every `when` names a question of the same checklist; every item accepts at least one content kind; every item and question has an `en-US` label and a `pt-BR` entry in the locale bundles (checked against `frontend/src/locales/pt-BR.json`).
+2. **State.** For arbitrary sequences of answers, tax ID declarations, uploads, check results, re-upload requests, and acceptances over a resolved checklist: the checklist is `completed` exactly when every required, applicable item is `accepted` and every question is answered; a not-applicable item never blocks completion; a `completed` checklist never changes again; and no sequence without a person's acceptance reaches `accepted` for any item (no check accepts or rejects on its own).
+
+### 6.4 Offer texts per pack (CE; S1 and S2)
+
+- `offers/letter.<language>.txt`: the default letter for jobs of the pack's countries, in `en-US` and `pt-BR`, using the placeholders of §7.5.
+- `offers/esign_disclosure.<language>.txt`: the e-signature disclosure the candidate agrees to (US ESIGN Act consumer disclosure for `us`, the equivalent statement under eIDAS for `eu` and MP 2.200-2/2001 and Lei 14.063/2020 for `br`), hashed and versioned like privacy notices (consent and privacy spec §6.2).
+- The candidate and team email templates of §7.8 under `offers/` and `onboarding/`. The `generic` pack holds the defaults; a pack's own file overrides one.
+
+## 7. Contracts
+
+### 7.1 Permissions (amends the multi-tenant spec §6.2)
+
+| Permission | Scope | Granted to |
+| :--- | :--- | :--- |
+| `offers.read` | unit | **new:** owner, admin, recruiter, hiring_manager. Reads the unit's offers, their approvals, and their answers. |
+| `offers.manage` | unit | **new:** owner, admin, recruiter. Creates, edits, submits, recalls, reopens, sends, resends, and withdraws offers. |
+| `offers.approve` | unit | **new:** owner, admin, hiring_manager; users only, never an API key, so a person always signs off. |
+| `onboarding.read` | unit | **new:** owner, admin, recruiter. Reads checklists, items, outcomes, and documents that are not `sensitive`; downloads those documents. Users only. |
+| `onboarding.manage` | unit | **new:** owner, admin, recruiter. Accepts items, asks for new uploads, resends and cancels the onboarding room, and reads and downloads `sensitive` documents. Users only. |
+
+S1 adds the three offer permissions and S3 the two onboarding permissions, each to the role matrix in `ats-core`, the multi-tenant spec's §6.2 table, `GET /v1/roles`, and its snapshot. An organization-wide `admin` API key gets `offers.read` and `offers.manage`, never `offers.approve` or an onboarding permission (the permission-matrix property test asserts it). `interviewer` and `client_reviewer` get none of them. The permissions exist in both editions; the onboarding operations answer `403 enterprise-feature` in the Community build (§8).
+
+### 7.2 Offers (CE, S1)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST …/applications/{application_id}/offers` | `offers.manage` | `OfferInput` (every field optional except `job_opening_id`) | `201` offer in `draft` | `409 offer-exists`, `409 job-state-conflict` (job not `open`, or the opening not `open`), `410 candidate-anonymized`, `422` |
+| `GET …/applications/{application_id}/offers` | `offers.read` | — | `200 { items }`, newest first, each with its approvals | `404` |
+| `GET …/offers` | `offers.read` | `?status&job_id&cursor&limit` | `200 { items, next_cursor }`, newest `updated_at` first | `400 malformed-request` |
+| `GET …/offers/{offer_id}` | `offers.read` | — | `200` offer | `404` |
+| `PATCH …/offers/{offer_id}` | `offers.manage` | `OfferInput` | `200` offer | `409 offer-state-conflict` (not `draft`), `422` |
+| `POST …/offers/{offer_id}/submit` | `offers.manage` | — | `200` offer in `pending_approver` | `422 offer-not-ready`, `409` |
+| `POST …/offers/{offer_id}/recall` | `offers.manage` | — | `200` offer in `draft` | `409` |
+| `POST …/offers/{offer_id}/approve` | `offers.approve` | `{ revision, comment? }` | `200` offer (`approved` when it was the last approval) | `403 not-an-approver`, `403 self-approval-not-allowed`, `409` (not pending, or `revision` not current) |
+| `POST …/offers/{offer_id}/reject` | `offers.approve` | `{ revision, comment }` | `200` offer in `draft` | `403 not-an-approver`, `409`, `422` (comment missing) |
+| `POST …/offers/{offer_id}/reopen` | `offers.manage` | — | `200` offer in `draft` | `409` (only from `approved`) |
+| `POST …/offers/{offer_id}/withdraw` | `offers.manage` | — | `200` offer in `withdrawn` | `409` (already `accepted`, `declined`, or `withdrawn`) |
+| `GET /v1/me/offer-approvals` | signed-in user | `?cursor` | `200 { items, next_cursor }`: offers of every unit where the caller is a pending approver of the current revision | |
+
+- `OfferInput` = `{ job_opening_id, contract_type, start_date, currency, base_salary_cents, salary_period, sign_on_bonus_cents, variable_pay_target_cents, additional_terms, letter_body, approver_user_ids, expires_in_days }`.
+- **The offer response** is `{ id, application_id, job_id, candidate: { id, full_name }, job_opening_id, status, revision, contract_type: { id, label }, start_date, currency, base_salary_cents, salary_period, sign_on_bonus_cents, variable_pay_target_cents, additional_terms, letter_body, rendered_letter, letter_sha256, pay_findings, approvers: [ { user_id, display_name, decision, decided_at, comment, self_approved } ], approvals_history, submitted_by, submitted_at, approved_at, expires_in_days, sent_at, expires_at, answer: { status, answered_at, signature_name, signed_at, decline_reason, decline_note } | null, created_by, created_at, updated_at }`. `candidate.full_name` passes through `PiiMasker`. `approvers` is the current revision; `approvals_history` lists earlier revisions' rows.
+- **Creating** locks the candidate `FOR UPDATE` (checks `anonymized_at`), the application `FOR SHARE`, the job `FOR SHARE`, and the opening `FOR SHARE`; requires the job `open` and the opening `open` and of the same job; and fills `contract_type`, `currency`, and `letter_body` from the job and its pack when not given.
+- **Validation on every write** (`422 validation-failed` with pointers): amounts in range; a currency of the committed table; a contract type of the job's pack; `approver_user_ids` 1 to 3 distinct users who each hold `offers.approve` in the unit at write time; `expires_in_days` 1 to 30; placeholders of `letter_body` all known (§7.5, `offer.unknown_placeholder`).
+- **Ready to submit** (`422 offer-not-ready`, every problem at once): a `start_date` not before today in the unit's time zone, a base salary, at least one approver, the job and the opening still `open`, and every placeholder of the letter has a value (`offer.placeholder_without_value`, for example `{sign_on_bonus}` without a bonus).
+- `audit_logs`, `subject: { kind: "candidate", id }`, IDs and statuses only: `offer.created`, `offer.updated` (with the names of the changed fields, never their values), `offer.submitted` (with the revision and the approver IDs), `offer.approved` (per approver, with `self_approved`), `offer.rejected`, `offer.recalled`, `offer.reopened`, `offer.withdrawn`.
+
+### 7.3 The approval gate and the dispatch lock (CE, S1; send S2)
+
+**States and transitions.** Every transition is a conditional update of the current status in one guarded transaction, so of two racing operations exactly one succeeds and the other gets `409 offer-state-conflict` (test).
+
+| From | Operation | To |
+| :--- | :--- | :--- |
+| `draft` | submit | `pending_approver` (revision + 1 after the first; letter rendered and hashed; one `offer_approvals` row per approver) |
+| `pending_approver` | recall | `draft` (pending rows `superseded`) |
+| `pending_approver` | approve, not the last | `pending_approver` |
+| `pending_approver` | approve, the last pending approver of the current revision | `approved` (`approved_at` set) |
+| `pending_approver` | reject | `draft` (other pending rows `superseded`) |
+| `approved` | reopen | `draft` (`approved_at` and the rendered letter cleared) |
+| `approved` | send (S2) | `sent_to_candidate` |
+| `sent_to_candidate` | candidate accepts (S2) | `accepted` |
+| `sent_to_candidate` | candidate declines (S2) | `declined` |
+| `draft`, `pending_approver`, `approved`, `sent_to_candidate` | withdraw | `withdrawn` |
+
+`accepted`, `declined`, and `withdrawn` are final. Only `draft` is editable, so every change after a submission is a new revision that every approver signs off on again.
+
+- **Separation of duties** (as decided for jobs, job requisitions spec §11.1 Q1, answer A). An approver must be a different user from the one who made the current submission; an `api_key` submission has no such user. The one exception is an organization `owner`, who may name and approve themselves, recorded with `self_approved: true` in the approval row and in `audit_logs`; any other user named as an approver of their own submission gets `422` at submit (`offer.self_approver_not_allowed`), and approving gets `403 self-approval-not-allowed` if their role changed since.
+- **An approver must still hold `offers.approve`** in the unit when they decide (checked under the offer lock); otherwise `403 not-an-approver`. An approver who leaves is replaced by recalling, editing, and submitting again.
+- **The dispatch lock.** The send reads the offer `FOR UPDATE` and changes `approved` to `sent_to_candidate` only when every approval row of the current revision is `approved` and their `letter_sha256` equals the offer's; the `CHECK` constraints of §5.1 refuse a sent, accepted, or declined row without an approval time and a rendered letter, whatever code writes it. **Property test (S1, extended in S2):** for arbitrary interleavings of create, edit, submit, recall, approve, reject, reopen, withdraw, send, accept, and decline by arbitrary principals (including API keys, users without `offers.approve`, the submitter, and an owner), no offer ever reaches `sent_to_candidate`, `accepted`, or `declined` unless every approver of its current revision approved that revision, and the letter the candidate is shown and signs is the one they approved.
+
+### 7.4 Pay findings (CE, S1)
+
+Every offer response carries `pay_findings`, computed from the offer and the job, shown to approvers and never blocking:
+
+- `offer.pay.outside_job_range` (`warn`): same currency and period as the job's salary range, and the base salary outside it;
+- `offer.pay.currency_differs` (`info`): a currency different from the job's, so no comparison is made (no exchange rates in v1);
+- `offer.pay.period_differs` (`info`): the same currency but a different period;
+- `offer.pay.job_has_no_range` (`info`).
+
+### 7.5 The offer letter (CE, S1)
+
+- **Plain text**, rendered like a job description (job requisitions spec §5.1): blank lines separate paragraphs and lines starting with `- ` are list items; never HTML.
+- **Placeholders:** `{candidate_name}`, `{job_title}`, `{organization_name}`, `{business_unit_name}` (the unit's display name as on public job pages), `{start_date}`, `{contract_type}`, `{work_location}`, `{base_salary}`, `{sign_on_bonus}`, `{variable_pay_target}`, `{additional_terms}`. Dates and amounts are formatted for the job's language from the committed formatting rules of the packs (for example `USD 120,000.00 per year` in `en-US`, `BRL 12.000,00 por mês` in `pt-BR`), with the currency's ISO 4217 exponent. A literal brace is written `{{` or `}}`.
+- **Rendered at submission.** `rendered_letter` and `letter_sha256` are written in the submit transaction; approvers approve that text, and the candidate is shown and signs exactly it. A rendering is deterministic (test: the same offer and job give the same bytes).
+
+### 7.6 Sending and the candidate offer page API (CE, S2)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST …/offers/{offer_id}/send` | `offers.manage` | `{ expires_in_days? }` | `200` offer in `sent_to_candidate` | `409 offer-state-conflict` (not `approved`, or an approval missing), `409 job-state-conflict` (job or opening not `open`), `410 candidate-anonymized`, `422` (a candidate with no email) |
+| `POST …/offers/{offer_id}/resend` | `offers.manage` | `{ expires_in_days? }` | `200` offer | `409` (not `sent_to_candidate`) |
+
+- **Send** locks the candidate, the application, and the offer (in that order), runs the dispatch lock (§7.3), sets `sent_at`, `expires_at` (now plus `expires_in_days`, using the request's value when given), and `link_version = 1`, and in the same transaction writes the `offer_sent` email row and enqueues its delivery (ADR 0008 §2). **Resend** adds 1 to `link_version` (older links stop at once), may move `expires_at` to now plus `expires_in_days`, and queues the email again; it also revives an offer whose `expires_at` has passed.
+- **The link** is `/offer/open#token=…`. The token is derived, never stored, as the scheduling link of the interview scheduling spec: `base64url(offer_id ‖ link_version ‖ HMAC-SHA256(OFFER_LINK_KEY, "offer-link" ‖ offer_id ‖ link_version))` (A3). `OFFER_LINK_KEY` is a required setting (32 bytes, the same on every API instance, checked at startup); rotating it ends every open offer and onboarding link, which `docs/deployment` states.
+- **The page** reads the token from the fragment, removes it from the address bar and history at once, keeps it in the tab's `sessionStorage`, and sends it only in the `Authorization: Offer <token>` header.
+- **Verification** recomputes the MAC in constant time and accepts the token only when its `link_version` is the offer's current one, the candidate is not anonymized, and the offer is `sent_to_candidate`, or is `accepted` or `declined` with `answered_at` at most 30 days ago (read-only, to see and print the answered letter). Every other case gets the same `invalid-token` problem with the same body.
+- **Operations** (public, no `AuthContext`; an `OfferContext` of A3 scopes each request to one offer; `Origin` checked on unsafe methods; 120 requests per IP per minute and 300 per offer per hour, `429 rate-limited`):
+
+| Operation | Request | Success | Errors |
+| :--- | :--- | :--- | :--- |
+| `GET /v1/offers/current` | — | `200 OfferState` | `invalid-token` |
+| `POST /v1/offers/current/accept` | `{ signature_name, letter_sha256, disclosure_sha256, agree_to_electronic_signature: true }` | `200 OfferState` (accepted) | `409 offer-expired`, `409 offer-state-conflict` (withdrawn or answered meanwhile; an `accepted` offer answers an identical retry with `200`), `422` (hash not current, `agree…` not true, name length) |
+| `POST /v1/offers/current/decline` | `{ reason, note? }` | `200 OfferState` (declined) | `409` as above, `422` |
+
+- **`OfferState`** = `{ organization_name, business_unit_name, job_title, language, status, letter: { text, sha256 }, terms: { contract_type_label, start_date, currency, base_salary_cents, salary_period, sign_on_bonus_cents, variable_pay_target_cents, additional_terms }, expires_at, expired, disclosure: { text, version, sha256 }, answer: { status, answered_at, signature_name } | null, notice: { privacy_portal_url } }`. It never carries a user ID, an approver, pay findings, or another candidate's data.
+- **Expiry is enforced on every request** against the database clock, not by a sweep: `expired` is true after `expires_at`, and accepting then gets `409 offer-expired`; declining is still allowed. The status stays `sent_to_candidate` until a resend or a withdrawal.
+- **Opening the offer** for the first time on a link version writes `offer.viewed` to `audit_logs` (once per version).
+
+### 7.7 E-signature acceptance and the atomic accept (CE, S2; onboarding launch S3)
+
+**The signature** is a simple electronic signature, recorded natively: the candidate reads the letter and the e-signature disclosure, types their full name, and ticks "I agree to sign electronically". The server records `signature_name`, the time (`answered_at`, the database clock), `signed_letter_sha256` and `signed_disclosure_sha256` (each must equal the current hash, else `422`), `signature_ip`, and `signature_user_agent`. These are the **signature evidence**; the receipt email (§7.8) gives the candidate a copy.
+
+**Accepting is one guarded transaction** (A2). Under the locks of §4 (candidate `FOR UPDATE`, application `FOR UPDATE`, offer `FOR UPDATE`, then the job and the opening as `jobs::openings::fill` takes them, then the `hired` stage `FOR SHARE`), it:
+
+1. checks the offer is `sent_to_candidate`, not expired, and of the current link version, and the candidate not anonymized;
+2. writes `accepted` with the signature evidence;
+3. calls `jobs::openings::fill` on the reserved opening (job requisitions spec §7.5), so the opening becomes `filled` and the job becomes `filled` when it has no `open` opening left;
+4. moves the application to the job's `hired` stage with the pipeline's move function (pipeline spec §7.4), from whatever stage it is in, with `moved_by: { kind: "candidate", id }` (A2); this writes the transition, the candidate's activity, the `hired` stage's automation runs and job, and, once ATS-004 S6 is merged, its live board event, exactly as any move does; when the application is already in `hired`, nothing moves;
+5. calls the onboarding seam's `launch` (§7.9): the Enterprise implementation writes the checklist, its items, and the `onboarding_invitation` email row; the Community implementation does nothing;
+6. writes the `offer_accepted_receipt` email row for the candidate and an `offer_answered` row for the submitter and each approver, enqueues their delivery, and writes `offer.accepted` to `audit_logs`.
+
+It commits all of these or none (test: a failure injected after each step leaves the offer `sent_to_candidate`, the opening `open`, the stage unchanged, and no checklist and no email row). Of an accept racing a withdrawal, exactly one commits (test). **Declining** writes `declined` with the reason and the note, the `offer_answered` rows, and `offer.declined`; it moves nothing and fills nothing.
+
+### 7.8 Emails (CE, S2; onboarding kinds S3, S4)
+
+Every email is an `offer_emails` row written in the transaction of its cause and delivered by the job `offers.email` (`{ organization_id, email_id }`) with the guard, claim, send, and fenced result write of ADR 0008 §2, at most 5 attempts, through the shared `EmailSender`, with the delivery guarantee of the pipeline spec §7.5. A row is `skipped` when the candidate is erased, its `link_version` is no longer current, the offer is withdrawn (for candidate kinds), or the user is deactivated.
+
+| Kind | To | Language | Content |
+| :--- | :--- | :--- | :--- |
+| `approval_request` | each approver, at submit | the job's | job title, candidate name, revision, and a link to the offer in the app; no pay |
+| `offer_sent` | the candidate, at send and resend | the candidate's | organization, job title, `expires_at`, and the link |
+| `offer_accepted_receipt` | the candidate | the candidate's | the letter, the signature evidence (name, time in UTC, letter SHA-256), and the disclosure version |
+| `offer_answered` | the submitter and each approver | the job's | accepted or declined, with the decline reason code, never the note; a link to the offer |
+| `onboarding_invitation` (S3) | the candidate, at launch and resend | the candidate's | organization, job title, `link_expires_at`, and the link |
+| `onboarding_reupload_requested` (S3) | the candidate | the candidate's | the item's label, the staff note, and the link |
+| `onboarding_completed` (S3) | the candidate | the candidate's | a confirmation |
+| `onboarding_document_alert` (S4) | the candidate | the candidate's | the item's label, the outcome messages (§7.12), and the link |
+
+A link in an email is computed by the delivery job from the row's `link_version`; it never appears in a row, a log, or an `audit_logs` detail. `audit_logs`: `offer.email_sent` with the kind and IDs.
+
+### 7.9 The onboarding seam and the launch (CE seam, EE implementation; S3)
+
+`Extensions` gains `onboarding: Arc<dyn Onboarding>` (A4), alongside `PiiMasker`:
+
+- `launch(&mut TenantTx, LaunchInput) -> Result<Option<OnboardingChecklistId>>`: called by the accept (§7.7). **Community:** returns `None` and writes nothing. **Enterprise:** resolves the checklist from the pack of the job's country and the offer's contract type (§6), writes `digital_onboarding_checklists` with `checklist_version`, one `onboarding_items` row per item of the checklist (applicability from no answers yet: items with a `when` are not applicable), and the `onboarding_invitation` email row, and writes `onboarding.launched` to `audit_logs`.
+- `resolve(pack, contract_type, answers) -> Checklist` and `check_document(…)` (S4, §7.12) are the other two methods; the Community implementation answers `NotAvailable`.
+- **Every onboarding route** (§7.10, §7.11) asks the seam first; in the Community build it answers `403 enterprise-feature` and reads nothing (test in both builds).
+
+### 7.10 The onboarding room API (EE; S3, checks S4)
+
+The candidate has no account: the onboarding link is the credential, as for the offer page.
+
+- **The link** is `/onboarding/open#token=…`, derived like the offer link with the label `"onboarding-link"`, the checklist ID, and its `link_version` under `OFFER_LINK_KEY` (A3), and handled by the page the same way (`Authorization: Onboarding <token>`). It is accepted while the checklist is `in_progress`, its `link_version` is current, `link_expires_at` has not passed, and the candidate is not anonymized; otherwise the same `invalid-token`.
+- **Operations** (public; an `OnboardingContext` of A3; the same rate limits as §7.6, plus 30 uploads per checklist per hour):
+
+| Operation | Request | Success | Errors |
+| :--- | :--- | :--- | :--- |
+| `GET /v1/onboarding/current` | — | `200 OnboardingState` | `invalid-token` |
+| `PUT /v1/onboarding/current/answers` | `{ <question_id>: "yes" \| "no" }` | `200 OnboardingState` | `409 onboarding-state-conflict` (an item already `accepted`), `422` |
+| `PUT /v1/onboarding/current/tax-id` | `{ kind, value }` | `200 OnboardingState` | `422 tax_id.*` (the pack's person tax ID rule, checksum included), `422` (a kind the checklist does not declare) |
+| `POST /v1/onboarding/current/items/{item_key}/document` | `multipart/form-data`, one file | `202 OnboardingState` | `413`, `415` (not an accepted content kind of the item, by magic bytes), `409` (item not applicable or already `accepted`), `422 onboarding.tax_id_required` (the item checks a tax ID and none is declared) |
+
+- **`OnboardingState`** = `{ organization_name, job_title, locale, status, questions: [ { id, answer } ], declared_tax_id: { kind, kinds_allowed, on_file } | null, items: [ { key, applicable, required, accepts, status, file_name, uploaded_at, outcomes, reupload_note } ], notice: { document_check, privacy_portal_url } }`. Labels and hints come from the locale bundles by pack and key. It never returns a document's bytes, a tax ID value or digest, or any staff identity.
+- **Answers** recompute every item's `applicable`; an item that becomes not applicable loses its document (row superseded, object queued for hard deletion). Answers cannot change once any item is `accepted`.
+- **The declared tax ID** is validated by the pack's person tax ID rule, normalized, and stored as kind and keyed digest (A6). Declaring a different value re-checks every document of a tax-checked item (S4).
+- **Uploads** lock the candidate `FOR SHARE` and the checklist `FOR UPDATE`, check the magic bytes (shared core §5.4), decode a PNG or JPEG within the limits of A5 and re-encode it in the same format **without metadata** (no EXIF, including location, XMP, IPTC, or text chunks) before it is stored, store it with a conditional write, mark the item's previous document superseded and queue its object for hard deletion (`object_deletions`), set the item's `current_document_id`, and write `onboarding.document_uploaded`. In S3 the document is `not_checked` and the item becomes `ready_for_review`; from S4 it is `pending`, the item becomes `checking`, and the check job is enqueued in the same transaction (§7.12).
+- The room shows the **document-check notice** from the pack: uploads are read automatically, on Talvoro's own servers, only to check readability, document type, and the tax ID; the text read is discarded; a person reviews every document, and a failed check never rejects anything (P9).
+
+### 7.11 Staff onboarding review (EE; S3)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET …/onboarding` | `onboarding.read` | `?status&cursor` | `200 { items, next_cursor }`: the unit's checklists with candidate, job, counts per item status | |
+| `GET …/applications/{application_id}/onboarding` | `onboarding.read` | — | `200` checklist with items, documents, and outcomes | `404` |
+| `GET …/onboarding/{checklist_id}/documents/{document_id}/download` | `onboarding.read` (`onboarding.manage` for a `sensitive` item) | — | `303` to a signed URL valid for 5 minutes | `404` |
+| `POST …/onboarding/{checklist_id}/items/{item_id}/accept` | `onboarding.manage` | `{ item_revision }` | `200` checklist | `409 onboarding-state-conflict` |
+| `POST …/onboarding/{checklist_id}/items/{item_id}/request-reupload` | `onboarding.manage` | `{ item_revision, note }` | `200` checklist | `409`, `422` (note 1 to 500 characters) |
+| `POST …/onboarding/{checklist_id}/resend` | `onboarding.manage` | — | `200` checklist | `409` (not `in_progress`) |
+| `POST …/onboarding/{checklist_id}/cancel` | `onboarding.manage` | — | `200` checklist | `409` |
+
+- **Accept** is allowed from `ready_for_review` and `needs_attention`; accepting a document whose check failed sets `accepted_with_failed_check` and is recorded in `audit_logs`. `item_revision` (the current document ID) makes an accept fail with `409` when the candidate uploaded a newer document meanwhile. The last required, applicable item accepted, with every question answered, sets the checklist `completed`, writes `onboarding.completed`, and queues the `onboarding_completed` email.
+- **Request re-upload** sets the item `reupload_requested` with the note and queues `onboarding_reupload_requested`.
+- **Every download** writes `onboarding.document_downloaded` (who, which document, never its content). Signed URLs follow shared core §5.4.
+- **Cancel** (a hire that fell through) ends the link and the checklist; documents stay until erasure or retention (§7.13).
+- Candidate fields pass through `PiiMasker`; `sensitive` items show their status to `onboarding.read` but their document only to `onboarding.manage`.
+
+### 7.12 `validate_onboarding_docs_job` and the OCR engine (EE; S4)
+
+- **`OcrEngine`** (A5), in `ats-ee`: `read(content_kind, bytes) -> Result<OcrText, OcrError>`, where `OcrText = { text, mean_confidence (0 to 1), characters }` and `OcrError` is `Unsupported` or `Failed`. Implementations:
+  - **`FixtureOcrEngine`**, deterministic: answers by the SHA-256 of the bytes from committed fixtures (text and confidence per fixture file), and for any other input returns empty text with confidence 0. Tests and the E2E server use it (`OCR_ENGINE=fixture`); A5 decides how a production server is kept from selecting it.
+  - **One real adapter**, which reads PNG and JPEG **locally, on Talvoro's own servers**, with no network call and no external account (A5: the assumption is the `ocrs` engine with its models in `OCR_MODEL_DIR`, pinned by SHA-256). It answers `Unsupported` for PDF.
+  - With `OCR_ENGINE=disabled` (the default when nothing is configured), uploads stay `not_checked` and go straight to a person.
+- **The job** `validate_onboarding_docs_job` (queue `onboarding.validate_docs`, input `{ organization_id, document_id }`) is enqueued in the upload's transaction. It claims the document as ADR 0008 §2 claims a send, reads the object, calls the engine in the blocking pool with a 30-second limit, and writes the result in a fenced transaction that locks the candidate `FOR SHARE` and the checklist `FOR UPDATE`, and writes nothing when the document is superseded, the checklist is not `in_progress`, or the candidate is erased. At most 3 attempts; a `Failed` after the last attempt marks the document `not_checked` and the item `ready_for_review`. The text is dropped when the job step ends.
+- **The checks**, in this order, on the text folded for case and diacritics:
+  1. **Readability.** `unreadable` when `mean_confidence < 0.70`, fewer than 30 characters were read, or the image's shorter side is under 600 pixels (a setting each). An unreadable document gets no other check.
+  2. **Document type.** `wrong_document_type` when the item has markers (§6.1) and none appears in the text at a word boundary.
+  3. **Tax ID** (items with `tax_id_check`). The pure function `tax_ids::find_in_text(kind, text)` in `ats-core` (A6) returns every substring that, after removing the separators OCR keeps (spaces, dots, dashes, slashes), is a **valid** tax ID of the kind under the pack's rule (checksum included; SSN structure rules). `tax_id_not_found` when there is none; `tax_id_mismatch` when there are some and none has the declared digest; nothing when one matches.
+- **Result.** No outcome: `passed`, item `ready_for_review`. Any outcome: `failed` with `check_outcomes`, item `needs_attention`, the `onboarding_document_alert` email row, and `onboarding.document_checked` in `audit_logs` (outcome codes only). `Unsupported` (a PDF): `unsupported`, item `ready_for_review`.
+- **Alerting at once.** The room polls `GET /v1/onboarding/current` every 2 seconds while an item is `checking`, for at most 60 seconds, then says the result will come by email. Each outcome has a translated message telling the candidate what to do (for example, for `unreadable`: "The photo is blurry or too small. Take a new photo in good light, with the whole document in the frame."). The candidate may upload again or leave the document for a person to review.
+- **Never a rejection.** A check never changes an item to `accepted` or removes a document; only a person accepts (§7.11, P9).
+- **Proptest (tax ID mismatch):** for every kind with a checksum or structure rule (`ssn`, `ein`, `cpf`, `cnpj` numeric and alphanumeric), for arbitrary valid declared IDs `d` and valid IDs `e ≠ d`, embedded with arbitrary formatting (with and without separators, OCR spacing) in arbitrary surrounding text: a text holding `e` and not `d` gives `tax_id_mismatch`; a text holding `d` gives no tax outcome, whatever else it holds; a text holding only a one-character change of `d` that is not valid gives `tax_id_not_found`; a text holding a one-character change of `d` that is valid gives `tax_id_mismatch`. No generated case without `d` ever passes.
+
+### 7.13 Candidate data (CE; S2, S3)
+
+- **Providers** (consent and privacy spec §7.6): S2 registers a provider claiming `job_offers`, `offer_approvals`, and `offer_emails`; S3 adds `digital_onboarding_checklists`, `onboarding_items`, and `onboarding_documents`. The schema test of unclaimed `candidate_id` tables passes.
+- **Export.** The candidate's offers with the letter, the terms, the answer, and the signature evidence; onboarding items with their status and outcomes, and each document with a one-hour signed URL in `files`. Never approval comments or approver identities.
+- **Erasure** follows the consent and privacy spec §7.6, including the Country Pack's legal hold, which schedules an erasure requested during the hold to its end. Offers keep their row, status, amounts, currency, period, and timestamps (offer dashboards count them) and lose `letter_body`, `rendered_letter`, `additional_terms`, `signature_name`, `signature_ip`, `signature_user_agent`, and `decline_note`. Checklists lose `declared_tax_id_digest` and become `cancelled`; documents' rows are deleted and their objects queued for hard deletion (`object_deletions`) in the erasure's transaction; `pending` email rows become `skipped` (`candidate_erased`). Erasure holds the candidate lock, so a job or an upload in flight either commits first and is erased, or sees the candidate anonymized and writes nothing.
+- **Activity.** Creating, submitting, and sending an offer are staff hiring events that set the candidate's `last_activity_at` (pipeline spec §4); the accept sets it through the stage move. Nothing the candidate does in the onboarding room changes it.
+
+### 7.14 Guards on jobs and openings (amends the job requisitions spec §7.4 and §7.5; S1)
+
+While an offer in `pending_approver`, `approved`, or `sent_to_candidate` reserves an opening, these get `409 job-state-conflict` with `detail` saying that an offer holds the opening, and change nothing: filling or cancelling that opening by hand, and unpublishing or closing its job. Each takes the job lock first and then reads the live offers of the job, so a guard and an offer write never both commit in a way that leaves an offer on a closed job or a cancelled opening (test with two connections). Withdrawing the offer releases the opening.
+
+## 8. Edition split
+
+| Requirement | Edition | Crate |
+| :--- | :--- | :--- |
+| Offers, approvals, the dispatch lock, letters, the candidate offer page, e-sign acceptance, the atomic accept, offer emails, and the offer pages | CE | `ats-core`, `ats-api`, `ats-workers`, `frontend/` |
+| Onboarding tables, routes, uploads, and the room and review pages (storage and plumbing) | CE code, active only in the Enterprise build | `ats-core`, `ats-api`, `frontend/` |
+| Checklist resolution, the launch, the document checks, `OcrEngine` and its adapters | EE | `crates/ats-ee` (through `Extensions`) |
+| Checklist data, markers, and vectors | data in the Country Packs | `crates/ats-core/src/country_packs/<id>/onboarding/` |
+
+- The Community build answers every onboarding operation with `403 enterprise-feature`, launches nothing on accept, and hides the onboarding pages (`Me.edition`). The Enterprise build composes the Enterprise `Onboarding` in `talvoro-ee`, as for `PiiMasker`.
+- The checklist data sits in the packs because `CLAUDE.md` §1 allows non-English text only there; `ats-ee` reads it and holds no non-English text (A4).
+- The edition parity transcript gains an offer created, submitted, approved, sent, and accepted (S2), which both builds must reproduce; the transcript excludes the onboarding operations, whose edition difference is asserted by their own tests.
+- `client_reviewer` (EE) gets no offer or onboarding permission.
+
+## 9. Slices and acceptance criteria
+
+Each slice is one ticket and one pull request. Order: **S1 → (S2, S5 against S1's contract) → S3 → S4 → S6**. Backend engineers take S1 to S4; the frontend engineer takes S5 as soon as S1 is merged (its E2E needs S2) and S6 after S4.
+
+"Backend" below means the slice adds no page. Every slice that adds or changes an API operation regenerates `openapi/openapi.json` and `frontend/src/lib/api-types.gen.ts`, so it changes `frontend/` and passes the full gate, existing E2E suite included (§10).
+
+| Slice | Size (changed lines, estimate) | Depends on | Waits for |
+| :--- | :--- | :--- | :--- |
+| S1 Offers API, approval gate, and the dispatch lock (the API contract) | 2,300 | ATS-003 S3 (`jobs::openings::fill`, the job and opening transitions it guards); ATS-004 S1 (`applications`) | ADR: A1 |
+| S2 Sending, the candidate offer page API, e-sign acceptance, and the atomic accept | 2,200 | S1 | ADR: A2, A3 |
+| S3 Onboarding checklists, the room, uploads, and staff review (EE) | 2,500 | S2; ATS-005 S2 (the tax ID digest) | ADR: A4, A6 |
+| S4 `validate_onboarding_docs_job` and the OCR engine (EE) | 1,600 | S3 | ADR: A5, A6 |
+| S5 Offer pages and the candidate offer page | 2,000 | S1 (contract), S2 (E2E); ATS-004 S4 (the application drawer) | — |
+| S6 Onboarding room and review pages, and the epic's journey (EE) | 1,800 | S3, S4, S5 | — |
+
+### Files and tables shared with epics in flight
+
+Engineers on other epics change these at the same time; each slice rebases on `main` before its gate and keeps its edits to these files additive.
+
+| Slice | Shared with ATS-003 S3, S4, S6, S7; ATS-004 S1 to S8; ATS-005; ATS-006; ATS-008; ATS-011; ATS-012 |
+| :--- | :--- |
+| S1 | Tables: `jobs`, `job_openings` (the guards of §7.14 change the ATS-003 S3 transition functions in `crates/ats-core/src/jobs/`), `applications`, `candidates` (activity), `audit_logs`. Files: the role matrix and its snapshot (`crates/ats-core/src/auth/permissions.rs`; ATS-004, ATS-005, ATS-008, ATS-011, and ATS-012 add permissions), the `AuditEvent` enum (`crates/ats-core/src/privacy/audit.rs`), the problem types (`crates/ats-api/src/error.rs`), the Country Pack directories (`crates/ats-core/src/country_packs/*/offers/`, new; ATS-005, ATS-008, ATS-011, ATS-012 add their own subdirectories), the cross-tenant proptest harness (`crates/ats-api/tests/isolation/`), the route coverage test, the edition parity transcript (`crates/ats-diff-oracle/`, a `CODEOWNERS` path), `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/`. |
+| S2 | Tables: `job_openings` and `jobs` (through `jobs::openings::fill`), `applications` and `stage_transitions` (the move to `hired`; the `candidate` principal kind in `moved_by`), `stage_automation_runs`, `pipeline_events` once ATS-004 S6 is merged. Files: the pipeline move function in `crates/ats-core/src/pipeline/` (ATS-004 S2, S6, S7), `crates/ats-workers/src/lib.rs` (the `offers.email` job; ATS-002 S7, ATS-004 S2, ATS-012 add jobs there), the API router and startup (the `OfferContext` and `OFFER_LINK_KEY`), the provider list (`crates/ats-core/src/privacy/registry.rs`), the edition parity transcript, `docs/deployment/`, `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/`. |
+| S3 | Files: `crates/ats-core/src/extensions.rs` and `crates/ats-ee/` (ATS-001 S11a adds `SsoProvider` there), the Country Pack directories (`*/onboarding/`, new), the tax ID module (`crates/ats-core/src/country_packs/tax_id.rs`; ATS-005 S2 adds the digest), the image re-encoding without metadata (ATS-006 S2 needs the same function: whichever lands second reuses the first), `Cargo.toml`/`Cargo.lock` (an image codec if not already present), the provider list, the role matrix, the locale bundles, `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/`. |
+| S4 | Files: `crates/ats-ee/` (`OcrEngine`, its adapters), `crates/ats-ee/Cargo.toml` and `Cargo.lock` (the OCR engine), `crates/ats-workers/src/lib.rs` (the validation job), `.github/workflows/` (fetching the pinned OCR models for the adapter's test, if A5 keeps them out of the repository; the CTO owns that change), `docs/deployment/`. |
+| S5 | Files: the application drawer (`frontend/src/routes/_app/jobs/` and the S4 board components of ATS-004; ATS-004 S5, ATS-011, and ATS-012 add sections there), the router tree (a new `offers` route and the public `/offer/open` route), the header navigation, the locale bundles. |
+| S6 | Files: the application drawer, the router tree (`/onboarding` and the public `/onboarding/open`), the locale bundles, the E2E fixtures (`frontend/e2e/fixtures/`, the OCR fixture images). |
+
+### S1. Offers API, approval gate, and the dispatch lock (backend; full gate)
+
+Depends on: ATS-003 S3, ATS-004 S1. Delivers the staff offer contract that S5 builds against.
+
+1. Migration adds `job_offers` (with S2's columns, all nullable or defaulted, so S2 adds no migration for them) and `offer_approvals` per §5.1 and §5.2, under forced row-level security, with the `CHECK` constraints and the two partial unique indexes; the schema test covers both tables.
+2. The operations of §7.2 with their locks, validations, and `audit_logs` actions; `offers.read`, `offers.manage`, and `offers.approve` in the role matrix, its snapshot, the multi-tenant spec §6.2 table, and `GET /v1/roles`; an admin API key gets `offers.read` and `offers.manage` and never `offers.approve` (property test).
+3. The state machine of §7.3: every transition a conditional update; separation of duties with the owner exception and `self_approved`; an approver who lost `offers.approve` gets `403 not-an-approver`; races (two approvals of the last pending row, approve against recall, reject against approve) leave exactly one winner (tests with two connections).
+4. The offer letter of §7.5: the pack templates in `en-US` and `pt-BR` for every pack, the placeholders, the formatting rules, `offer.unknown_placeholder` and `offer.placeholder_without_value`, rendering and hashing at submission (determinism test; a test vector per pack and language).
+5. Pay findings of §7.4 (one test per finding).
+6. The guards of §7.14 on the ATS-003 transitions, each with a test, including the two-connection test.
+7. **Dispatch lock property test (§7.3)** over the S1 operations, with a test-only `send` that calls the same `ats-core` transition function S2 exposes, and the `CHECK` constraints asserted by direct SQL that tries to write a sent row without an approval (refused with SQLSTATE `23514`).
+8. Cross-tenant proptest over the new operations and tables; route coverage; the edition parity transcript gains an offer created, submitted, and approved.
+
+### S2. Sending, the candidate offer page API, e-sign acceptance, and the atomic accept (backend; full gate)
+
+Depends on: S1.
+
+1. `send` and `resend` of §7.6 with the dispatch lock, `OFFER_LINK_KEY` (startup refuses a missing or short key; `docs/deployment` states rotation), the derived token, and `offer_emails` with the `offers.email` job (§7.8, ADR 0008 §2 claim pattern; Mailpit integration test per kind of this slice).
+2. The public operations of §7.6 with `OfferContext`: token verification in constant time; one `invalid-token` body for every refused case (unknown, tampered, older version, withdrawn, anonymized, past the 30-day read window), asserted equal byte for byte; rate limits; `Origin` checks; `offer.viewed` once per version.
+3. Expiry against the database clock (tests with the injectable clock and a stopped worker); decline allowed after expiry; resend revives.
+4. Acceptance of §7.7: the signature evidence, the hash checks, the idempotent retry; **the atomic accept**: fill, the move to `hired` with the `candidate` principal kind, the seam's `launch` (Community: nothing), the email rows, and `audit_logs`, all or nothing (failure injection after each step); accept racing withdraw; the job becomes `filled` when the reserved opening was its last `open` one, and stays `open` otherwise (tests).
+5. Decline with reason and note; `offer_answered` without the note.
+6. The candidate data provider of §7.13 for offers: export, erasure (fields cleared, rows kept), the legal hold, a PII canary in the letter, the signature name, and the decline note absent after erasure.
+7. The dispatch lock property test extended with send, accept, and decline; the edition parity transcript gains send and accept; cross-tenant proptest; route coverage.
+
+### S3. Onboarding checklists, the room, uploads, and staff review (backend, EE; full gate)
+
+Depends on: S2, ATS-005 S2 (the tax ID digest, A6).
+
+1. Migration adds `digital_onboarding_checklists`, `onboarding_items`, and `onboarding_documents` per §5.4 to §5.6 (with S4's check columns), under forced row-level security; the schema test covers them.
+2. The pack data of §6 for `us`, `eu`, `br`, and `generic` (`checklists.toml`, `markers.tsv`, `vectors.tsv`), the `en-US` and `pt-BR` labels and hints in the locale bundles, and `checklist_version`.
+3. The `Onboarding` seam in `Extensions` with the Community implementation (§7.9) and the Enterprise implementation in `ats-ee` (`launch`, `resolve`), composed by `talvoro-ee`; the accept of S2 launches a checklist in the Enterprise build and none in the Community build (tests in both builds).
+4. **Completeness proptest (§6.3)**, both properties, in `cargo test -p ats-ee --features enterprise`.
+5. The room operations of §7.10 with `OnboardingContext`: answers, the declared tax ID (digest only; a canary test finds the value nowhere in the database, logs, or responses), uploads with magic bytes, the metadata-free re-encoding (test: an uploaded JPEG with EXIF GPS data is stored without any EXIF segment), superseding, and the `invalid-token` cases.
+6. Staff review of §7.11: list, read, download with `onboarding.document_downloaded`, `sensitive` items limited to `onboarding.manage`, accept with `item_revision`, request re-upload, resend, cancel, completion; `onboarding.read` and `onboarding.manage` in the role matrix (users only).
+7. The onboarding email kinds of S3 (Mailpit tests). Every onboarding operation answers `403 enterprise-feature` in the Community build (test over the route list).
+8. The candidate data provider of §7.13 for onboarding: export with signed URLs, erasure (objects queued and hard-deleted, every version), legal hold; cross-tenant proptest; route coverage.
+
+### S4. `validate_onboarding_docs_job` and the OCR engine (backend, EE; full gate)
+
+Depends on: S3.
+
+1. `OcrEngine` with `FixtureOcrEngine`, the real local adapter of A5, and `OCR_ENGINE` (`fixture`, the adapter's name, `disabled`); the adapter's contract test reads committed sample images (a clear one, a blurred one) and asserts readable text and a low confidence respectively; no network call (test with the network disabled for the process, as A5 decides).
+2. The job of §7.12: enqueued in the upload transaction, claim and fenced write, the 30-second limit, 3 attempts, the skips (superseded, cancelled, erased), and the text dropped (a canary in a fixture's text is absent from the database, the logs, and every response).
+3. The checks of §7.12 in order, with one test per outcome and per item kind, and a re-check of tax-checked documents when the declared tax ID changes.
+4. `tax_ids::find_in_text` in `ats-core` and the **tax ID mismatch proptest** of §7.12.
+5. The alert: item `needs_attention`, the `onboarding_document_alert` email (Mailpit), `onboarding.document_checked` with outcome codes only.
+6. `docs/deployment` states `OCR_ENGINE`, the model files and their checksums, and the limits.
+
+### S5. Offer pages and the candidate offer page (frontend)
+
+Depends on: S1 for the contract (it starts as soon as S1 is merged); S2 for its E2E; ATS-004 S4 (the application drawer).
+
+1. The application drawer gains an **Offer** section (`offers.read`): the live offer with its status, terms, letter, approvers and their decisions, pay findings, and answer; "Create offer" (`offers.manage`) when there is none, with the job's open openings to choose from.
+2. The **offer editor**: opening, contract type (from the job profile), start date, currency, amounts entered in major units and converted to minor units with the currency's exponent (no floating point), period, sign-on bonus, variable pay target, additional terms, the letter with a placeholder list and a live preview, approvers picked from the unit's member directory among users with `offers.approve`, and the answer window; server `422` pointers shown on their fields, translated.
+3. **Actions** by status, each with confirmation where it ends something: submit, recall, reopen, send, resend, withdraw; an approver sees approve and reject (comment required) on the current revision; "Send" is shown only in `approved`, and a `409 offer-state-conflict` from a stale page shows the current status.
+4. `/offers` lists the active unit's offers with status filters, and a **My approvals** view of `GET /v1/me/offer-approvals`; both link to the drawer.
+5. **The candidate offer page** `/offer/open#token=…` (public, outside the app shell, in the offer's language, Light and Dark): the token handling of §7.6; the organization, job, terms with amounts formatted by `Intl`, and the letter; the e-signature disclosure; the typed-name field and the agreement checkbox; accept and decline (reason, optional note); the expired, answered, and invalid-link states, translated.
+6. Every interactive element has a deterministic `data-testid` (REL-07); semantic tokens only.
+7. Playwright E2E (`frontend/e2e/offers.spec.ts`), with two browser contexts: a recruiter creates and submits an offer with a hiring manager as approver; **the approval gate**: the recruiter sees no "Send" while it is pending, and a forced send through the API answers `409 offer-state-conflict`; the hiring manager, in the second context, approves from My approvals; the recruiter sends; the candidate's email reaches Mailpit; the candidate opens the link, **signs and accepts**; the application shows in `hired`, and the job page shows the opening `filled` and the job `filled` (its only opening). In `en-US` and `pt-BR`, Light and Dark.
+
+### S6. Onboarding room and review pages, and the epic's journey (frontend, EE)
+
+Depends on: S3, S4, S5. Runs against the Enterprise origin (`enterpriseAppOrigin`) with `OCR_ENGINE=fixture`.
+
+1. **The onboarding room** `/onboarding/open#token=…` (public, outside the app shell, in the candidate's locale, mobile-first, Light and Dark): the token handling of §7.10; the questions; the tax ID field labelled for its kind; one card per applicable item with its label, hint, accepted formats, status, and an upload control that offers the camera on a phone; the document-check notice; while an item is `checking`, a progress state polled per §7.12; each outcome's translated message with "Upload again"; re-upload notes from staff; the completed and invalid-link states.
+2. **Staff review**: the drawer's **Onboarding** section and `/onboarding` (the unit's checklists): items with status, outcomes, and the document opened through the download route; accept (with a confirmation that names a failed check when there is one), request re-upload with a note, resend, cancel. Hidden in the Community build (`Me.edition`), with the translated Enterprise note.
+3. `data-testid`s and semantic tokens as in S5.
+4. **Playwright E2E, the epic's journey** (`frontend/e2e/onboarding.spec.ts`, Enterprise origin): the offer approval gate and the e-sign acceptance as in S5 for a US `full_time` job; the opening and the job are `filled`; the onboarding invitation reaches Mailpit; the candidate answers `i9_list_a = yes`, declares an SSN, and uploads a W-4 fixture whose text holds a different valid SSN: the room shows the **tax ID mismatch alert** within the poll window and the alert email arrives; a blurred fixture shows the **unreadable** alert; the candidate **uploads a valid W-4** and the item becomes ready for review; the remaining items are uploaded; the recruiter accepts each and the checklist shows `completed`. In `en-US` and `pt-BR`, Light and Dark.
+
+## 10. Verification gate
+
+Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its final commit, plus `cargo deny check licenses bans sources`. New dependencies (an image codec in S3 if none is present, the OCR engine in S4) go to the CTO before they land, with their licenses on the `deny.toml` allow list.
+
+Gate mode: every slice runs the full gate. A slice without pages still changes `frontend/` through the regenerated API types.
+
+- `proptest`: the dispatch lock (S1, S2); zero cross-tenant access (S1 to S4); **Country Pack checklist completeness** (S3, §6.3); **tax ID mismatch** (S4, §7.12).
+- Playwright E2E, each in `en-US` and `pt-BR`, Light and Dark: **offer approval gate, e-sign acceptance, and the opening marked `filled`** (S5); **the full journey with the OCR mismatch alert and the valid re-upload** on the Enterprise origin (S6).
+
+| Slice | `FEATURE_MAP.md` row (Feature) | E2E spec or test command | Gate mode |
+| :--- | :--- | :--- | :--- |
+| ATS-015 S1 | Offers API: `job_offers` and `offer_approvals`, multi-currency pay, Country Pack offer letters rendered at submission, 1 to 3 named approvers with `offers.approve` and separation of duties, the dispatch lock in conditional updates and `CHECK` constraints, pay findings, guards on openings held by an offer | `cargo test -p ats-core -p ats-api` (dispatch lock proptest, approval races, letter vectors, opening guards, cross-tenant proptest, parity transcript) | Full (existing E2E suite) |
+| ATS-015 S2 | Offer dispatch and acceptance: send and resend with the derived offer link, the public offer page API, the e-signature evidence, expiry, decline, and the atomic accept that fills the opening, moves the application to `hired`, and launches onboarding | `cargo test -p ats-core -p ats-api -p ats-workers` (atomic accept with failure injection, token refusals, expiry, Mailpit, erasure canary, dispatch lock proptest) | Full (existing E2E suite) |
+| ATS-015 S3 | Digital onboarding (EE): Country Pack checklists for `us`, `eu`, `br`, and `generic`, the onboarding seam, the onboarding room API with metadata-free uploads and the declared tax ID digest, staff review and completion | `cargo test -p ats-core -p ats-api`; `cargo test -p ats-ee --features enterprise` (checklist completeness proptest, Community `403 enterprise-feature`, uploads, review, erasure) | Full (existing E2E suite) |
+| ATS-015 S4 | `validate_onboarding_docs_job` (EE): the `OcrEngine` with the fixture engine and a local adapter, readability, document type, and tax ID cross-check, the candidate alert | `cargo test -p ats-core -p ats-workers`; `cargo test -p ats-ee --features enterprise` (tax ID mismatch proptest, check outcomes, OCR text canary, Mailpit) | Full (existing E2E suite) |
+| ATS-015 S5 | Offer pages: the drawer's offer section, the offer editor, approvals and My approvals, the offers list, and the candidate offer page with e-sign acceptance | `frontend/e2e/offers.spec.ts` | Full (UI) |
+| ATS-015 S6 | Onboarding pages (EE): the onboarding room with live check results, staff review, and the epic's journey from offer approval to a completed checklist | `frontend/e2e/onboarding.spec.ts` | Full (UI) |
+
+## 11. Decisions
+
+### 11.1 Board questions
+
+None. Every acceptance criterion of the epic is in a slice. For the Board's information, reported on the epic issue: HRIS and payroll export, named in the epic's license scope but not in its deliverables or gate, is Phase 2 (§12); the epic's goal names the W-2, which no new hire provides (§3); the e-signature is a native simple electronic signature (P6); the automatic check reads photos (PNG, JPEG), and PDF uploads go to a person (P10).
+
+### 11.2 Architecture decisions for the CTO (ADR)
+
+| ID | Decision needed | What this spec assumes | Tickets it changes |
+| :--- | :--- | :--- | :--- |
+| A1 | The offer state machine and the dispatch lock: the transition functions in `ats-core`, the `CHECK` constraints, approvals bound to a revision and a letter hash; the lock order with offers and checklists inserted into ADR 0008 §3; the guards of §7.14 on the ATS-003 transitions without a deadlock. | Conditional updates in one `ats-core` module; the order candidate, application, offer, checklist, job, opening, stage; job-side guards take the job lock and read live offers without locking them. | S1, S2 |
+| A2 | The atomic accept: one guarded `TenantTx` composing `jobs::openings::fill`, the pipeline move function, the onboarding seam's `launch`, and the transactional enqueue; the `candidate` principal kind in `stage_transitions.moved_by` and `audit_logs`. | The functions take the caller's `TenantTx`; `moved_by` gains `{ kind: "candidate", id }`; nothing is sent before the commit. | S2, S3 |
+| A3 | The candidate links: the derived tokens under `OFFER_LINK_KEY` with domain-separated labels, `OfferContext` and `OnboardingContext` (what each may read and write), rate limits, multipart limits on a public route, and the client IP used for the signature evidence. | As the scheduling link of ATS-012 (its A5), one key for both links, contexts minted by `ats-core` per request. | S2, S3 |
+| A4 | The onboarding seam: the `Onboarding` trait in `Extensions`, the Community and Enterprise implementations, how `ats-ee` reads checklist data that lives in `ats-core`'s pack directories, the file formats, and `checklist_version`. | Data files compiled into `ats-core` and exposed as typed data; resolution and checks only in `ats-ee`; `checklist_version` a hash of the pack's onboarding files. | S3, S4 |
+| A5 | The OCR engine: the real local adapter (engine, models, where they come from, how the test gets them without a network call at test time), keeping `fixture` out of production, image decoding limits (pixels, decompression bombs), the blocking pool and the time limit. | The `ocrs` engine (pure Rust, permissive licence) in `ats-ee`, models in `OCR_MODEL_DIR` pinned by SHA-256 and fetched by CI; `fixture` only with an explicit test setting; at most 40 megapixels decoded. | S4 (and S3 for decoding) |
+| A6 | The tax ID side: reuse of ATS-005's keyed digest (its A3) for the declared tax ID, and `tax_ids::find_in_text` (patterns per kind, separators OCR keeps). | The same digest function and key as ATS-005; `find_in_text` in the Country Pack tax ID module. | S3, S4 |
+
+This spec is security-sensitive (public token routes, uploads of identity documents, tax IDs, an e-signature record): its pull request gets the one adversarial pass before any code.
+
+### 11.3 Made in this spec (product)
+
+| ID | Decision |
+| :--- | :--- |
+| P1 | One live offer per application, and each live offer reserves one opening; the opening cannot be filled, cancelled, or closed under it (§7.14). |
+| P2 | 1 to 3 named approvers per offer, every one must approve the submitted revision, in any order; any rejection returns the offer to `draft`. Separation of duties follows the Board's answer for jobs (an owner may self-approve, recorded). |
+| P3 | Only `draft` is editable; any change after a submission is a new revision that every approver signs off on again. The letter is rendered and frozen at submission, so approvers approve the exact text the candidate signs. |
+| P4 | Offers may be in a currency different from the job's range; without exchange rates the difference is shown, never converted. |
+| P5 | Expiry is checked on every request, not by a sweep; an expired offer can still be declined, and a resend revives it. |
+| P6 | The e-signature is a native simple electronic signature: typed name, agreement to sign electronically, the letter and disclosure hashes, time, address, and user agent, with a receipt to the candidate. Provider integrations are Phase 2. |
+| P7 | Accepting moves the application to `hired` as well as filling the opening, so the board and the job agree; declining moves nothing, and the team decides what follows. |
+| P8 | Onboarding is an Enterprise feature (the epic's license scope); the Community build still fills the opening and moves the application on accept. |
+| P9 | A document check never rejects: it alerts the candidate at once, and a person accepts every document, also one whose check failed (recorded). This keeps the positioning rule that integrity signals never reject automatically. |
+| P10 | The automatic check runs locally on Talvoro's servers and sends nothing to any outside service, so identity documents never leave the deployment; the text read is discarded. It is not AI scoring and needs no `ai_scoring` consent: the room tells the candidate what is checked and why. PDF uploads are not checked automatically in v1. |
+| P11 | A person tax ID declared for onboarding is stored only as a keyed digest, like the tax ID of an application. |
+| P12 | Image uploads are stored without metadata (no location data from a phone camera). |
+
+### 11.4 Assumptions on unmerged contracts
+
+| Contract | Delivered by | Used by |
+| :--- | :--- | :--- |
+| `jobs::openings::fill`, the opening and job transitions (`fill`, `cancel`, `unpublish`, `close`) that S1 guards, and `jobs.approve` as the pattern for `offers.approve` | ATS-003 S3 | S1, S2 |
+| `applications`, the stage move function with its locks, and the `hired` stage | ATS-004 S1 | S1, S2 |
+| The transactional enqueue and the claim, send, and fenced result write of queued emails (ADR 0008 §2 is on `main`; its first implementation) | ATS-004 S2 | S2 (pattern only; S2 does not wait for it) |
+| The live board event a move records | ATS-004 S6 | S2 (only once merged) |
+| The application drawer | ATS-004 S4 | S5, S6 |
+| The keyed tax ID digest (`IDENTITY_DIGEST_KEY`) | ATS-005 S2 (its A3) | S3, S4 |
+| The image re-encoding without metadata | ATS-006 S2 | S3 (whichever lands first provides it) |
+| The guarded `TenantTx` | ATS-001 S8a1 | every slice (through ATS-004 S1) |
+
+Already on `main`: tenancy, `AuthContext`, `TenantTx`, and the cross-tenant proptest harness (ATS-001 S1, S4); the Country Pack engine and person tax ID rules (ATS-001 S3); `Extensions` with `PiiMasker` and the `talvoro-ee` binary (ATS-001 S10); candidates, the consent ledger, `audit_logs`, export, erasure, legal holds, and the retention sweeper (ATS-002 S2, S3, S6, S7); jobs, openings, and contract types (ATS-003 S1); object storage with magic bytes and signed URLs (ATS-000 S3); email with the Mailpit harness (ATS-000 S6); ADR 0008 (lock order, claim pattern).
+
+## 12. Phase 2
+
+Beyond the epic's acceptance criteria; no ticket in this epic.
+
+- **HRIS and payroll export (EE):** a typed export of the accepted offer and the accepted onboarding data to HRIS and payroll systems, behind a pluggable trait.
+- Third-party e-signature providers (DocuSign, Clicksign) and advanced or qualified signatures (eIDAS, ICP-Brasil).
+- Reusable offer letter templates per business unit, and PDF letters.
+- Ordered and rule-based approval chains, delegation, and reminders.
+- Exchange rates for cross-currency comparisons.
+- OCR of PDF files (text layer and scanned pages) and HEIC photos; PDF metadata removal.
+- Employer-side steps: Form I-9 Section 2, E-Verify, US state withholding forms, eSocial S-2200.
+- Rescinding an accepted offer; counter-offers.
+- Onboarding tasks beyond documents.
+
+## 13. Glossary additions
+
+Added to `GLOSSARY.md` by this spec's pull request, in a new "Offers and onboarding" section.
+
+- **Offer**: a proposal of employment or engagement to the candidate of one application, with pay, a start date, a contract type, and a letter; `draft`, `pending_approver`, `approved`, `sent_to_candidate`, `accepted`, `declined`, or `withdrawn`.
+- **Live offer**: an offer that is not `declined` or `withdrawn`; an application has at most one.
+- **Offer revision**: one submitted version of an offer; approvals belong to a revision, and any change after a submission makes a new one.
+- **Offer approver**: a user named on an offer who holds `offers.approve` and must approve its current revision before it can be sent.
+- **Dispatch lock**: the rule that an offer reaches the candidate only from `approved`, after every approver of its current revision has approved it, enforced in code and by database constraints.
+- **Offer letter**: the plain-text letter of an offer, rendered from placeholders and frozen at submission; the candidate signs its hash.
+- **Pay finding**: a non-blocking note on an offer's pay against the job's salary range, shown to approvers.
+- **Offer link**: the private link that lets a candidate read and answer one offer; derived from a key, never stored.
+- **E-signature evidence**: what Talvoro records when a candidate accepts: the typed name, the agreement to sign electronically, the letter and disclosure hashes, the time, the address, and the user agent.
+- **Atomic accept**: the one transaction that accepts an offer, fills its opening, moves the application to `hired`, and launches onboarding.
+- **Onboarding checklist**: the documents and questions a new hire completes for the job's Country Pack and contract type (Enterprise).
+- **Onboarding item**: one document of a checklist, with its status from `missing` to `accepted`.
+- **Onboarding room**: the new hire's private page to answer the checklist's questions, declare a tax ID, and upload documents.
+- **Legal minimum**: the items a Country Pack's vectors say the law requires for a contract type, against which the checklist completeness test checks the checklist.
+- **Declared tax ID**: the person tax ID a new hire gives in the onboarding room, stored only as a keyed digest and compared with the tax IDs found on documents.
+- **Document check**: the automatic reading of an upload for readability, document type, and the declared tax ID; it alerts, never rejects.
+- **OCR engine**: the pluggable reader that turns a document image into text for the document check: a deterministic fixture engine in tests and a local engine in production.
+- **Document marker**: a word or phrase that identifies a document type when it appears on the document.
