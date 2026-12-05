@@ -66,6 +66,8 @@ generic.knockout.religion	Qual é a sua religião?	knockout_question
 generic.knockout.religion	Qual e a sua religiao?	knockout_question
 generic.knockout.race	Qual é a sua raça ou cor?	knockout_question
 generic.knockout.race	Qual e a sua raca ou cor?	knockout_question
+generic.knockout.race	Qual é a sua cor ou raça?	knockout_question
+generic.knockout.race	Qual e a sua cor ou raca?	knockout_question
 generic.knockout.sex	Qual é o seu gênero?	knockout_question
 generic.knockout.sex	Qual e o seu genero?	knockout_question
 generic.knockout.origin	Onde você nasceu?	knockout_question
@@ -105,3 +107,9 @@ none	Você tem experiência em cadastros com data de nascimento e local de nasci
 none	Você tem experiência com registros de país de nascimento e ano de nascimento?	knockout_question
 none	Você é faixa preta em Lean Seis Sigma?	knockout_question
 none	Você tem pelo menos 2 anos de aprendizagem como eletricista?	knockout_question
+none	Qual é a sua cor favorita da paleta da marca?	knockout_question
+none	Qual e a sua cor favorita da paleta da marca?	knockout_question
+none	Onde nasceu o seu interesse por logística?	knockout_question
+none	Onde nasceu o seu interesse por logistica?	knockout_question
+none	Há quantos anos tem carteira de motorista?	knockout_question
+none	Ha quantos anos tem carteira de motorista?	knockout_question

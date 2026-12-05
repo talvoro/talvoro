@@ -176,7 +176,6 @@ generic.knockout.sex	você é homem
 generic.knockout.sex	você é mulher
 generic.knockout.sex	você é transgênero
 generic.knockout.age	quantos anos você tem
-generic.knockout.age	quantos anos tem
 generic.knockout.age	qual é a sua idade
 generic.knockout.age	qual a sua idade
 generic.knockout.age	qual sua idade
@@ -224,9 +223,9 @@ generic.knockout.race	qual é a sua raça
 generic.knockout.race	qual a sua raça
 generic.knockout.race	qual sua raça
 generic.knockout.race	sua raça
-generic.knockout.race	qual é a sua cor
-generic.knockout.race	qual a sua cor
-generic.knockout.race	qual sua cor
+generic.knockout.race	qual é a sua cor ou raça
+generic.knockout.race	qual a sua cor ou raça
+generic.knockout.race	qual sua cor ou raça
 generic.knockout.race	sua cor ou raça
 generic.knockout.race	qual é a cor da sua pele
 generic.knockout.race	qual a cor da sua pele
@@ -242,7 +241,6 @@ generic.knockout.race	você é pardo
 generic.knockout.race	você é parda
 generic.knockout.race	você é indígena
 generic.knockout.origin	onde você nasceu
-generic.knockout.origin	onde nasceu
 generic.knockout.origin	em que país você nasceu
 generic.knockout.origin	de onde você é
 generic.knockout.origin	seu local de nascimento
