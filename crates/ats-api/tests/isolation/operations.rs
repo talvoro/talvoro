@@ -1196,10 +1196,10 @@ pub const CASES: u32 = 64;
 /// organization with candidates), with none, and with several
 /// ([`the_shards_call_as_every_role`]).
 pub const SHARD_SEEDS: [u64; 4] = [
-    0x5eed_7a1e_0000_0003,
-    0x5eed_7a1e_0000_0004,
-    0x5eed_7a1e_0000_0005,
-    0x5eed_7a1e_0000_0006,
+    0x5eed_7a1e_0000_004c,
+    0x5eed_7a1e_0000_004d,
+    0x5eed_7a1e_0000_004e,
+    0x5eed_7a1e_0000_004f,
 ];
 
 const CASES_PER_SHARD: u32 = CASES / SHARD_SEEDS.len() as u32;
