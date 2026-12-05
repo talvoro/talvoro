@@ -192,17 +192,19 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Open roles board**: the block that lists the unit's open jobs, with country and department filters.
 - **Fast Apply**: the public application form: name, contact, resume, knockout answers, and the consent bar, with no account.
 - **Consent bar**: the part of the form that shows the controller's privacy notice and offers each consent purpose, unticked.
-- **Identity resolution**: matching a public application to the existing candidate of the unit with the same email, and flagging other candidates with the same tax ID or phone as duplicate hints, without overwriting stored fields (`upsert_candidate_identity`).
-- **Identity mismatch**: the fields a submission sent that differ from the matched candidate's stored values, shown to staff.
-- **Duplicate hint**: another candidate of the unit that shares a submission's tax ID or phone, shown to staff; never merged or changed automatically.
-- **Application submission**: one public submission of the application form: its resume, answers, contact, identity checks, and pending consent choices.
-- **Confirming a submission**: the person's explicit confirmation of one submission in a privacy portal session opened by a link sent to the address, after seeing its reference and content; redeeming a link alone confirms nothing; it grants the submission's ticked consent purposes and starts its first-stage automations.
+- **Contact key**: the one key a public submission must prove: the email when given, else the phone.
+- **Identity resolution**: at a submission's confirmation, attaching it to the unit's candidate that holds the proven contact key, or creating a candidate that holds only that key, without overwriting stored fields.
+- **Identity mismatch**: the fields a confirmed submission sent that differ from the attached candidate's stored values, shown to staff field by field.
+- **Duplicate hint**: another candidate of the unit that holds a submission's tax ID, profile URL, or second contact key, found on read and shown per key to staff who see that key unmasked; never merged or changed automatically.
+- **Application submission**: one public submission of the application form: its contact key, resume, answers, other keys, and pending consent choices. It holds no candidate until it is confirmed.
+- **Confirming a submission**: proving its contact key, by an explicit confirm in a session opened by the emailed link or by the one-time code; it attaches the submission to the unit's holder of the key or creates a candidate, creates or extends the application, and records the consent choices.
+- **Confirmation session**: the 30-minute session that a confirmation link opens, bound to one unit and one email, in which the person confirms the submissions made under that email.
 - **Submission reference**: the short random code a public application shows on its confirmation page and repeats in its confirmation email, so the person can recognize their own submission; never a lookup key.
-- **Dropped submission**: a public submission that stores nothing because it went over an intake limit or went to an application that already has 5 confirmed submissions; staff see only a count per job.
-- **Candidate document**: a stored file about a candidate, such as a resume, kept per submission.
-- **Confirmed after move**: the mark on an application of the public intake whose first confirmation came after staff had moved it out of its first stage, so staff notice it; it never moves the application.
-- **Knockout flag**: the mark on an application with a disqualifying knockout answer in a confirmed submission; it never moves or rejects the application.
-- **Provisional profile field**: a name, phone, or country that a public submission set when it created the candidate; the candidate's first confirmed submission sets it from its own values, and a staff edit makes it staff-set.
+- **Dropped submission**: a public submission that stores nothing because it went over an intake limit, or that is deleted because its confirmation would give an application a sixth submission; staff see only a count per job.
+- **Expired submission**: an unconfirmed submission older than 48 hours; it can no longer be confirmed and is deleted within a day.
+- **Candidate document**: a stored file about a candidate, such as a resume, kept per confirmed submission.
+- **Knockout flag**: the mark on an application with a disqualifying knockout answer in one of its submissions; it never moves or rejects the application.
+- **Partial export**: an export that leaves out submissions confirmed under a previous address (an email or phone the candidate no longer holds) and says how many and why, with none of their content.
 - **Form revision**: a keyed digest of a job's knockout questions, wording and polarity included, that a submission must match so no answer is recorded against a question that changed.
 - **Application source**: how an application arrived: `staff`, `career_site`, `job_board`, or `referral`.
 - **Job feed**: the XML list of an organization's open jobs that job boards read.
