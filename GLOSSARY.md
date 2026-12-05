@@ -135,10 +135,11 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Code channel**: the organization's messaging account that sends one-time codes and phone messages; without it, phone sign-in is unavailable.
 - **Privacy notice outcome**: whether the notice owed on staff, API, or import creation was sent (by email or phone), not delivered (no address, or no code channel), or recorded as given another way.
 - **Recorded request**: a data subject request that reached staff outside the portal, recorded with how it arrived and a statement that the person's identity was checked.
-- **Phone session**: a portal session opened by a one-time code. It may read, grant and withdraw consent, and file requests, but cannot export or erase.
+- **Phone session**: a portal session opened by a one-time code. It may read the overview without AI evaluations, withdraw consent, and file requests, and grant consent only on an enrolled phone; it cannot export or erase.
+- **Enrolled phone**: a candidate's phone that the candidate proved by confirming a public submission, or that a `privacy.manage` user checked; it lapses 12 months after its last phone sign-in, and a change of the phone clears it.
 - **Identity check**: a `privacy.manage` user's statement that they checked a person's identity, or the same candidate's confirmation in an email-link session; it releases an export or erasure filed in a phone session (`awaiting_identity_check`).
 - **Key change notice**: a message, with no value and no link, sent to a candidate's other email or phone when an email or phone is added, changed, or cleared, or when consent changes in a phone session.
-- **Daily code ceiling**: the most billable code messages an organization sends in a UTC day (default 200); once reached, phone sign-in is off until the next day.
+- **Daily code ceiling**: the most billable code messages an organization sends in a UTC day (default 200); once reached, phone sign-in is off until the next day or until a `privacy.manage` user raises today's ceiling.
 - **Portal session**: a candidate's sign-in to the privacy portal, separate from staff sessions.
 - **Privacy request**: an export, erasure, human review, or dispute request, with a due date from the effective profile.
 - **Human review request**: a candidate's request that a person review an AI evaluation about them.
