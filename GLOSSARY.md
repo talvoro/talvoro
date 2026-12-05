@@ -165,12 +165,15 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 
 - **Resume parse**: one run of extraction and profile building on one candidate document, `pending`, `awaiting_consent`, `succeeded`, or `failed`.
 - **Source text**: the visible text of a resume after hidden text is removed; every citation offset points into it.
-- **Hidden text**: text in a resume that a reader cannot see (invisible, tiny, same color as the background, or zero-width) and that Talvoro removes before any AI reads the resume.
+- **Hidden text**: text in a resume that a reader of the rendered page cannot see (invisible, transparent, too low in contrast with what is under it, tiny, squeezed, covered, clipped, or zero-width) and that Talvoro removes before any AI reads the resume.
 - **Authenticity warning**: a flag for a person that a resume contains hidden text, an instruction aimed at an AI, or a fake delimiter. It never changes a score or a stage.
 - **Parsed profile (`parsed_profile_json`)**: the structured positions, skills with time windows, location, and languages extracted from a resume.
 - **Skill window**: a period, in months, during which a candidate used a skill.
 - **Postal geocoder**: the trait that turns a country and postal code into coordinates for distance.
-- **Inbound email**: a resume sent to a jobs address and posted to Talvoro by the operator's mail relay.
+- **Inbound email**: a resume sent to a jobs address and posted to Talvoro by the operator's mail relay, accepted only when the relay reports a DMARC-aligned sender.
+- **Resume document (of an application)**: the document an application is scored and explained from: the one a staff member selected, else the newest accepted resume that came with the application.
+- **Scoring parse**: the latest succeeded parse of an application's resume document.
+- **Document review**: a staff member's accept or reject of a document mailed in for an existing candidate, which waits as `pending_review` until then.
 - **Match settings**: a job's weights of the three score components, its recency window, and its seniority level.
 - **Hybrid match score**: the deterministic 0.0 to 5.0 score of an application, in steps of 0.5, computed from three subscores and the match settings, with a 0 to 100 value and a tier (`high`, `medium`, `low`).
 - **Subscores**: `overall_skill_sim` (how well the skills fit the criteria), `recent_skill_sim` (the same, weighted toward recently used skills), and `seniority_fit` (experience against the job's level).
