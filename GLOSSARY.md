@@ -195,6 +195,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Message template (HSM)**: a WhatsApp message whose text Meta approved in advance, the only kind a business may send outside the service window.
 - **Suppression**: the record that an address opted out of a channel; nothing is sent to it again.
 - **Resume reply**: the candidate's first message after a WhatsApp `resume` template; it reopens the service window and is never taken as an answer or a choice.
+- **Recipient-unverified session**: a screening session that ran on a contact that is no longer the candidate's current one on that channel; its content is hidden from staff and left out of exports until the contact is corrected back.
 - **Contact attestation**: a staff member's statement, stored with the session, that the candidate agreed to be contacted by messages on the number a WhatsApp or SMS screening uses.
 - **Channel inspector**: the local stand-in for the messaging providers used by tests.
 
