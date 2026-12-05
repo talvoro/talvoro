@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ats_core::auth::password::{ITERATIONS, MEMORY_KIB, PARALLELISM, hash_with_params};
 use ats_core::email::RecordingEmailSender;
-use ats_core::ids::UserId;
+use ats_core::ids::{BusinessUnitId, UserId};
 use ats_core::testing::TenantDigest;
 use serde_json::{Value, json};
 
@@ -35,7 +35,7 @@ use crate::common::{self, AuthApp, TestResponse};
 
 /// The steps of the pass, in order: one documented operation each, its path as documented. A
 /// step's request fills the path's parameters from what the caller's earlier steps created.
-pub const SWITCH_STEPS: [(&str, &str); 37] = [
+pub const SWITCH_STEPS: [(&str, &str); 39] = [
     ("get", "/v1/organization"),
     ("patch", "/v1/organization"),
     ("get", "/v1/me"),
@@ -77,10 +77,15 @@ pub const SWITCH_STEPS: [(&str, &str); 37] = [
     ("post", "/v1/portal/sessions"),
     ("put", "/v1/portal/consents/{purpose}"),
     ("post", "/v1/portal/requests"),
+    ("post", "/v1/portal/erasure"),
     ("delete", "/v1/portal/sessions/current"),
     (
         "post",
         "/v1/business-units/{business_unit_id}/privacy-requests/{id}/resolve",
+    ),
+    (
+        "post",
+        "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/erasure",
     ),
     ("post", "/v1/me/password"),
     ("post", "/v1/auth/password-reset"),
@@ -457,12 +462,31 @@ async fn switch(
             Some(json!({ "kind": "dispute", "message": "Please check my data." })),
             201,
         ),
+        ("post", "/v1/portal/erasure") => (Auth::Portal, Some(json!({ "confirm": true })), 200),
         ("delete", "/v1/portal/sessions/current") => (Auth::Portal, None, 204),
         ("post", "/v1/business-units/{business_unit_id}/privacy-requests/{id}/resolve") => (
             Auth::Staff,
             Some(json!({ "resolution": "confirmed", "response": "Reviewed." })),
             200,
         ),
+        ("post", "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/erasure") => {
+            // Seed another candidate so the staff request creates its own erasure receipt.
+            let unit = BusinessUnitId::from_uuid(caller.unit().parse().expect("a unit UUID"));
+            let candidate = ats_core::testing::insert_candidate(
+                &app.pool,
+                own.id,
+                unit,
+                caller.owner,
+                "Switch Staff Erasure Candidate",
+                &format!("switch-staff-erasure-{n}-{}@example.com", caller.index),
+                common::start_time(),
+            )
+            .await
+            .to_string();
+            caller.created.insert(candidate.clone());
+            caller.candidate = Some(candidate);
+            (Auth::Staff, Some(json!({ "confirm": true })), 200)
+        }
         ("post", "/v1/me/password") => (
             Auth::Staff,
             Some(json!({
@@ -717,6 +741,13 @@ async fn switch(
             let request = Caller::id(&caller.request, "privacy request");
             assert_eq!(json["id"], request.as_str(), "{what}");
             stored = Some(("privacy_requests", "id", request));
+        }
+        ("post", "/v1/portal/erasure")
+        | ("post", "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/erasure") => {
+            let id = json["request_id"].as_str().expect("an erasure request ID");
+            assert_eq!(json["status"], "scheduled", "{what}");
+            caller.created.insert(id.to_owned());
+            stored = Some(("privacy_requests", "id", id.to_owned()));
         }
         ("post", "/v1/me/password") | ("post", "/v1/auth/password-reset/confirm") => {
             stored = Some(("users", "id", caller.owner.to_string()));
