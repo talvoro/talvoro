@@ -180,3 +180,17 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Keyset cursor**: a page position given by the last row's sort key (`stage_entered_at`, `id`), so a page at any depth reads only its own rows.
 - **Live board event**: an IDs-only notice that a committed change touched a job's board, after which each open board refetches what it shows.
 - **Volume run**: the shared scheduled and on-demand load test (`ats-load`) that runs each epic's scenarios on a seeded dataset and compares them with their p95 budgets; for the pipeline board, 120,000 applications on one job. A green run is a release criterion.
+
+## Migration importer
+
+- **Import batch**: one uploaded CSV or JSON file and everything done with it, from inspection through mapping, preview, and commit.
+- **Inspection**: the reading of an uploaded file that detects its format, encoding, delimiter, columns, and row count, and suggests a mapping.
+- **Column mapping**: the choice of the Talvoro field each column of a file fills; columns mapped to nothing are never stored.
+- **Value mapping**: the choice of the job, or the stage of a job, that each distinct value of the job or stage column stands for.
+- **Header synonym**: a column header that a Country Pack recognizes as a Talvoro field, used to suggest a column mapping.
+- **Import planner**: the pure function that decides, for each row and against the unit's existing records, whether the row creates, merges, skips, or is refused.
+- **Dry-run preview**: the planner's result for every row of a batch, with counts and line-level errors, computed before anything is written.
+- **Merge (import)**: a row whose normalized email matches an existing candidate, or one an earlier row creates, and that adds an application to that candidate without changing it.
+- **Commit (import)**: the background run that writes a previewed batch, row by row, through the same core functions as the REST API, deciding each row again.
+- **Changed since preview**: a committed row whose outcome differs from its preview because the unit's records changed in between.
+- **Import purge**: the deletion of a batch's file and row values at most 7 days after it ends; the actions, codes, and IDs stay.
