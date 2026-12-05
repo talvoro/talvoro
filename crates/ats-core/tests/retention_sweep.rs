@@ -234,6 +234,95 @@ async fn consent_expiry_writes_one_expired_row_for_a_grant_that_is_still_the_lat
     );
 }
 
+#[tokio::test]
+async fn retention_preserves_a_candidate_whose_grant_commits_during_batch_selection() {
+    let (_db, pool, root) = database().await;
+    let world = World::new(&pool, "grant-during-sweep", root).await;
+    let t0 = start();
+    let now = t0 + days(20);
+    let candidate = world
+        .seed(world.eu, "grant-during-sweep", 5_000_000_000, t0)
+        .await;
+    set_retention(&world, candidate.id, t0 + days(10)).await;
+
+    // A row lock alone would make the sweep skip the candidate. Pause the SELECT inside
+    // its snapshot, before it locks the row, using a policy in this test's database.
+    sqlx::raw_sql(
+        "CREATE FUNCTION pause_retention_selection() RETURNS boolean LANGUAGE plpgsql AS $$
+         BEGIN
+             IF current_query() LIKE '%c.retention_until%FOR UPDATE OF c SKIP LOCKED%' THEN
+                 PERFORM pg_advisory_xact_lock(1);
+             END IF;
+             RETURN true;
+         END
+         $$;
+         CREATE POLICY pause_retention_selection ON candidates AS RESTRICTIVE
+             FOR SELECT USING (pause_retention_selection());",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('talvoro.organization_id', $1, true)")
+        .bind(world.org.to_string())
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid() FROM pg_advisory_xact_lock(1)")
+        .fetch_one(&mut *writer)
+        .await
+        .unwrap();
+    sqlx::query("SELECT id FROM candidates WHERE organization_id = $1 AND id = $2 FOR UPDATE")
+        .bind(world.org.as_uuid())
+        .bind(candidate.id.as_uuid())
+        .fetch_one(&mut *writer)
+        .await
+        .unwrap();
+
+    let commit_grant = async {
+        testing::until_someone_waits_on(&pool, pid).await;
+        // Keep the candidate row unchanged. Only the ledger entry appears after the
+        // sweep's snapshot, and the commit releases both locks.
+        sqlx::query(
+            "INSERT INTO privacy_consents (
+                id, organization_id, business_unit_id, candidate_id, purpose, action,
+                notice_pack_id, notice_version, notice_sha256, locale, source,
+                evidence_message_id, expires_at, occurred_at
+             ) VALUES (gen_random_uuid(), $1, $2, $3, 'talent_pool', 'granted',
+                'generic', 1, repeat('a', 64), 'en-US', 'portal',
+                'evidence@ats.talvoro.test', to_timestamp($4::float8 / 1000000),
+                to_timestamp($5::float8 / 1000000))",
+        )
+        .bind(world.org.as_uuid())
+        .bind(world.eu.as_uuid())
+        .bind(candidate.id.as_uuid())
+        .bind((now + days(100)).as_microsecond())
+        .bind(now.as_microsecond())
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        writer.commit().await.unwrap();
+    };
+    let (report, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(sweep_at(&world, now), commit_grant)
+    })
+    .await
+    .expect("the grant commits while retention selection is paused");
+
+    assert_eq!(anonymized_at(&world, world.eu, candidate.id).await, None);
+    assert_eq!(report.retention_anonymized, 0);
+    assert_eq!(
+        audit_count(&pool, "retention.anonymized", candidate.id).await,
+        0
+    );
+    assert!(
+        testing::snapshot(&pool, "object_deletions")
+            .await
+            .is_empty()
+    );
+}
+
 async fn futures_len(pool: &PgPool, ids: &[CandidateId]) -> Vec<usize> {
     let mut lens = Vec::new();
     for id in ids {

@@ -41,6 +41,28 @@ pub(crate) enum SweepStep {
     RetentionEnded,
 }
 
+// Keep batch selection and the check under the candidate lock on the same criteria.
+macro_rules! retention_eligibility {
+    () => {
+        "
+  AND c.anonymized_at IS NULL AND c.retention_until <= to_timestamp($2::float8 / 1000000)
+  AND NOT EXISTS (
+    SELECT 1 FROM privacy_requests r
+    WHERE r.organization_id = c.organization_id AND r.candidate_id = c.id
+      AND r.kind = 'erasure' AND r.status = 'scheduled'
+      AND r.execute_after > to_timestamp($2::float8 / 1000000))
+  AND NOT EXISTS (
+    SELECT 1 FROM privacy_consents pool
+    WHERE pool.organization_id = c.organization_id AND pool.candidate_id = c.id
+      AND pool.purpose = 'talent_pool' AND pool.action = 'granted'
+      AND pool.expires_at > to_timestamp($2::float8 / 1000000)
+      AND NOT EXISTS (
+        SELECT 1 FROM privacy_consents later
+        WHERE later.organization_id = pool.organization_id AND later.candidate_id = pool.candidate_id
+          AND later.purpose = pool.purpose AND later.occurred_at > pool.occurred_at))"
+    };
+}
+
 /// Locks up to `limit` candidates of the transaction's organization that `step` has work for at
 /// `now`, in ID order, skipping rows another transaction holds (ADR 0004 §1, §7). Selected by
 /// state, so a candidate whose work is done no longer matches.
@@ -73,26 +95,15 @@ WHERE /*tenant*/c.organization_id = $1
 ORDER BY c.id
 LIMIT $3
 FOR UPDATE OF c SKIP LOCKED";
-    const RETENTION_ENDED: &str = "SELECT c.business_unit_id, c.id FROM candidates c
-WHERE /*tenant*/c.organization_id = $1
-  AND c.anonymized_at IS NULL AND c.retention_until <= to_timestamp($2::float8 / 1000000)
-  AND NOT EXISTS (
-    SELECT 1 FROM privacy_requests r
-    WHERE r.organization_id = c.organization_id AND r.candidate_id = c.id
-      AND r.kind = 'erasure' AND r.status = 'scheduled'
-      AND r.execute_after > to_timestamp($2::float8 / 1000000))
-  AND NOT EXISTS (
-    SELECT 1 FROM privacy_consents pool
-    WHERE pool.organization_id = c.organization_id AND pool.candidate_id = c.id
-      AND pool.purpose = 'talent_pool' AND pool.action = 'granted'
-      AND pool.expires_at > to_timestamp($2::float8 / 1000000)
-      AND NOT EXISTS (
-        SELECT 1 FROM privacy_consents later
-        WHERE later.organization_id = pool.organization_id AND later.candidate_id = pool.candidate_id
-          AND later.purpose = pool.purpose AND later.occurred_at > pool.occurred_at))
+    const RETENTION_ENDED: &str = concat!(
+        "SELECT c.business_unit_id, c.id FROM candidates c
+WHERE /*tenant*/c.organization_id = $1",
+        retention_eligibility!(),
+        "
 ORDER BY c.id
 LIMIT $3
-FOR UPDATE OF c SKIP LOCKED";
+FOR UPDATE OF c SKIP LOCKED"
+    );
     let query = match step {
         SweepStep::ExpiredGrants => EXPIRED_GRANTS,
         SweepStep::ScheduledErasures => SCHEDULED_ERASURES,
@@ -108,4 +119,28 @@ FOR UPDATE OF c SKIP LOCKED";
         .into_iter()
         .map(|(unit, id)| (BusinessUnitId::from_uuid(unit), CandidateId::from_uuid(id)))
         .collect())
+}
+
+/// Rechecks retention with a fresh statement snapshot after the caller locks the candidate.
+pub(crate) async fn retention_ended(
+    tx: &mut TenantTx,
+    unit: BusinessUnitId,
+    candidate: CandidateId,
+    now: Timestamp,
+) -> Result<bool, DbError> {
+    const RETENTION_ENDED: &str = concat!(
+        "SELECT EXISTS (
+    SELECT 1 FROM candidates c
+    WHERE /*tenant*/c.organization_id = $1 AND c.id = $3 AND c.business_unit_id = $4",
+        retention_eligibility!(),
+        ")"
+    );
+    let eligible = sqlx::query_scalar(&tenant_sql(RETENTION_ENDED))
+        .bind(tx.organization_id().as_uuid())
+        .bind(micros(now))
+        .bind(candidate.as_uuid())
+        .bind(unit.as_uuid())
+        .fetch_one(tx.conn())
+        .await?;
+    Ok(eligible)
 }

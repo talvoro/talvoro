@@ -209,6 +209,19 @@ async fn erase_batches(
             return Ok(erased);
         }
         for (business_unit_id, candidate_id) in batch {
+            // A grant can commit between batch selection's snapshot and the candidate lock.
+            // Scheduled erasures already withdraw consent and refuse new grants.
+            if step == SweepStep::RetentionEnded
+                && !repo::candidate_data::retention_ended(
+                    &mut tx,
+                    business_unit_id,
+                    candidate_id,
+                    now,
+                )
+                .await?
+            {
+                continue;
+            }
             let reference = CandidateRef {
                 business_unit_id,
                 candidate_id,
