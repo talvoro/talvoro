@@ -221,7 +221,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Sourced list**: a job's list of prospects: people the team intends to contact about the job who have not applied. It is the epic's "Sourced stage", and it is not a pipeline stage.
 - **Prospect**: one candidate on one job's Sourced list, `sourced`, `added` to the pipeline, or `dismissed`.
 - **Sourcing profile**: the facts a sourcer captured about a candidate (headline, current title and company, skills, profile URL, time zone, source), used to personalize messages.
-- **Profile import**: capturing a passive candidate into a job's Sourced list in one request, matched by email inside the unit.
+- **Profile import**: capturing a passive candidate into a job's Sourced list in one request, matched inside the unit by any candidate key the request carries (email, phone, tax ID, or LinkedIn URL).
 - **Outreach sequence**: up to five timed steps of email, WhatsApp, or SMS messages written for one job.
 - **Enrollment**: one run of one sequence for one prospect, `active` until it is `replied`, `bounced`, `unsubscribed`, or `completed`.
 - **Fact placeholder**: a named slot in a step's text, such as `{current_company}`, filled only from a stored fact, with an optional fallback text.

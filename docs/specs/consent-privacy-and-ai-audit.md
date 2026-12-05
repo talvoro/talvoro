@@ -279,7 +279,7 @@ It is commutative in every field except notices, idempotent, and never weaker th
 
 The candidate response is `{ id, business_unit_id, full_name, email, phone, country_code, locale, created_at, last_activity_at, retention_until, anonymized_at, consents, masked_fields }`. `consents` (from S3) is `{ ai_scoring, interview_recording, talent_pool }`, each `{ status: "active" | "withdrawn" | "expired" | "none", since, expires_at }`. An anonymized candidate has every PII field `null`. PII fields pass through `PiiMasker`. There is no `DELETE`: removing a candidate's data is erasure (§7.6).
 
-From S3, creating a candidate sends the privacy notice email (§7.3), because the candidate's data was not collected from them (GDPR Art. 14). The one exception is a candidate created by an outreach import (outbound sourcing spec §6.1): its notice is the footer of the first outreach email or SMS, or the privacy notice email sent when 30 days have passed without one (that spec §6.7).
+From S3, creating a candidate sends the privacy notice email (§7.3), because the candidate's data was not collected from them (GDPR Art. 14). The one exception is a candidate created by an outreach import (outbound sourcing spec §6.1): its notice is the footer of the first outreach email or SMS, or the privacy notice sent before its due date when none came first (that spec §6.7, which also states the outcome for a candidate without an email).
 
 ### 7.2 Consent guard (CE, S5)
 
