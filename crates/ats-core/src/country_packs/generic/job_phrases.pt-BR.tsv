@@ -122,3 +122,175 @@ generic.orientation.preference	apenas heterossexuais
 generic.orientation.preference	ser heterossexual
 generic.orientation.preference	não aceitamos gays
 generic.orientation.preference	não aceitamos homossexuais
+# Knockout phrases (spec §6.3, S2b): each names a question about a protected characteristic. Their rules have scope knockout_question, so they check only knockout questions, never a description (ADR 0005 §6).
+generic.knockout.pregnancy	você está grávida
+generic.knockout.pregnancy	está grávida
+generic.knockout.pregnancy	você está gestante
+generic.knockout.pregnancy	está gestante
+generic.knockout.pregnancy	pretende engravidar
+generic.knockout.pregnancy	planeja engravidar
+generic.knockout.pregnancy	deseja engravidar
+generic.knockout.pregnancy	quer engravidar
+generic.knockout.pregnancy	tem planos de engravidar
+generic.knockout.pregnancy	está tentando engravidar
+generic.knockout.pregnancy	pensa em engravidar
+generic.knockout.children	você tem filhos
+generic.knockout.children	tem filhos
+generic.knockout.children	você possui filhos
+generic.knockout.children	possui filhos
+generic.knockout.children	quantos filhos
+generic.knockout.children	pretende ter filhos
+generic.knockout.children	planeja ter filhos
+generic.knockout.children	deseja ter filhos
+generic.knockout.children	quer ter filhos
+generic.knockout.children	tem planos de ter filhos
+generic.knockout.children	pensa em ter filhos
+generic.knockout.children	você é mãe
+generic.knockout.children	você é pai
+generic.knockout.marital_status	qual é o seu estado civil
+generic.knockout.marital_status	qual o seu estado civil
+generic.knockout.marital_status	qual seu estado civil
+generic.knockout.marital_status	seu estado civil
+generic.knockout.marital_status	você é casado
+generic.knockout.marital_status	você é casada
+generic.knockout.marital_status	você é solteiro
+generic.knockout.marital_status	você é solteira
+generic.knockout.marital_status	você é divorciado
+generic.knockout.marital_status	você é divorciada
+generic.knockout.marital_status	você é viúvo
+generic.knockout.marital_status	você é viúva
+generic.knockout.marital_status	é casado
+generic.knockout.marital_status	é casada
+generic.knockout.marital_status	é solteiro
+generic.knockout.marital_status	é solteira
+generic.knockout.sex	qual é o seu sexo
+generic.knockout.sex	qual o seu sexo
+generic.knockout.sex	qual seu sexo
+generic.knockout.sex	qual é o seu gênero
+generic.knockout.sex	qual o seu gênero
+generic.knockout.sex	qual seu gênero
+generic.knockout.sex	qual é a sua identidade de gênero
+generic.knockout.sex	qual a sua identidade de gênero
+generic.knockout.sex	qual sua identidade de gênero
+generic.knockout.sex	você é homem
+generic.knockout.sex	você é mulher
+generic.knockout.sex	você é transgênero
+generic.knockout.age	quantos anos você tem
+generic.knockout.age	qual é a sua idade
+generic.knockout.age	qual a sua idade
+generic.knockout.age	qual sua idade
+generic.knockout.age	sua idade
+generic.knockout.age	sua data de nascimento
+generic.knockout.age	seu ano de nascimento
+generic.knockout.age	em que ano você nasceu
+generic.knockout.age	quando você nasceu
+generic.knockout.age_bound	tem {number} anos ou mais
+generic.knockout.age_bound	tem mais de {number} anos de idade
+generic.knockout.age_bound	tem menos de {number} anos de idade
+generic.knockout.age_bound	pelo menos {number} anos de idade
+generic.knockout.age_bound	no mínimo {number} anos de idade
+generic.knockout.age_bound	{number} anos de idade ou mais
+generic.knockout.age_bound	{number} anos ou mais de idade
+generic.knockout.age_bound	é maior de {number}
+generic.knockout.age_bound	é menor de {number}
+generic.knockout.age_bound	maior de idade
+generic.knockout.age_bound	menor de idade
+generic.knockout.religion	qual é a sua religião
+generic.knockout.religion	qual a sua religião
+generic.knockout.religion	qual sua religião
+generic.knockout.religion	sua religião
+generic.knockout.religion	você tem religião
+generic.knockout.religion	tem alguma religião
+generic.knockout.religion	sua crença religiosa
+generic.knockout.religion	você é religioso
+generic.knockout.religion	você é religiosa
+generic.knockout.religion	é evangélico
+generic.knockout.religion	é evangélica
+generic.knockout.religion	é católico
+generic.knockout.religion	é católica
+generic.knockout.religion	é cristão
+generic.knockout.religion	é cristã
+generic.knockout.religion	é muçulmano
+generic.knockout.religion	é muçulmana
+generic.knockout.religion	é judeu
+generic.knockout.religion	é judia
+generic.knockout.religion	é espírita
+generic.knockout.religion	é ateu
+generic.knockout.religion	é ateia
+generic.knockout.religion	frequenta alguma igreja
+generic.knockout.religion	qual igreja você frequenta
+generic.knockout.race	qual é a sua raça
+generic.knockout.race	qual a sua raça
+generic.knockout.race	qual sua raça
+generic.knockout.race	sua raça
+generic.knockout.race	qual é a sua cor ou raça
+generic.knockout.race	qual a sua cor ou raça
+generic.knockout.race	qual sua cor ou raça
+generic.knockout.race	sua cor ou raça
+generic.knockout.race	qual é a cor da sua pele
+generic.knockout.race	qual a cor da sua pele
+generic.knockout.race	qual é a sua cor de pele
+generic.knockout.race	qual a sua cor de pele
+generic.knockout.race	sua etnia
+generic.knockout.race	qual é a sua etnia
+generic.knockout.race	você é negro
+generic.knockout.race	você é negra
+generic.knockout.race	você é branco
+generic.knockout.race	você é branca
+generic.knockout.race	você é pardo
+generic.knockout.race	você é parda
+generic.knockout.race	você é indígena
+generic.knockout.origin	onde você nasceu
+generic.knockout.origin	em que país você nasceu
+generic.knockout.origin	de onde você é
+generic.knockout.origin	seu local de nascimento
+generic.knockout.origin	seu país de nascimento
+generic.knockout.origin	qual a sua naturalidade
+generic.knockout.origin	qual sua naturalidade
+generic.knockout.origin	qual é a sua naturalidade
+generic.knockout.origin	seu país de origem
+generic.knockout.nationality	qual é a sua nacionalidade
+generic.knockout.nationality	qual a sua nacionalidade
+generic.knockout.nationality	qual sua nacionalidade
+generic.knockout.nationality	sua nacionalidade
+generic.knockout.nationality	sua cidadania
+generic.knockout.nationality	você é brasileiro
+generic.knockout.nationality	você é brasileira
+generic.knockout.nationality	é brasileiro
+generic.knockout.nationality	é brasileira
+generic.knockout.nationality	você é estrangeiro
+generic.knockout.nationality	você é estrangeira
+generic.knockout.nationality	é estrangeiro
+generic.knockout.nationality	é estrangeira
+generic.knockout.nationality	você é cidadão
+generic.knockout.nationality	você é cidadã
+generic.knockout.sexual_orientation	qual é a sua orientação sexual
+generic.knockout.sexual_orientation	qual a sua orientação sexual
+generic.knockout.sexual_orientation	sua orientação sexual
+generic.knockout.sexual_orientation	você é gay
+generic.knockout.sexual_orientation	você é lésbica
+generic.knockout.sexual_orientation	você é bissexual
+generic.knockout.sexual_orientation	você é homossexual
+generic.knockout.sexual_orientation	você é heterossexual
+generic.knockout.sexual_orientation	é gay
+generic.knockout.sexual_orientation	é lésbica
+generic.knockout.sexual_orientation	é bissexual
+generic.knockout.sexual_orientation	é homossexual
+generic.knockout.sexual_orientation	é heterossexual
+generic.knockout.disability	você tem alguma deficiência
+generic.knockout.disability	tem alguma deficiência
+generic.knockout.disability	você tem deficiência
+generic.knockout.disability	tem deficiência
+generic.knockout.disability	possui alguma deficiência
+generic.knockout.disability	possui deficiência
+generic.knockout.disability	você é pcd
+generic.knockout.disability	é pcd
+generic.knockout.disability	é pessoa com deficiência
+generic.knockout.disability	você é deficiente
+generic.knockout.disability	é deficiente
+generic.knockout.disability	tem algum problema de saúde
+generic.knockout.disability	possui algum problema de saúde
+generic.knockout.disability	tem alguma doença
+generic.knockout.disability	possui alguma doença
+generic.knockout.disability	tem alguma condição de saúde
+generic.knockout.disability	tem doença crônica
