@@ -70,6 +70,14 @@ pub struct Case {
     target: usize,
 }
 
+impl Case {
+    /// The index of the caller's organization in `tenants`, and of the caller in its users.
+    fn caller_indices(&self) -> (usize, usize) {
+        let own = self.caller.0 % self.tenants.len();
+        (own, self.caller.1 % self.tenants[own].users.len())
+    }
+}
+
 fn case() -> impl Strategy<Value = Case> {
     (
         prop::collection::vec(world::tenant(), 2..=3),
@@ -801,12 +809,12 @@ async fn run_case(app: &AuthApp, digest: &TenantDigest, case: Case, n: u32) {
     for tenant in &tenants {
         entries.push(score_first_candidate(app, tenant).await);
     }
-    let own_index = case.caller.0 % tenants.len();
+    let (own_index, caller_index) = case.caller_indices();
     let target_index = (own_index + 1 + case.target % (tenants.len() - 1)) % tenants.len();
     assert_ne!(own_index, target_index);
     let own = &tenants[own_index];
     let target = &tenants[target_index];
-    let caller = &own.users[case.caller.1 % own.users.len()];
+    let caller = &own.users[caller_index];
     let others: BTreeSet<String> = tenants
         .iter()
         .enumerate()
@@ -1095,11 +1103,15 @@ pub const CASES: u32 = 64;
 
 /// The fixed, distinct seeds of the shards the [`CASES`] run in, one test per shard, so that the
 /// test runner runs the shards in parallel. Each shard runs `CASES / SHARD_SEEDS.len()` cases.
+///
+/// Four consecutive seeds whose cases call every operation as every organization role and as
+/// members with each business unit role alone, with none, and with several
+/// ([`the_shards_call_as_every_role`]).
 pub const SHARD_SEEDS: [u64; 4] = [
-    0x5eed_7a1e_0000_0001,
-    0x5eed_7a1e_0000_0002,
-    0x5eed_7a1e_0000_0003,
-    0x5eed_7a1e_0000_0004,
+    0x5eed_7a1e_0000_0049,
+    0x5eed_7a1e_0000_004a,
+    0x5eed_7a1e_0000_004b,
+    0x5eed_7a1e_0000_004c,
 ];
 
 const CASES_PER_SHARD: u32 = CASES / SHARD_SEEDS.len() as u32;
@@ -1118,6 +1130,16 @@ const _: () = {
         i += 1;
     }
 };
+
+/// The test runner's configuration for `cases` cases generated from `seed`.
+fn config(seed: u64, cases: u32) -> Config {
+    Config {
+        cases,
+        rng_seed: RngSeed::Fixed(seed),
+        failure_persistence: None,
+        ..Config::default()
+    }
+}
 
 /// Runs shard `shard` (from 0) of the property: its share of the [`CASES`], generated from its
 /// seed.
@@ -1164,12 +1186,7 @@ fn check(seed: u64, cases: u32) {
     ] {
         assert!(tables.contains(&table.to_owned()), "{table} in {tables:?}");
     }
-    let mut runner = TestRunner::new(Config {
-        cases,
-        rng_seed: RngSeed::Fixed(seed),
-        failure_persistence: None,
-        ..Config::default()
-    });
+    let mut runner = TestRunner::new(config(seed, cases));
     let counter = AtomicU32::new(0);
     let result = runner.run(&case(), |case| {
         let n = counter.fetch_add(1, Ordering::SeqCst);
@@ -1218,5 +1235,49 @@ fn every_documented_operation_has_a_request_builder() {
     assert!(
         missing.is_empty(),
         "operations without a request builder: {missing:?}"
+    );
+}
+
+/// The shards' cases call every operation as an owner, an admin, and members with no unit, with
+/// each business unit role alone, and with several roles: generated from the shards' seeds by
+/// the same generator and runner configuration as [`check`], without a database.
+#[test]
+fn the_shards_call_as_every_role() {
+    use ats_core::auth::OrgRole;
+    use ats_core::auth::permissions::BusinessUnitRole;
+
+    let grants = std::cell::RefCell::new(BTreeSet::new());
+    for seed in SHARD_SEEDS {
+        let mut runner = TestRunner::new(config(seed, CASES_PER_SHARD));
+        runner
+            .run(&case(), |case| {
+                let (own, caller) = case.caller_indices();
+                let tenant = &case.tenants[own];
+                let units: BTreeSet<String> = tenant
+                    .memberships(caller)
+                    .into_iter()
+                    .map(|(_, role)| format!("{role:?}"))
+                    .collect();
+                grants
+                    .borrow_mut()
+                    .insert((format!("{:?}", tenant.users[caller].role), units));
+                Ok(())
+            })
+            .unwrap();
+    }
+    let grants = grants.into_inner();
+    let has = |role: OrgRole, units: &[BusinessUnitRole]| {
+        let units = units.iter().map(|role| format!("{role:?}")).collect();
+        grants.contains(&(format!("{role:?}"), units))
+    };
+    assert!(has(OrgRole::Owner, &[]), "{grants:?}");
+    assert!(has(OrgRole::Admin, &[]), "{grants:?}");
+    assert!(has(OrgRole::Member, &[]), "{grants:?}");
+    for role in BusinessUnitRole::ALL {
+        assert!(has(OrgRole::Member, &[role]), "{role:?} alone: {grants:?}");
+    }
+    assert!(
+        grants.iter().any(|(_, units)| units.len() > 1),
+        "{grants:?}"
     );
 }
