@@ -238,7 +238,8 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Header synonym**: a column header that a Country Pack recognizes as a Talvoro field, used to suggest a column mapping.
 - **Import planner**: the pure function that decides, for each row and against the unit's existing records, whether the row creates, merges, skips, or is refused.
 - **Dry-run preview**: the planner's result for every row of a batch, with counts and line-level errors, computed before anything is written.
-- **Merge (import)**: a row whose normalized email matches an existing candidate, or one an earlier row creates, and that adds an application to that candidate without changing it.
+- **Merge (import)**: a row whose identity keys point to one candidate (existing, or created by an earlier row) without contradicting any of its keys, and that adds an application, and any identity key the candidate lacks, without changing what the candidate holds.
+- **Key mismatch (import)**: a row whose keys point to one candidate but disagree with one of that candidate's stored keys; it is refused, never merged.
 - **Commit (import)**: the background run that writes a previewed batch, row by row, through the same core functions as the REST API, deciding each row again.
 - **Changed since preview**: a committed row whose outcome differs from its preview because the unit's records changed in between.
 - **Import purge**: the deletion of a batch's file and row values at most 7 days after it ends; the actions, codes, and IDs stay.
