@@ -192,4 +192,4 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **DISC profile**: four shares, Dominance, Influence, Steadiness, and Conscientiousness, that sum to exactly 100.00, computed by a fixed formula from a forced-choice questionnaire; it informs and never decides.
 - **Ideal DISC profile**: the DISC profile a hiring team sets for a job, against which each candidate's profile is compared by Euclidean distance.
 - **Assessment runner**: the public page where a candidate takes an assessment from the link in their email.
-- **Voided submission**: a finalized assessment submission whose result staff withdrew, for example after the candidate's email was corrected; its answers and result are cleared, the application stays where it is, and the template can be sent again.
+- **Voided submission**: a finalized assessment submission whose result staff withdrew, for example after the candidate's email was corrected; its answers and result are withheld from every read until erasure clears them, the application stays where it is, and the template can be sent again.
