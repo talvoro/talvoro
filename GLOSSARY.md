@@ -160,3 +160,19 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Pay transparency rule**: a Country Pack's rule on when a job must state its pay range.
 - **AI Job Architect**: the AI feature that drafts a job's description, weighted criteria, knockout questions, and scorecard template as a proposal a person reviews.
 - **Public job page**: the unauthenticated page of an `open` job at `/careers/{organization_slug}/jobs/{job_id}`.
+
+## Talent pool search and rediscovery
+
+- **Talent pool**: the candidates of a business unit whose `talent_pool` and `ai_scoring` consents are both active; the only candidates search and rediscovery can return.
+- **Talent profile**: the searchable, derived record of a candidate in the talent pool: a full-text document, skill keys, experience, location, and a profile embedding, rebuilt from the latest parse.
+- **Hybrid search**: one ranking of the talent pool that fuses a semantic (vector) ranking and a full-text ranking with Reciprocal Rank Fusion, under deterministic filters.
+- **Reciprocal Rank Fusion (RRF)**: the fusion of several rankings by the sum of `1 / (k + rank)` over the rankings that contain a candidate, with `k = 60`.
+- **Natural-language search**: a recruiter's question translated by AI into a structured filter and a semantic text.
+- **Structured search filter**: the skills, experience, location and radius, pay ceiling, and contract types a search applies; shown as removable chips.
+- **Semantic text**: the part of a query compared by meaning, through its embedding.
+- **Skill key**: a normalized run of one to four words of a skill name, matched exactly by a skill filter.
+- **Job preferences**: the pay and contract types staff recorded that a candidate wants; they filter only on a known mismatch.
+- **Match justification**: the reasons, computed by Talvoro, that a candidate appears in a search or a rediscovery: branch ranks, matched skills, experience, distance, and preferences.
+- **Talent rediscovery**: the automatic search for consenting past candidates that runs when a job opens.
+- **Rediscovery suggestion**: a candidate placed in a job's Sourced / Rediscovered column by talent rediscovery, until a person adds or dismisses it. It is not an application.
+- **Sourced / Rediscovered column**: the column before the first stage of a job's board that lists its rediscovery suggestions.
