@@ -483,12 +483,12 @@ Gate mode: every slice runs the full gate. A slice without pages still changes `
 
 ## 11. Decisions
 
-### 11.1 Board questions
+### 11.1 Board decisions
 
-- **Q1. What the "Sourced stage" is.** **Option A (recommended, what this spec ships):** the job's pre-pipeline **Sourced** list (`job_prospects`): a prospect has not applied, holds no application, and triggers no stage-entry automation (a first-stage "candidate email" automation would otherwise write to a person who never applied); Add to pipeline makes the application (§7.9). **Option B:** a seventh default pipeline stage `sourced` before `applied`: a data migration of every existing job's pipeline, a change to ATS-004's intake (applications must not land in it) and to its six-stage tests, and prospects counted in the application funnel.
-- **Q2. Personalization without AI on a sourced person's data.** **Option A (recommended, what this spec ships):** messages are generated deterministically from stored facts with placeholders and fallbacks (§6.2), so nothing is invented and no LLM processes the data of a person who never consented. **Option B:** an LLM writes a personal line per candidate from their profile: it needs a legal basis the consent model does not have for sourced people (no ledger grant exists for them), and a factuality check of its output; Phase 2 (§12).
+- **Q1. What the "Sourced stage" is.** **Option A (decided, what this spec ships):** the job's pre-pipeline **Sourced** list (`job_prospects`): a prospect has not applied, holds no application, and triggers no stage-entry automation (a first-stage "candidate email" automation would otherwise write to a person who never applied); Add to pipeline makes the application (§7.9). **Option B:** a seventh default pipeline stage `sourced` before `applied`: a data migration of every existing job's pipeline, a change to ATS-004's intake (applications must not land in it) and to its six-stage tests, and prospects counted in the application funnel.
+- **Q2. Personalization without AI on a sourced person's data.** **Option A (decided, what this spec ships):** messages are generated deterministically from stored facts with placeholders and fallbacks (§6.2), so nothing is invented and no LLM processes the data of a person who never consented. **Option B:** an LLM writes a personal line per candidate from their profile: it needs a legal basis the consent model does not have for sourced people (no ledger grant exists for them), and a factuality check of its output; Phase 2 (§12).
 
-Both are raised with the CEO in the epic report; this spec ships option A of each until the Board decides otherwise.
+The Board decided option A of each on 2026-12-05. The Sourced list is a pre-pipeline list per job, no existing pipeline is migrated, and the funnel counts applicants only. Outbound messages are built deterministically from stored facts, and a missing fact without a fallback blocks the step. An LLM-written line stays in Phase 2 (§12) and needs its own legal basis first.
 
 ### 11.2 Architecture decisions for the CTO (ADR)
 
