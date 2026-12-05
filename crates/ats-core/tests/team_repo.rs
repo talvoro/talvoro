@@ -122,6 +122,12 @@ async fn the_team_queries_filter_on_the_organization_and_the_unit() {
             .is_none()
     );
     assert!(
+        repo::users::lock_for_sign_in(&mut tx, b_owner)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
         !repo::users::set_password_hash(&mut tx, b_owner, "y")
             .await
             .unwrap()

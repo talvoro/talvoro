@@ -9,8 +9,13 @@
 //! 4. Unknown slug, unknown email, wrong password, deactivated user, and user without a password
 //!    all end in the same [`SignInError::InvalidCredentials`], and keep their reservation as a
 //!    failure.
-//! 5. On success a tenant transaction stores the new session, records the sign-in, and replaces
-//!    a hash with weaker parameters; the pair's failures are cleared.
+//! 5. On success a tenant transaction first locks the user's row and reads it again
+//!    ([`may_start`]): when the hash is no longer the one just verified (a password reset or
+//!    change committed meanwhile) or the user is no longer active, the sign-in ends in the same
+//!    [`SignInError::InvalidCredentials`] and stores nothing. Otherwise it stores the new session
+//!    with the role read under the lock, records the sign-in, and replaces a hash with weaker
+//!    parameters; the pair's failures are cleared. A reset or deactivation that commits while
+//!    the transaction holds the lock waits for it, and then ends the new session too.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -27,6 +32,7 @@ use crate::db::DbError;
 use crate::ids::{OrganizationId, SessionId, UserId};
 use crate::repo;
 use crate::repo::sessions::NewSession;
+use crate::repo::users::SignInRow;
 use crate::secret::Secret;
 use crate::tenancy::{SystemTx, TenantScope, TenantTx};
 
@@ -138,14 +144,14 @@ impl SignInService {
         .await
         .map_err(|_| SignInError::Hashing)?;
 
-        let (organization_id, user_id, org_role) = match account {
+        let (organization_id, user_id, verified_hash) = match account {
             Some(Account {
                 organization_id,
                 user_id: Some(user_id),
+                password_hash: Some(verified_hash),
                 status: Some(UserStatus::Active),
-                org_role: Some(org_role),
-                ..
-            }) if verification.matched => (organization_id, user_id, org_role),
+                org_role: Some(_),
+            }) if verification.matched => (organization_id, user_id, verified_hash),
             other => {
                 return Err(SignInError::InvalidCredentials {
                     organization_id: other.as_ref().map(|a| a.organization_id),
@@ -167,15 +173,22 @@ impl SignInService {
         };
 
         let scope = TenantScope::new(organization_id);
-        let (token, session_id) = start_session(
+        let Some((token, session_id, org_role)) = start_session(
             &self.pool,
             scope,
             user_id,
+            &verified_hash,
             now,
             &self.sessions,
             new_hash.as_deref(),
         )
-        .await?;
+        .await?
+        else {
+            return Err(SignInError::InvalidCredentials {
+                organization_id: Some(organization_id),
+                user_id: Some(user_id),
+            });
+        };
         self.throttle.succeeded(reservation).await?;
         Ok(SignedIn {
             token,
@@ -214,15 +227,33 @@ async fn find_account(pool: &PgPool, slug: &str, email: &str) -> Result<Option<A
     }))
 }
 
-/// Stores the session of a successful sign-in in the user's own tenant transaction.
+/// The role the new session gets, decided on the user's row as read under its lock: `None`
+/// when the session must not start, because the user is gone or not active, or its hash is not
+/// the one the password was verified against. A hash that changed for any reason refuses the
+/// sign-in, also a rehash of the same password by a concurrent sign-in: the user signs in again.
+pub(crate) fn may_start(verified_hash: &str, locked: Option<&SignInRow>) -> Option<OrgRole> {
+    match locked? {
+        SignInRow {
+            password_hash: Some(hash),
+            status: Some(UserStatus::Active),
+            org_role: Some(role),
+        } if hash == verified_hash => Some(*role),
+        _ => None,
+    }
+}
+
+/// Stores the session of a successful sign-in in the user's own tenant transaction, after
+/// locking the user's row and checking it again ([`may_start`]). `None` when the check refuses
+/// the session; nothing is written then.
 async fn start_session(
     pool: &PgPool,
     scope: TenantScope,
     user_id: UserId,
+    verified_hash: &str,
     now: Timestamp,
     settings: &SessionSettings,
     new_hash: Option<&str>,
-) -> Result<(SessionToken, SessionId), DbError> {
+) -> Result<Option<(SessionToken, SessionId, OrgRole)>, DbError> {
     let token = SessionToken::generate();
     let (idle_expires_at, absolute_expires_at) = expiries(now, now, settings);
     let session = NewSession {
@@ -234,8 +265,61 @@ async fn start_session(
         absolute_expires_at,
     };
     let mut tx = TenantTx::begin(pool, &scope).await?;
+    let locked = repo::users::lock_for_sign_in(&mut tx, user_id).await?;
+    let Some(org_role) = may_start(verified_hash, locked.as_ref()) else {
+        return Ok(None);
+    };
     repo::sessions::create(&mut tx, &session).await?;
     repo::users::record_sign_in(&mut tx, user_id, now, new_hash).await?;
     tx.commit().await?;
-    Ok((token, session.id))
+    Ok(Some((token, session.id, org_role)))
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn status() -> impl Strategy<Value = Option<UserStatus>> {
+        prop_oneof![
+            Just(None),
+            Just(Some(UserStatus::Active)),
+            Just(Some(UserStatus::Deactivated)),
+        ]
+    }
+
+    fn role() -> impl Strategy<Value = Option<OrgRole>> {
+        prop_oneof![
+            Just(None),
+            Just(Some(OrgRole::Owner)),
+            Just(Some(OrgRole::Admin)),
+            Just(Some(OrgRole::Member)),
+        ]
+    }
+
+    fn hash() -> impl Strategy<Value = Option<String>> {
+        prop::option::of(prop_oneof![Just("verified".to_owned()), "[a-z$=,]{0,12}"])
+    }
+
+    proptest! {
+        /// A session starts exactly when the locked row exists, is active, has a known role,
+        /// and holds the very hash that was verified; it then gets the locked row's role.
+        #[test]
+        fn a_session_starts_only_on_the_verified_hash_of_an_active_user(
+            exists in any::<bool>(),
+            password_hash in hash(),
+            status in status(),
+            org_role in role(),
+        ) {
+            let row = SignInRow { password_hash: password_hash.clone(), status, org_role };
+            let locked = exists.then_some(&row);
+            let expected = (exists
+                && password_hash.as_deref() == Some("verified")
+                && status == Some(UserStatus::Active))
+                .then_some(org_role)
+                .flatten();
+            prop_assert_eq!(may_start("verified", locked), expected);
+        }
+    }
 }
