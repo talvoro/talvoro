@@ -1,5 +1,5 @@
 # The us pack's test vectors in en-US (job requisitions spec §6.3). Source: the spec's minimum list, as of 2026-12-04.
-# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+# Columns: expected (a rule_id, or none), text, and an optional field (text or knockout_question; empty means text). Test data only: never part of rules_version.
 us.citizenship.requirement	Must be a US citizen.
 us.citizenship.requirement	Must be a U.S. citizen.
 us.age.preference	Candidates 40 or younger.
@@ -13,3 +13,9 @@ none	Christian Dior brand experience.
 none	Must be authorized to work in the United States.
 us.age.preference	You must be 40 years or younger.
 generic.age.range	Toys for children 5 or younger.
+# Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. Every knockout rule of the pack has at least one; a rule of scope all may be expected too.
+us.knockout.disability	Do you have a disability?	knockout_question
+us.knockout.disability	Do you have any medical conditions?	knockout_question
+us.citizenship.requirement	Are you a US citizen?	knockout_question
+none	Are you legally authorized to work in the United States?	knockout_question
+none	Can you perform the essential functions of this job with or without reasonable accommodation?	knockout_question

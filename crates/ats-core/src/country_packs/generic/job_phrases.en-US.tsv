@@ -143,3 +143,186 @@ generic.orientation.preference	heterosexuals only
 generic.orientation.preference	no gays
 generic.orientation.preference	no homosexuals
 generic.orientation.preference	no lgbt
+# Knockout phrases (spec §6.3, S2b): each names a question about a protected characteristic. Their rules have scope knockout_question, so they check only knockout questions, never a description (ADR 0005 §6).
+generic.knockout.pregnancy	are you pregnant
+generic.knockout.pregnancy	are you currently pregnant
+generic.knockout.pregnancy	could you be pregnant
+generic.knockout.pregnancy	might you be pregnant
+generic.knockout.pregnancy	do you plan to become pregnant
+generic.knockout.pregnancy	do you plan to get pregnant
+generic.knockout.pregnancy	do you intend to become pregnant
+generic.knockout.pregnancy	do you intend to get pregnant
+generic.knockout.pregnancy	are you planning to become pregnant
+generic.knockout.pregnancy	are you planning to get pregnant
+generic.knockout.pregnancy	are you planning a pregnancy
+generic.knockout.pregnancy	are you trying to get pregnant
+generic.knockout.pregnancy	do you plan on getting pregnant
+generic.knockout.children	do you have children
+generic.knockout.children	do you have any children
+generic.knockout.children	do you have kids
+generic.knockout.children	do you have any kids
+generic.knockout.children	how many children do you have
+generic.knockout.children	how many kids do you have
+generic.knockout.children	do you plan to have children
+generic.knockout.children	do you plan to have kids
+generic.knockout.children	do you plan on having children
+generic.knockout.children	do you plan on having kids
+generic.knockout.children	do you intend to have children
+generic.knockout.children	are you planning to have children
+generic.knockout.children	are you planning to have kids
+generic.knockout.children	do you want to have children
+generic.knockout.children	are you a parent
+generic.knockout.children	are you a mother
+generic.knockout.children	are you a father
+generic.knockout.marital_status	what is your marital status
+generic.knockout.marital_status	what's your marital status
+generic.knockout.marital_status	your marital status
+generic.knockout.marital_status	are you married
+generic.knockout.marital_status	are you single
+generic.knockout.marital_status	are you divorced
+generic.knockout.marital_status	are you separated
+generic.knockout.marital_status	are you widowed
+generic.knockout.marital_status	are you engaged
+generic.knockout.marital_status	are you in a relationship
+generic.knockout.marital_status	do you have a spouse
+generic.knockout.marital_status	do you have a husband
+generic.knockout.marital_status	do you have a wife
+generic.knockout.marital_status	do you have a boyfriend
+generic.knockout.marital_status	do you have a girlfriend
+generic.knockout.sex	what is your gender
+generic.knockout.sex	what's your gender
+generic.knockout.sex	your gender
+generic.knockout.sex	your gender identity
+generic.knockout.sex	what is your sex
+generic.knockout.sex	what's your sex
+generic.knockout.sex	your sex
+generic.knockout.sex	are you male
+generic.knockout.sex	are you female
+generic.knockout.sex	are you a male
+generic.knockout.sex	are you a female
+generic.knockout.sex	are you a man
+generic.knockout.sex	are you a woman
+generic.knockout.sex	are you transgender
+generic.knockout.sex	male or female
+generic.knockout.age	how old are you
+generic.knockout.age	what is your age
+generic.knockout.age	what's your age
+generic.knockout.age	your age
+generic.knockout.age	what is your date of birth
+generic.knockout.age	what's your date of birth
+generic.knockout.age	your date of birth
+generic.knockout.age	date of birth
+generic.knockout.age	your birth date
+generic.knockout.age	your birthdate
+generic.knockout.age	when were you born
+generic.knockout.age	what year were you born
+generic.knockout.age	in what year were you born
+generic.knockout.age	your year of birth
+generic.knockout.age	year of birth
+generic.knockout.age_bound	are you over {number}
+generic.knockout.age_bound	are you under {number}
+generic.knockout.age_bound	are you older than {number}
+generic.knockout.age_bound	are you younger than {number}
+generic.knockout.age_bound	are you at least {number}
+generic.knockout.age_bound	are you aged {number}
+generic.knockout.age_bound	are you between {number} and {number}
+generic.knockout.age_bound	at least {number} years old
+generic.knockout.age_bound	at least {number} years of age
+generic.knockout.age_bound	{number} or older
+generic.knockout.age_bound	{number} or over
+generic.knockout.age_bound	{number} years or older
+generic.knockout.age_bound	{number} years of age or older
+generic.knockout.age_bound	over the age of {number}
+generic.knockout.age_bound	under the age of {number}
+generic.knockout.age_bound	are you of legal age
+generic.knockout.age_bound	are you a minor
+generic.knockout.religion	what is your religion
+generic.knockout.religion	what's your religion
+generic.knockout.religion	your religion
+generic.knockout.religion	your religious beliefs
+generic.knockout.religion	your religious affiliation
+generic.knockout.religion	what religion are you
+generic.knockout.religion	what is your faith
+generic.knockout.religion	are you religious
+generic.knockout.religion	are you christian
+generic.knockout.religion	are you a christian
+generic.knockout.religion	are you catholic
+generic.knockout.religion	are you a catholic
+generic.knockout.religion	are you muslim
+generic.knockout.religion	are you a muslim
+generic.knockout.religion	are you jewish
+generic.knockout.religion	are you hindu
+generic.knockout.religion	are you a hindu
+generic.knockout.religion	are you buddhist
+generic.knockout.religion	are you a buddhist
+generic.knockout.religion	are you an atheist
+generic.knockout.religion	do you go to church
+generic.knockout.religion	do you attend church
+generic.knockout.religion	which church do you attend
+generic.knockout.race	what is your race
+generic.knockout.race	what's your race
+generic.knockout.race	your race
+generic.knockout.race	what race are you
+generic.knockout.race	what is your ethnicity
+generic.knockout.race	what's your ethnicity
+generic.knockout.race	your ethnicity
+generic.knockout.race	your ethnic background
+generic.knockout.race	your ethnic origin
+generic.knockout.race	what ethnicity are you
+generic.knockout.race	your skin color
+generic.knockout.race	your skin colour
+generic.knockout.race	are you white
+generic.knockout.race	are you black
+generic.knockout.race	are you hispanic
+generic.knockout.race	are you latino
+generic.knockout.race	are you asian
+generic.knockout.origin	where were you born
+generic.knockout.origin	were you born in
+generic.knockout.origin	where are you from
+generic.knockout.origin	where are you originally from
+generic.knockout.origin	what country are you from
+generic.knockout.origin	your place of birth
+generic.knockout.origin	place of birth
+generic.knockout.origin	your birthplace
+generic.knockout.origin	your country of birth
+generic.knockout.origin	country of birth
+generic.knockout.origin	your country of origin
+generic.knockout.origin	your national origin
+generic.knockout.origin	national origin
+generic.knockout.origin	your native country
+generic.knockout.nationality	what is your nationality
+generic.knockout.nationality	what's your nationality
+generic.knockout.nationality	your nationality
+generic.knockout.nationality	your citizenship
+generic.knockout.nationality	what is your citizenship
+generic.knockout.nationality	are you a citizen of
+generic.knockout.nationality	of which country are you a citizen
+generic.knockout.nationality	which country are you a citizen of
+generic.knockout.nationality	what country are you a citizen of
+generic.knockout.nationality	which passport do you hold
+generic.knockout.nationality	what passport do you hold
+generic.knockout.nationality	are you a national of
+generic.knockout.sexual_orientation	what is your sexual orientation
+generic.knockout.sexual_orientation	what's your sexual orientation
+generic.knockout.sexual_orientation	your sexual orientation
+generic.knockout.sexual_orientation	are you gay
+generic.knockout.sexual_orientation	are you lesbian
+generic.knockout.sexual_orientation	are you a lesbian
+generic.knockout.sexual_orientation	are you bisexual
+generic.knockout.sexual_orientation	are you homosexual
+generic.knockout.sexual_orientation	are you heterosexual
+generic.knockout.sexual_orientation	are you straight
+generic.knockout.disability	do you have a disability
+generic.knockout.disability	do you have any disability
+generic.knockout.disability	do you have any disabilities
+generic.knockout.disability	do you have a handicap
+generic.knockout.disability	are you disabled
+generic.knockout.disability	are you handicapped
+generic.knockout.disability	do you have a medical condition
+generic.knockout.disability	do you have any medical conditions
+generic.knockout.disability	do you have a health condition
+generic.knockout.disability	do you have any health conditions
+generic.knockout.disability	do you have a chronic illness
+generic.knockout.disability	do you have any chronic illness
+generic.knockout.disability	your medical history
+generic.knockout.disability	your health condition

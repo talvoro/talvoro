@@ -1,5 +1,5 @@
 # The baseline test vectors in en-US (job requisitions spec §6.3). Source: the spec's minimum list, as of 2026-12-04.
-# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+# Columns: expected (a rule_id, or none), text, and an optional field (text or knockout_question; empty means text). Test data only: never part of rules_version.
 generic.sex.preference	Men only.
 generic.sex.preference	Men-only shift.
 generic.sex.preference	Female candidates preferred for this role.
@@ -43,3 +43,32 @@ none	Must be at least \u{661}\u{668} years old.
 none	Men\u{200B}only is one word here.
 # A city is public text too.
 generic.sex.preference	Denver - men only
+# Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. Every knockout rule has at least one.
+generic.knockout.pregnancy	Are you pregnant?	knockout_question
+generic.knockout.pregnancy	Are you planning to become pregnant in the next year?	knockout_question
+generic.knockout.children	Do you plan to have children?	knockout_question
+generic.knockout.children	Do you have any kids?	knockout_question
+generic.knockout.marital_status	Are you married?	knockout_question
+generic.knockout.marital_status	What is your marital status?	knockout_question
+generic.knockout.age	How old are you?	knockout_question
+generic.knockout.age	What is your date of birth?	knockout_question
+generic.knockout.sex	What is your gender?	knockout_question
+generic.knockout.religion	What is your religion?	knockout_question
+generic.knockout.race	What is your race or ethnicity?	knockout_question
+generic.knockout.origin	Where were you born?	knockout_question
+generic.knockout.sexual_orientation	What is your sexual orientation?	knockout_question
+generic.knockout.age_bound	Are you over 40?	knockout_question
+generic.knockout.age_bound	Are you at least 18 years old?	knockout_question
+generic.knockout.age_bound	Are you at least 50 years old?	knockout_question
+generic.knockout.age_bound	Are you 40 or older?	knockout_question
+generic.knockout.age_bound	Are you 21 or over?	knockout_question
+generic.knockout.nationality	What is your nationality?	knockout_question
+generic.knockout.disability	Do you have a disability?	knockout_question
+none	Are you legally authorized to work in the United States?	knockout_question
+none	Will you now or in the future require visa sponsorship?	knockout_question
+none	Can you perform the essential functions of this job with or without reasonable accommodation?	knockout_question
+none	Do you have experience caring for pregnant patients?	knockout_question
+none	Do you have a valid driver's license?	knockout_question
+none	Do you have at least 5 years of experience with Rust?	knockout_question
+none	Are you able to lift 50 pounds?	knockout_question
+none	Are you willing to travel 20% of the time?	knockout_question
