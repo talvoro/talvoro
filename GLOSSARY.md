@@ -163,7 +163,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 
 ## Job calibration
 
-- **Job calibration**: anchoring a job's match score to 1 to 3 anonymized reference profiles, through criteria a recruiter approves.
+- **Job calibration**: anchoring a job's match score to 1 to 3 anonymized reference profiles, through criteria one person submits and a second person approves.
 - **Reference profile**: a resume of a current high performer (`internal`) or a profile written for the job (`model`), attached to a job to calibrate it. It is never a candidate.
 - **Anonymization pipeline**: the deterministic rules that remove a reference profile's personal data before it is stored, embedded, or read by an AI.
 - **Redaction term**: a word the uploader gives to be removed from a reference profile, such as the person's name. Required for every profile except a model profile attested to describe no real person. It is never stored.
@@ -172,7 +172,8 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Reference embeddings**: the embeddings of the skills and domains extracted from a reference profile.
 - **Inferred criterion**: a skill or domain criterion proposed from the reference profiles, with its support.
 - **Support**: the number of reference profiles that show an inferred criterion.
-- **Calibration criterion**: an inferred criterion a recruiter approved, with its weight.
+- **Calibration criterion**: an inferred criterion that was submitted with its weight and approved by a second person.
+- **Calibration submission**: the selection, weights, and share a user submits for approval; a different user with `jobs.approve` approves or rejects exactly that submission.
 - **Calibration share**: the part of the target weight that calibration criteria carry against the job's own criteria.
 - **Target criteria**: the criteria the match score uses: the job's own and its approved calibration criteria. With their embeddings they form the job's **target vector**.
 - **Calibration version**: a counter on the job that changes on every approval or removal of a calibration; it invalidates the job's explanations.
