@@ -51,8 +51,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use ats_api::openapi;
+use ats_core::testing::TenantDigest;
 use proptest::prelude::*;
-use proptest::test_runner::{Config, TestRunner};
+use proptest::test_runner::{Config, RngSeed, TestRunner};
 use serde_json::{Value, json};
 
 use crate::common::world::{self, Tenant, TenantSpec, User};
@@ -788,7 +789,7 @@ fn without_instance(text: &str) -> String {
     }
 }
 
-async fn run_case(app: &AuthApp, case: Case, n: u32) {
+async fn run_case(app: &AuthApp, digest: &TenantDigest, case: Case, n: u32) {
     let mut tenants = Vec::new();
     for spec in &case.tenants {
         tenants.push(world::create(&app.pool, spec).await);
@@ -826,7 +827,7 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
         assert!(!plans.is_empty(), "{method} {path}");
         for plan in plans {
             let token = common::session_for(&app.pool, own.id, caller.id).await;
-            let before = ats_core::testing::tenant_digest(&app.pool).await;
+            let before = digest.read(&app.pool).await;
             let request = common::from_peer(
                 common::session_request(plan.method, &plan.uri, Some(&token), plan.body.as_ref()),
                 &next_peer(),
@@ -834,7 +835,7 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
             let response = common::send(&app.router, request).await;
             // A password reset request finishes in the background.
             app.background.idle().await;
-            let after = ats_core::testing::tenant_digest(&app.pool).await;
+            let after = digest.read(&app.pool).await;
             let what = format!(
                 "{} {} as {:?} with {:?}: {} {}",
                 plan.method,
@@ -883,13 +884,14 @@ async fn run_case(app: &AuthApp, case: Case, n: u32) {
             }
         }
     }
-    run_portal_case(app, own, target, others, n).await;
+    run_portal_case(app, digest, own, target, others, n).await;
 }
 
 /// Signs a candidate of `own` in to the privacy portal and calls every portal operation with the
 /// IDs of `target` (ATS-002 S3 AC 10). `others` holds every ID of the other organizations.
 async fn run_portal_case(
     app: &AuthApp,
+    digest: &TenantDigest,
     own: &Tenant,
     target: &Tenant,
     mut others: BTreeSet<String>,
@@ -977,7 +979,7 @@ async fn run_portal_case(
         assert!(!plans.is_empty(), "{method} {path}");
         for plan in plans {
             let (_, token) = session().await;
-            let before = ats_core::testing::tenant_digest(&app.pool).await;
+            let before = digest.read(&app.pool).await;
             let request = common::portal::portal_request(
                 plan.method,
                 &plan.uri,
@@ -988,7 +990,7 @@ async fn run_portal_case(
             let response = common::send(&app.router, request).await;
             // A link request finishes in the background.
             app.background.idle().await;
-            let after = ats_core::testing::tenant_digest(&app.pool).await;
+            let after = digest.read(&app.pool).await;
             let what = format!(
                 "portal {} {}: {} {}",
                 plan.method, plan.uri, response.status, response.text
@@ -1088,15 +1090,59 @@ async fn store_llm_credentials(pool: &sqlx::PgPool, tenant: &Tenant) {
     tx.commit().await.expect("commit");
 }
 
-/// Runs the property: `cases` generated cases on one database, as a role that cannot bypass
+/// The number of generated cases of the property, in each test binary and edition.
+pub const CASES: u32 = 64;
+
+/// The fixed, distinct seeds of the shards the [`CASES`] run in, one test per shard, so that the
+/// test runner runs the shards in parallel. Each shard runs `CASES / SHARD_SEEDS.len()` cases.
+pub const SHARD_SEEDS: [u64; 4] = [
+    0x5eed_7a1e_0000_0001,
+    0x5eed_7a1e_0000_0002,
+    0x5eed_7a1e_0000_0003,
+    0x5eed_7a1e_0000_0004,
+];
+
+const CASES_PER_SHARD: u32 = CASES / SHARD_SEEDS.len() as u32;
+
+// The shards run every case, none twice: the same total, from distinct seeds.
+const _: () = {
+    assert!(CASES == 64);
+    assert!(CASES_PER_SHARD * SHARD_SEEDS.len() as u32 == CASES);
+    let mut i = 0;
+    while i < SHARD_SEEDS.len() {
+        let mut j = i + 1;
+        while j < SHARD_SEEDS.len() {
+            assert!(SHARD_SEEDS[i] != SHARD_SEEDS[j]);
+            j += 1;
+        }
+        i += 1;
+    }
+};
+
+/// Runs shard `shard` (from 0) of the property: its share of the [`CASES`], generated from its
+/// seed.
+pub fn check_shard(shard: usize) {
+    check(SHARD_SEEDS[shard], CASES_PER_SHARD);
+}
+
+/// Runs the property: `cases` cases generated from `seed`, as a role that cannot bypass
 /// row-level security.
-pub fn check(cases: u32) {
+///
+/// Each case runs on a database of its own, created and migrated for it: the organizations of
+/// one case are all the organizations its digests compare, and the rows of earlier cases never
+/// make a later case slower.
+fn check(seed: u64, cases: u32) {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let email = Arc::new(ats_core::email::RecordingEmailSender::new());
-    let app = runtime.block_on(AuthApp::with_email(email));
-    runtime.block_on(common::assert_rls_applies(&app.pool));
-    // The digest covers the S6 tables: invitations, their memberships, and reset tokens.
-    let tables = runtime.block_on(ats_core::testing::tenant_tables(&app.pool));
+    // The tenant tables, listed once on a migrated database: every case's database has the same
+    // migrations. The digest covers the S6 tables: invitations, their memberships, and reset
+    // tokens.
+    let digest = runtime.block_on(async {
+        let app = AuthApp::with_email(email.clone()).await;
+        common::assert_rls_applies(&app.pool).await;
+        TenantDigest::new(&app.pool).await
+    });
+    let tables = digest.tables();
     for table in [
         "ai_audit_chain_heads",
         "ai_audit_payloads",
@@ -1120,18 +1166,25 @@ pub fn check(cases: u32) {
     }
     let mut runner = TestRunner::new(Config {
         cases,
+        rng_seed: RngSeed::Fixed(seed),
         failure_persistence: None,
         ..Config::default()
     });
     let counter = AtomicU32::new(0);
     let result = runner.run(&case(), |case| {
         let n = counter.fetch_add(1, Ordering::SeqCst);
-        runtime.block_on(run_case(&app, case, n));
+        runtime.block_on(async {
+            let app = AuthApp::with_email(email.clone()).await;
+            common::assert_rls_applies(&app.pool).await;
+            run_case(&app, &digest, case, n).await;
+        });
         Ok(())
     });
     if let Err(err) = result {
         panic!("{err}");
     }
+    // Every case ran, none more (a failing case would have shrunk, and panicked above).
+    assert_eq!(counter.load(Ordering::SeqCst), cases);
 }
 
 #[test]
