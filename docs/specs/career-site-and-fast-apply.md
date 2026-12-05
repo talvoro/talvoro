@@ -1,6 +1,6 @@
 # Career Site Builder, Fast Apply, Job Feeds, and Candidate Deduplication
 
-- **Status:** Draft (revision 1). Slices S1 to S5 are ready to file once this spec is merged. S1 builds on ATS-003 S3 (public job reads, not yet on `main`); S2 builds on ATS-004 S1 (the `applications` table) and ATS-002 S7 (the erasure outbox), neither on `main` yet (§11.4). Every backend slice builds on the architecture decisions A1 to A9 (§11.2), which the CTO answers in an ADR before that slice's own code starts.
+- **Status:** Draft (revision 1). Slices S1 to S5 are ready to file once this spec is merged. S1 builds on ATS-003 S3 and S4 (public job reads and the fake provider's marker fixtures, not yet on `main`); S2 builds on ATS-004 S1 (the `applications` table) and ATS-002 S7 (the erasure outbox), neither on `main` yet (§11.4). Every backend slice builds on the architecture decisions A1 to A9 (§11.2), which the CTO answers in an ADR before that slice's own code starts.
 - **Edition:** Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`) for every requirement (§8). The Enterprise items of the epic's license scope (custom white-label domains, multi-locale sync) are not acceptance criteria of the epic and move to Phase 2 (§12), as the Board already decided for custom domains in ATS-001 (Q4). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
 - **Epic:** ATS-005. Depends on ATS-004 (`docs/specs/pipeline-and-scorecards.md`), ATS-003 (`docs/specs/job-requisitions.md`, ADR 0005), ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADR 0004), ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003), and ATS-000 (`docs/specs/shared-core-infrastructure.md`).
 
@@ -374,7 +374,7 @@ Each slice is one ticket and one pull request. Order: **S1 → (S2, S4)**, **S2 
 
 | Slice | Depends on | Waits for |
 | :--- | :--- | :--- |
-| S1 Career site builder API (the API contract) | ATS-003 S3 (public job reads, `PublicReadTx`) | ADR: A6, A7 |
+| S1 Career site builder API (the API contract) | ATS-003 S3 (public job reads, `PublicReadTx`), ATS-003 S4 (the fake provider's marker fixtures) | ADR: A6, A7 |
 | S2 Fast Apply and identity resolution | S1, ATS-004 S1 (`applications`), ATS-002 S7 (erasure outbox) | ADR: A1, A2, A3, A4, A5, A9 |
 | S3 Job distribution and referral links | S2 | ADR: A8 |
 | S4 Career site builder and public site pages | S1, ATS-003 S6 (public job pages) | — |
@@ -394,7 +394,7 @@ So engineers on different epics can work at the same time, each slice lists what
 
 ### S1. Career site builder API (backend; full gate)
 
-Depends on: ATS-003 S3. Waits for: the ADR answers to A6 and A7. Delivers the API contract S4 builds on. Its pull request carries no spec change; this spec's PR added the `FEATURE_MAP.md` rows and the `GLOSSARY.md` entries.
+Depends on: ATS-003 S3, ATS-003 S4. Waits for: the ADR answers to A6 and A7. Delivers the API contract S4 builds on. Its pull request carries no spec change; this spec's PR added the `FEATURE_MAP.md` rows and the `GLOSSARY.md` entries.
 
 1. Migration: `career_site_revisions` (§5.1) under forced row-level security with the partial unique index on `published`; `business_units.career_site_slug` and `jobs.department` (§5.2). The schema test passes.
 2. The block document types, `validate` (§6.3), and the JSON Schema the gateway uses, generated from the same Rust types (A6). **Proptest:** the injection and round-trip properties of §6.3.
