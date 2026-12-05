@@ -197,3 +197,22 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Resume reply**: the candidate's first message after a WhatsApp `resume` template; it reopens the service window and is never taken as an answer or a choice.
 - **Contact attestation**: a staff member's statement, stored with the session, that the candidate agreed to be contacted by messages on the number a WhatsApp or SMS screening uses.
 - **Channel inspector**: the local stand-in for the messaging providers used by tests.
+
+## Job calibration
+
+- **Job calibration**: anchoring a job's match score to 1 to 3 anonymized reference profiles, through criteria one person submits and a second person approves.
+- **Reference profile**: a resume of a current high performer (`internal`) or a profile written for the job (`model`), attached to a job to calibrate it. It is never a candidate.
+- **Anonymization pipeline**: the deterministic rules that remove a reference profile's personal data before it is stored, embedded, or read by an AI.
+- **Redaction term**: a word the uploader gives to be removed from a reference profile, such as the person's name. Required for every profile except a model profile attested to describe no real person. It is never stored.
+- **Anonymized text**: a reference profile's text after the anonymization pipeline and any manual redactions; the only form of a reference profile Talvoro keeps or sends to a provider.
+- **Placeholder**: the marker (`[name]`, `[contact]`, `[education]`, and so on) that replaces a removed span in anonymized text.
+- **Reference embeddings**: the embeddings of the skills and domains extracted from a reference profile.
+- **Inferred criterion**: a skill or domain criterion proposed from the reference profiles, with its support.
+- **Support**: the number of reference profiles that show an inferred criterion.
+- **Calibration criterion**: an inferred criterion that was submitted with its weight and approved by a second person.
+- **Calibration submission**: the selection, weights, and share a user submits for approval; a different user with `jobs.approve` approves or rejects exactly that submission.
+- **Calibration share**: the part of the target weight that calibration criteria carry against the job's own criteria.
+- **Effective share**: the part of the target weight the calibration criteria really carry after weight normalization; it can be lower than the calibration share when the job has many criteria of its own.
+- **Target criteria**: the criteria the match score uses: the job's own and its approved calibration criteria. With their embeddings they form the job's **target vector**.
+- **Calibration version**: a counter on the job that changes on every approval or removal of a calibration; it invalidates the job's explanations.
+- **Ranking diff**: the job's ranking just before an approval compared with the ranking after the re-score.
