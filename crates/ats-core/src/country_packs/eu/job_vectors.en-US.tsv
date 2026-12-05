@@ -1,5 +1,5 @@
 # The eu pack's test vectors in en-US (job requisitions spec §6.3). Source: the spec's minimum list, as of 2026-12-04.
-# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+# Columns: expected (a rule_id, or none), text, and an optional field (text or knockout_question; empty means text). Test data only: never part of rules_version.
 eu.origin.nationality	EU citizens only.
 eu.age.preference	Applicants aged 30 or under.
 generic.sex.preference	Female candidates preferred.
@@ -8,3 +8,8 @@ none	Christian Dior brand experience.
 none	A work permit for the European Union is required.
 generic.age.range	Childcare for children aged 5 or under.
 generic.age.range	Childcare for children \u{665} or younger.
+# Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. The pack adds no knockout rule: the baseline's apply, and so do the pack's rules of scope all.
+generic.knockout.disability	Do you have a disability?	knockout_question
+generic.knockout.pregnancy	Are you pregnant?	knockout_question
+eu.origin.nationality	Are you an EU citizen?	knockout_question
+none	Do you have the right to work in the European Union?	knockout_question
