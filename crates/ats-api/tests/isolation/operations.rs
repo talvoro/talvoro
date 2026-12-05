@@ -772,7 +772,7 @@ fn portal_privacy_request_plans(method: &str, path: &str, target: &Tenant) -> Op
 }
 
 /// Every `(method, path)` of the OpenAPI document.
-fn documented_operations() -> Vec<(&'static str, String)> {
+pub(super) fn documented_operations() -> Vec<(&'static str, String)> {
     let doc: Value = serde_json::from_str(&openapi::to_json()).unwrap();
     let mut operations = Vec::new();
     for (path, item) in doc["paths"].as_object().unwrap() {
@@ -786,18 +786,18 @@ fn documented_operations() -> Vec<(&'static str, String)> {
 }
 
 /// A distinct client address per request, so login throttling never answers instead.
-fn next_peer() -> String {
+pub(super) fn next_peer() -> String {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let n = NEXT.fetch_add(1, Ordering::SeqCst);
     format!("172.16.{}.{}", (n >> 8) & 255, n & 255)
 }
 
 /// A digest of every tenant table: per (table, organization), an MD5 of its rows.
-type Digest = std::collections::BTreeMap<(String, uuid::Uuid), String>;
+pub(super) type Digest = std::collections::BTreeMap<(String, uuid::Uuid), String>;
 
 /// No row of an organization other than `own` changed, and none of them gained rows in a
 /// table where it had none.
-fn assert_others_unchanged(before: &Digest, after: &Digest, own: &Tenant, what: &str) {
+pub(super) fn assert_others_unchanged(before: &Digest, after: &Digest, own: &Tenant, what: &str) {
     for (key, digest) in before {
         if key.1 != own.id.as_uuid() {
             assert_eq!(after.get(key), Some(digest), "{key:?} changed: {what}");
@@ -821,7 +821,13 @@ fn without_instance(text: &str) -> String {
     }
 }
 
-async fn run_case(app: &AuthApp, digest: &TenantDigest, case: Case, n: u32) {
+async fn run_case(
+    app: &AuthApp,
+    digest: &TenantDigest,
+    email: &ats_core::email::RecordingEmailSender,
+    case: Case,
+    n: u32,
+) {
     let mut tenants = Vec::new();
     for spec in &case.tenants {
         tenants.push(world::create(&app.pool, spec).await);
@@ -908,87 +914,15 @@ async fn run_case(app: &AuthApp, digest: &TenantDigest, case: Case, n: u32) {
         }
     }
     run_portal_case(app, digest, own, target, others, n).await;
-    run_tenant_switches(app, digest, &tenants, [own_index, target_index], n).await;
-}
-
-/// The tenant switches of one case: owners of two organizations of the case take turns on the
-/// same router and pool, each reading and renaming their own organization and reading
-/// `/v1/me`. Every answer names the caller's own organization and no other, and no row of
-/// another organization changes, so a route that kept an earlier caller's tenant scope (on a
-/// pooled connection or in shared state) fails here.
-async fn run_tenant_switches(
-    app: &AuthApp,
-    digest: &TenantDigest,
-    tenants: &[Tenant],
-    pair: [usize; 2],
-    n: u32,
-) {
-    let mut callers = Vec::new();
-    for index in pair {
-        let tenant = &tenants[index];
-        let user = ats_core::testing::insert_user(
-            &app.pool,
-            tenant.id,
-            &format!("switch-{n}-{index}@example.com"),
-            ats_core::auth::OrgRole::Owner,
-            None,
-        )
-        .await;
-        let token = common::session_for(&app.pool, tenant.id, user).await;
-        callers.push((index, user, token));
-    }
-    let mut switches = 0;
-    for round in 0..2 {
-        for (index, user, token) in &callers {
-            let own = &tenants[*index];
-            let others: BTreeSet<String> = tenants
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| i != index)
-                .flat_map(|(_, tenant)| tenant.ids())
-                .collect();
-            let name = format!("Switched {n} {round} {index}");
-            let requests = [
-                ("GET", "/v1/organization", None),
-                ("PATCH", "/v1/organization", Some(json!({ "name": name }))),
-                ("GET", "/v1/me", None),
-            ];
-            for (method, uri, body) in requests {
-                let before = digest.read(&app.pool).await;
-                let request = common::from_peer(
-                    common::session_request(method, uri, Some(token), body.as_ref()),
-                    &next_peer(),
-                );
-                let response = common::send(&app.router, request).await;
-                let after = digest.read(&app.pool).await;
-                let what = format!(
-                    "switch {round}: {method} {uri} as an owner of organization {}: {} {}",
-                    own.id, response.status, response.text
-                );
-                assert_eq!(response.status, 200, "{what}");
-                let json = response.json();
-                let organization = if uri == "/v1/me" {
-                    assert_eq!(json["user"]["id"], user.to_string(), "{what}");
-                    &json["organization"]
-                } else {
-                    &json
-                };
-                assert_eq!(organization["id"], own.id.to_string(), "{what}");
-                if method == "PATCH" {
-                    assert_eq!(organization["name"], name.as_str(), "{what}");
-                }
-                assert_others_unchanged(&before, &after, own, &what);
-                for id in &others {
-                    assert!(
-                        !response.text.contains(id.as_str()),
-                        "another organization's ID {id}: {what}"
-                    );
-                }
-                switches += 1;
-            }
-        }
-    }
-    assert_eq!(switches, 12);
+    super::switches::run_tenant_switches(
+        app,
+        digest,
+        email,
+        &tenants,
+        [own_index, target_index],
+        n,
+    )
+    .await;
 }
 
 /// Signs a candidate of `own` in to the privacy portal and calls every portal operation with the
@@ -1281,7 +1215,7 @@ fn check(seed: u64, cases: u32) {
         runtime.block_on(async {
             let app = AuthApp::with_email(email.clone()).await;
             common::assert_rls_applies(&app.pool).await;
-            run_case(&app, &digest, case, n).await;
+            run_case(&app, &digest, &email, case, n).await;
         });
         Ok(())
     });
