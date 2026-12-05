@@ -201,14 +201,14 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Screening session**: one asynchronous screening of one application over one channel, from the opening message to `completed`, `opted_out`, or `expired`.
 - **Screening question**: a question the hiring team wrote for a job's screening, with the criteria a good answer meets and an optional follow-up.
 - **Turn**: one prompt of a screening session and the candidate's reply to it.
-- **AI review choice**: the candidate's choice, in the session, that lets AI transcribe and score their answers or keeps the session to human review: the digit `1` or `2` in a WhatsApp chat, as a button of the opening or a reply to it, or the choice on the session's page (email and SMS). No other reply is a choice, and an SMS reply never grants AI review.
+- **AI review choice**: the candidate's choice, in the session, that lets AI transcribe and score their answers or keeps the session to human review: the digit `1` or `2` in a WhatsApp chat, as a button of the opening or a reply to it, or the choice on the session's page (email and SMS). No other reply is a choice, an SMS reply never grants AI review, and a choice proven by a phone grants only through the grant gate of ADR 0010 (an enrolled number held by the candidate alone); otherwise the session runs with human review.
 - **Follow-up**: the one extra prompt sent when an answer is too vague; at most one per question.
 - **Answer score**: the share of a question's criteria an answer meets, with the quotes that show it.
 - **Service window**: the 24 hours after a candidate's last WhatsApp message during which a business may send free-form messages; outside it, only an approved template.
 - **Message template (HSM)**: a WhatsApp message whose text Meta approved in advance, the only kind a business may send outside the service window.
 - **Suppression**: the record that an address opted out of a channel; nothing is sent to it again.
 - **Resume reply**: the candidate's first message after a WhatsApp `resume` template; it reopens the service window and is never taken as an answer or a choice.
-- **Recipient-unverified session**: a screening session that ran on a contact that is no longer the candidate's current one on that channel; its content is hidden from staff and left out of exports until the contact is corrected back.
+- **Recipient-unverified session**: a screening session that ran on a contact staff later corrected; the correction stores the mark, its content and AI outcomes are hidden from staff and left out of exports, and only an audited staff confirmation that the person who answered was the candidate lifts it.
 - **Contact attestation**: a staff member's statement, stored with the session, that the candidate agreed to be contacted by messages on the number a WhatsApp or SMS screening uses.
 - **Channel inspector**: the local stand-in for the messaging providers used by tests.
 
