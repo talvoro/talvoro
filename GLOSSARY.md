@@ -202,6 +202,8 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Candidate document**: a stored file about a candidate, such as a resume, kept per submission.
 - **Confirmed after move**: the mark on an application of the public intake whose first confirmation came after staff had moved it out of its first stage, so staff notice it; it never moves the application.
 - **Knockout flag**: the mark on an application with a disqualifying knockout answer in a confirmed submission; it never moves or rejects the application.
+- **Provisional profile field**: a name, phone, or country that a public submission set when it created the candidate; the candidate's first confirmed submission sets it from its own values, and a staff edit makes it staff-set.
+- **Form revision**: a keyed digest of a job's knockout questions, wording and polarity included, that a submission must match so no answer is recorded against a question that changed.
 - **Application source**: how an application arrived: `staff`, `career_site`, `job_board`, or `referral`.
 - **Job feed**: the XML list of an organization's open jobs that job boards read.
 - **`JobPosting` JSON-LD**: the structured data on a public job page that search engines read.
