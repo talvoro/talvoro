@@ -7,6 +7,7 @@ pub mod business_units;
 pub mod candidate_exports;
 pub mod candidates;
 pub mod countries;
+pub mod erasure;
 pub mod files;
 pub mod invitations;
 pub mod jobs;
