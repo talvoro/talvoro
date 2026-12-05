@@ -47,6 +47,33 @@ pub struct TenantSpec {
     pub jobs: Vec<usize>,
 }
 
+impl TenantSpec {
+    /// The unit memberships [`create`] gives the user at index `user`, as (unit index, role):
+    /// members only, at most one per unit (the first listed wins), and `client_reviewer` only in
+    /// an external-client unit (`interviewer` in any other).
+    pub fn memberships(&self, user: usize) -> Vec<(usize, BusinessUnitRole)> {
+        let spec = &self.users[user];
+        let mut memberships: Vec<(usize, BusinessUnitRole)> = Vec::new();
+        if spec.role != OrgRole::Member {
+            return memberships;
+        }
+        for &(index, role) in &spec.memberships {
+            let index = index % self.units.len();
+            // `client_reviewer` exists only in external-client units.
+            let role = if role == BusinessUnitRole::ClientReviewer && !self.units[index].external {
+                BusinessUnitRole::Interviewer
+            } else {
+                role
+            };
+            if memberships.iter().any(|&(unit, _)| unit == index) {
+                continue;
+            }
+            memberships.push((index, role));
+        }
+        memberships
+    }
+}
+
 pub fn org_role() -> impl Strategy<Value = OrgRole> {
     prop::sample::select(OrgRole::ALL.to_vec())
 }
@@ -181,30 +208,19 @@ pub async fn create(pool: &PgPool, spec: &TenantSpec) -> Tenant {
         });
     }
     let mut users = Vec::new();
-    for spec in &spec.users {
+    for (index, user) in spec.users.iter().enumerate() {
         let email = format!("{}@example.com", uuid::Uuid::new_v4().simple());
-        let user_id = testing::insert_user(pool, id, &email, spec.role, None).await;
+        let user_id = testing::insert_user(pool, id, &email, user.role, None).await;
         let mut memberships = BTreeMap::new();
-        if spec.role == OrgRole::Member {
-            for &(index, role) in &spec.memberships {
-                let unit = &units[index % units.len()];
-                // `client_reviewer` exists only in external-client units.
-                let role = if role == BusinessUnitRole::ClientReviewer && !unit.external {
-                    BusinessUnitRole::Interviewer
-                } else {
-                    role
-                };
-                if memberships.contains_key(&unit.id) {
-                    continue;
-                }
-                testing::insert_membership(pool, id, user_id, unit.id, role).await;
-                memberships.insert(unit.id, role);
-            }
+        for (unit, role) in spec.memberships(index) {
+            let unit = &units[unit];
+            testing::insert_membership(pool, id, user_id, unit.id, role).await;
+            memberships.insert(unit.id, role);
         }
         users.push(User {
             id: user_id,
             email,
-            role: spec.role,
+            role: user.role,
             memberships,
         });
     }
