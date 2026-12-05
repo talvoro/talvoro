@@ -642,7 +642,7 @@ None open. On 2026-12-05 the Board added three owner requirements to the epic's 
 | :--- | :--- |
 | P1 | Pipelines are per job, created from a fixed default of six stages; a later epic may add unit-level templates (§12). |
 | P2 | Applications in this epic are created by staff only, for `open` jobs only, through the ATS-003 intake contract; ATS-005 adds the public path to the same table. |
-| P3 | No automation moves an application or decides anything about a candidate: the two automation types only send email. Moving to `rejected` is always an explicit request. |
+| P3 | No automation moves an application or decides anything about a candidate: the two automation types only send email. Moving to `rejected` is always an explicit request. **One exception, a Board decision of 2026-12-05:** an assessment's passing score may move an application forward to the stage staff chose when sending it (assessments spec P1, §7.8, §11.1); no automation ever rejects an application or hides it. |
 | P4 | A submitted scorecard is final. Allowing edits after the peers unlock would let a reader revise their evaluation toward the panel, which is the anchoring the blind rule prevents. |
 | P5 | The candidate export includes submitted scorecards (ratings, recommendation, notes), because an evaluation of a person is their personal data (GDPR art. 15; CJEU C-434/16 *Nowak*), without the interviewer's identity, which is another person's data. |
 | P6 | The blind rule binds every panelist, whatever their role; `scorecards.read_all` reads only stages where the reader is not on the panel. Panel status (who has submitted) is never hidden; content is. |
