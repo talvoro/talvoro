@@ -180,6 +180,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Submission reference**: the short random code a public application shows on its confirmation page and repeats in its confirmation email, so the person can recognize their own submission; never a lookup key.
 - **Dropped submission**: a public submission that stores nothing because it went over an intake limit or went to an application that already has 5 confirmed submissions; staff see only a count per job.
 - **Candidate document**: a stored file about a candidate, such as a resume, kept per submission.
+- **Confirmed after move**: the mark on an application of the public intake whose first confirmation came after staff had moved it out of its first stage, so staff notice it; it never moves the application.
 - **Knockout flag**: the mark on an application with a disqualifying knockout answer in a confirmed submission; it never moves or rejects the application.
 - **Application source**: how an application arrived: `staff`, `career_site`, `job_board`, or `referral`.
 - **Job feed**: the XML list of an organization's open jobs that job boards read.
