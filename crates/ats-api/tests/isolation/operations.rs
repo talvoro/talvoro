@@ -76,6 +76,12 @@ impl Case {
         let own = self.caller.0 % self.tenants.len();
         (own, self.caller.1 % self.tenants[own].users.len())
     }
+
+    /// The index in `tenants` of the organization whose IDs are injected: never the caller's.
+    fn target_index(&self) -> usize {
+        let (own, _) = self.caller_indices();
+        (own + 1 + self.target % (self.tenants.len() - 1)) % self.tenants.len()
+    }
 }
 
 fn case() -> impl Strategy<Value = Case> {
@@ -786,6 +792,24 @@ fn next_peer() -> String {
     format!("172.16.{}.{}", (n >> 8) & 255, n & 255)
 }
 
+/// A digest of every tenant table: per (table, organization), an MD5 of its rows.
+type Digest = std::collections::BTreeMap<(String, uuid::Uuid), String>;
+
+/// No row of an organization other than `own` changed, and none of them gained rows in a
+/// table where it had none.
+fn assert_others_unchanged(before: &Digest, after: &Digest, own: &Tenant, what: &str) {
+    for (key, digest) in before {
+        if key.1 != own.id.as_uuid() {
+            assert_eq!(after.get(key), Some(digest), "{key:?} changed: {what}");
+        }
+    }
+    for key in after.keys() {
+        if key.1 != own.id.as_uuid() {
+            assert!(before.contains_key(key), "{key:?} gained rows: {what}");
+        }
+    }
+}
+
 /// The response text without the `instance` member, which echoes the request path.
 fn without_instance(text: &str) -> String {
     match serde_json::from_str::<Value>(text) {
@@ -810,7 +834,7 @@ async fn run_case(app: &AuthApp, digest: &TenantDigest, case: Case, n: u32) {
         entries.push(score_first_candidate(app, tenant).await);
     }
     let (own_index, caller_index) = case.caller_indices();
-    let target_index = (own_index + 1 + case.target % (tenants.len() - 1)) % tenants.len();
+    let target_index = case.target_index();
     assert_ne!(own_index, target_index);
     let own = &tenants[own_index];
     let target = &tenants[target_index];
@@ -869,16 +893,7 @@ async fn run_case(app: &AuthApp, digest: &TenantDigest, case: Case, n: u32) {
                 );
                 assert_eq!(after, before, "a row changed: {what}");
             } else {
-                for (key, digest) in &before {
-                    if key.1 != own.id.as_uuid() {
-                        assert_eq!(after.get(key), Some(digest), "{key:?} changed: {what}");
-                    }
-                }
-                for key in after.keys() {
-                    if key.1 != own.id.as_uuid() {
-                        assert!(before.contains_key(key), "{key:?} gained rows: {what}");
-                    }
-                }
+                assert_others_unchanged(&before, &after, own, &what);
             }
             if plan.method == "POST" && plan.uri == "/v1/auth/sessions" {
                 assert_eq!(response.status, 401, "{what}");
@@ -893,6 +908,87 @@ async fn run_case(app: &AuthApp, digest: &TenantDigest, case: Case, n: u32) {
         }
     }
     run_portal_case(app, digest, own, target, others, n).await;
+    run_tenant_switches(app, digest, &tenants, [own_index, target_index], n).await;
+}
+
+/// The tenant switches of one case: owners of two organizations of the case take turns on the
+/// same router and pool, each reading and renaming their own organization and reading
+/// `/v1/me`. Every answer names the caller's own organization and no other, and no row of
+/// another organization changes, so a route that kept an earlier caller's tenant scope (on a
+/// pooled connection or in shared state) fails here.
+async fn run_tenant_switches(
+    app: &AuthApp,
+    digest: &TenantDigest,
+    tenants: &[Tenant],
+    pair: [usize; 2],
+    n: u32,
+) {
+    let mut callers = Vec::new();
+    for index in pair {
+        let tenant = &tenants[index];
+        let user = ats_core::testing::insert_user(
+            &app.pool,
+            tenant.id,
+            &format!("switch-{n}-{index}@example.com"),
+            ats_core::auth::OrgRole::Owner,
+            None,
+        )
+        .await;
+        let token = common::session_for(&app.pool, tenant.id, user).await;
+        callers.push((index, user, token));
+    }
+    let mut switches = 0;
+    for round in 0..2 {
+        for (index, user, token) in &callers {
+            let own = &tenants[*index];
+            let others: BTreeSet<String> = tenants
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| i != index)
+                .flat_map(|(_, tenant)| tenant.ids())
+                .collect();
+            let name = format!("Switched {n} {round} {index}");
+            let requests = [
+                ("GET", "/v1/organization", None),
+                ("PATCH", "/v1/organization", Some(json!({ "name": name }))),
+                ("GET", "/v1/me", None),
+            ];
+            for (method, uri, body) in requests {
+                let before = digest.read(&app.pool).await;
+                let request = common::from_peer(
+                    common::session_request(method, uri, Some(token), body.as_ref()),
+                    &next_peer(),
+                );
+                let response = common::send(&app.router, request).await;
+                let after = digest.read(&app.pool).await;
+                let what = format!(
+                    "switch {round}: {method} {uri} as an owner of organization {}: {} {}",
+                    own.id, response.status, response.text
+                );
+                assert_eq!(response.status, 200, "{what}");
+                let json = response.json();
+                let organization = if uri == "/v1/me" {
+                    assert_eq!(json["user"]["id"], user.to_string(), "{what}");
+                    &json["organization"]
+                } else {
+                    &json
+                };
+                assert_eq!(organization["id"], own.id.to_string(), "{what}");
+                if method == "PATCH" {
+                    assert_eq!(organization["name"], name.as_str(), "{what}");
+                }
+                assert_others_unchanged(&before, &after, own, &what);
+                for id in &others {
+                    assert!(
+                        !response.text.contains(id.as_str()),
+                        "another organization's ID {id}: {what}"
+                    );
+                }
+                switches += 1;
+            }
+        }
+    }
+    assert_eq!(switches, 12);
 }
 
 /// Signs a candidate of `own` in to the privacy portal and calls every portal operation with the
@@ -1008,16 +1104,7 @@ async fn run_portal_case(
                 assert_eq!(response.status, 404, "{what}");
                 assert_eq!(after, before, "a row changed: {what}");
             } else {
-                for (key, digest) in &before {
-                    if key.1 != own.id.as_uuid() {
-                        assert_eq!(after.get(key), Some(digest), "{key:?} changed: {what}");
-                    }
-                }
-                for key in after.keys() {
-                    if key.1 != own.id.as_uuid() {
-                        assert!(before.contains_key(key), "{key:?} gained rows: {what}");
-                    }
-                }
+                assert_others_unchanged(&before, &after, own, &what);
             }
             let text = without_instance(&response.text);
             for id in &others {
@@ -1105,13 +1192,14 @@ pub const CASES: u32 = 64;
 /// test runner runs the shards in parallel. Each shard runs `CASES / SHARD_SEEDS.len()` cases.
 ///
 /// Four consecutive seeds whose cases call every operation as every organization role and as
-/// members with each business unit role alone, with none, and with several
+/// members with each business unit role alone (in an active unit they read, against an
+/// organization with candidates), with none, and with several
 /// ([`the_shards_call_as_every_role`]).
 pub const SHARD_SEEDS: [u64; 4] = [
-    0x5eed_7a1e_0000_0049,
-    0x5eed_7a1e_0000_004a,
-    0x5eed_7a1e_0000_004b,
-    0x5eed_7a1e_0000_004c,
+    0x5eed_7a1e_0000_0003,
+    0x5eed_7a1e_0000_0004,
+    0x5eed_7a1e_0000_0005,
+    0x5eed_7a1e_0000_0006,
 ];
 
 const CASES_PER_SHARD: u32 = CASES / SHARD_SEEDS.len() as u32;
@@ -1238,34 +1326,68 @@ fn every_documented_operation_has_a_request_builder() {
     );
 }
 
+/// The role the caller holds in the unit [`readable_unit`] picks for it, from the case's spec:
+/// the first active unit, in the organization's order, with a membership of the caller. `None`
+/// for owners and admins (who read every unit) and for members without an active unit.
+fn readable_unit_role(
+    tenant: &TenantSpec,
+    caller: usize,
+) -> Option<ats_core::auth::permissions::BusinessUnitRole> {
+    let memberships = tenant.memberships(caller);
+    (0..tenant.units.len())
+        .filter(|&unit| !tenant.units[unit].archived)
+        .find_map(|unit| {
+            memberships
+                .iter()
+                .find(|&&(index, _)| index == unit)
+                .map(|&(_, role)| role)
+        })
+}
+
 /// The shards' cases call every operation as an owner, an admin, and members with no unit, with
 /// each business unit role alone, and with several roles: generated from the shards' seeds by
 /// the same generator and runner configuration as [`check`], without a database.
+///
+/// A stored role is not enough: for each business unit role there is also a case whose caller
+/// holds that role alone, in an active unit it can read, while the target organization has a
+/// candidate. Only then are the other organization's candidates requested under a unit the
+/// caller reads with that role.
 #[test]
 fn the_shards_call_as_every_role() {
     use ats_core::auth::OrgRole;
     use ats_core::auth::permissions::BusinessUnitRole;
 
     let grants = std::cell::RefCell::new(BTreeSet::new());
+    let reachable = std::cell::RefCell::new(BTreeSet::new());
     for seed in SHARD_SEEDS {
         let mut runner = TestRunner::new(config(seed, CASES_PER_SHARD));
         runner
             .run(&case(), |case| {
                 let (own, caller) = case.caller_indices();
                 let tenant = &case.tenants[own];
-                let units: BTreeSet<String> = tenant
-                    .memberships(caller)
-                    .into_iter()
+                let memberships = tenant.memberships(caller);
+                let units: BTreeSet<String> = memberships
+                    .iter()
                     .map(|(_, role)| format!("{role:?}"))
                     .collect();
                 grants
                     .borrow_mut()
                     .insert((format!("{:?}", tenant.users[caller].role), units));
+                let target_has_candidates =
+                    !case.tenants[case.target_index()].candidates.is_empty();
+                if let ([(_, alone)], Some(readable)) =
+                    (memberships.as_slice(), readable_unit_role(tenant, caller))
+                    && *alone == readable
+                    && target_has_candidates
+                {
+                    reachable.borrow_mut().insert(format!("{readable:?}"));
+                }
                 Ok(())
             })
             .unwrap();
     }
     let grants = grants.into_inner();
+    let reachable = reachable.into_inner();
     let has = |role: OrgRole, units: &[BusinessUnitRole]| {
         let units = units.iter().map(|role| format!("{role:?}")).collect();
         grants.contains(&(format!("{role:?}"), units))
@@ -1275,6 +1397,10 @@ fn the_shards_call_as_every_role() {
     assert!(has(OrgRole::Member, &[]), "{grants:?}");
     for role in BusinessUnitRole::ALL {
         assert!(has(OrgRole::Member, &[role]), "{role:?} alone: {grants:?}");
+        assert!(
+            reachable.contains(&format!("{role:?}")),
+            "{role:?} alone in a readable unit, with foreign candidates: {reachable:?}"
+        );
     }
     assert!(
         grants.iter().any(|(_, units)| units.len() > 1),
