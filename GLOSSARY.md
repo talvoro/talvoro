@@ -172,9 +172,11 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Open roles board**: the block that lists the unit's open jobs, with country and department filters.
 - **Fast Apply**: the public application form: name, contact, resume, knockout answers, and the consent bar, with no account.
 - **Consent bar**: the part of the form that shows the controller's privacy notice and offers each consent purpose, unticked.
-- **Identity resolution**: matching a public application to an existing candidate of the unit by tax ID, email, or phone, in that order, without overwriting stored fields (`upsert_candidate_identity`).
-- **Identity mismatch**: the fields an application submitted that differ from the matched candidate's stored values, shown to staff.
-- **Candidate document**: a stored file about a candidate, such as a resume, kept per application.
+- **Identity resolution**: matching a public application to the existing candidate of the unit with the same email, and flagging other candidates with the same tax ID or phone as duplicate hints, without overwriting stored fields (`upsert_candidate_identity`).
+- **Identity mismatch**: the fields a submission sent that differ from the matched candidate's stored values, shown to staff.
+- **Duplicate hint**: another candidate of the unit that shares a submission's tax ID or phone, shown to staff; never merged or changed automatically.
+- **Application submission**: one public submission of the application form: its resume, answers, contact, identity checks, and pending consent choices.
+- **Candidate document**: a stored file about a candidate, such as a resume, kept per submission.
 - **Knockout flag**: the mark on an application with a disqualifying knockout answer; it never moves or rejects the application.
 - **Application source**: how an application arrived: `staff`, `career_site`, `job_board`, or `referral`.
 - **Job feed**: the XML list of an organization's open jobs that job boards read.

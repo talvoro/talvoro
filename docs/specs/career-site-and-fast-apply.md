@@ -1,6 +1,6 @@
 # Career Site Builder, Fast Apply, Job Feeds, and Candidate Deduplication
 
-- **Status:** Draft (revision 1). Slices S1 to S5 are ready to file once this spec is merged. S1 builds on ATS-003 S3 and S4 (public job reads and the fake provider's marker fixtures, not yet on `main`); S2 builds on ATS-004 S1 (the `applications` table) and ATS-002 S7 (the erasure outbox), neither on `main` yet (§11.4). Every backend slice builds on the architecture decisions A1 to A9 (§11.2), which the CTO answers in an ADR before that slice's own code starts.
+- **Status:** Draft (revision 2: the adversarial pass on revision 1 amended identity resolution, consent from the form, the per-submission intake records, activity and retention, orphan objects, the logo URL, and the intake limits). Slices S1 to S5 are ready to file once this spec is merged. S1 builds on ATS-003 S3 and S4 (public job reads and the fake provider's marker fixtures, not yet on `main`); S2 builds on ATS-004 S1 (the `applications` table) and ATS-002 S7 (the erasure outbox), neither on `main` yet (§11.4). Every backend slice builds on the architecture decisions A1 to A9 (§11.2), which the CTO answers in an ADR before that slice's own code starts.
 - **Edition:** Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`) for every requirement (§8). The Enterprise items of the epic's license scope (custom white-label domains, multi-locale sync) are not acceptance criteria of the epic and move to Phase 2 (§12), as the Board already decided for custom domains in ATS-001 (Q4). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
 - **Epic:** ATS-005. Depends on ATS-004 (`docs/specs/pipeline-and-scorecards.md`), ATS-003 (`docs/specs/job-requisitions.md`, ADR 0005), ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADR 0004), ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003), and ATS-000 (`docs/specs/shared-core-infrastructure.md`).
 
@@ -10,14 +10,14 @@ A job that is approved and open still has to be found and applied to. Most compa
 
 Talvoro gives every business unit, including each client of an RPO agency, a career site it describes in plain language ("a warm, modern page for a Lisbon fintech, with our benefits and an FAQ") and refines the same way ("Move open roles right below the hero"). The AI never writes HTML or JavaScript: it writes a typed document of known blocks, which the server validates and Talvoro's own components render, so a prompt cannot inject a script or break the layout. A person previews it on desktop and mobile, publishes it with an explicit click, and can return to any earlier version in one click.
 
-Every open job is published to search engines (Google for Jobs structured data) and to job boards (an XML feed), and applying takes less than a minute: a name, a contact, a resume (a PDF, a Word file, or a photo taken with the phone), the job's knockout questions, and the consent choices of the candidate's Country Pack. Behind the form, Talvoro recognizes a returning candidate by email, phone, or tax ID and adds the new application to the existing record, so the team sees one person with every application and every resume.
+Every open job is published to search engines (Google for Jobs structured data) and to job boards (an XML feed), and applying takes less than a minute: a name, a contact, a resume (a PDF, a Word file, or a photo taken with the phone), the job's knockout questions, and the consent choices of the candidate's Country Pack. Behind the form, Talvoro recognizes a returning candidate by email and adds the new application to the existing record, so the team sees one person with every application and every resume. A candidate with the same tax ID or phone but another email is shown to staff as a possible duplicate instead, because a public form cannot prove who owns a tax ID or a phone number.
 
 This epic delivers:
 
 - the **career site builder**: block documents generated and refined by the LLM gateway, validated theme tokens with an automatic contrast fix, revisions, publish, and rollback;
 - the **public career site** at `/careers/{organization_slug}/{career_site_slug}`, with an open roles board wired to the unit's open jobs;
 - **Fast Apply**: a public application form and endpoint that stores the resume, records the knockout answers and the consent choices, and creates the application in the job's pipeline;
-- **identity resolution**: `upsert_candidate_identity`, which deduplicates candidates of a business unit by tax ID, email, or phone without losing a prior resume;
+- **identity resolution**: `upsert_candidate_identity`, which attaches an application to the unit's candidate with the same email and flags candidates with the same tax ID or phone as possible duplicates, without losing a prior resume;
 - **job distribution**: `JobPosting` JSON-LD on every public job page, an XML job feed, and source attribution;
 - **referral links** for employees.
 
@@ -31,8 +31,8 @@ The epic's acceptance criteria (the epics pack) and nothing more. Anything beyon
 4. **AI generation and refinement (CE).** The LLM gateway (BYOK, ATS-000 and ATS-001 S9) writes the next block document from a person's prompt and the current revision; the server validates it and stores it as a new draft revision.
 5. **Publish and rollback (CE).** An explicit publish by a person; publishing an earlier revision is the one-click rollback.
 6. **Public career site and open roles board (CE).** The published revision at a public address, and the unit's open jobs with country and department filters.
-7. **Fast Apply (CE).** The public application form contract and the application endpoint: name, email, optional phone, a resume (PDF, DOCX, JPEG, or PNG, checked by magic bytes), knockout answers, the Country Pack consent bar, and an optional tax ID where the pack offers it.
-8. **Identity resolution (CE).** `upsert_candidate_identity` by normalized tax ID, email, or E.164 phone, in a fixed order of precedence; prior resumes kept as candidate documents.
+7. **Fast Apply (CE).** The public application form contract and the application endpoint: name, email, optional phone, a resume (PDF, DOCX, JPEG, or PNG, checked by magic bytes), knockout answers, the Country Pack consent bar (its choices granted when the person confirms from the email), and an optional tax ID where the pack offers it.
+8. **Identity resolution (CE).** `upsert_candidate_identity` with the epic's three normalized keys (tax ID, email, E.164 phone): an email match attaches the application to the existing candidate; a tax ID or phone match with another email is recorded as a duplicate hint for staff (P10, §11.1 Q1). Prior resumes are kept as candidate documents, each with the submission that sent it.
 9. **Job distribution (CE).** `JobPosting` JSON-LD on public job pages and `GET /v1/public/organizations/{organization_slug}/feeds/jobs.xml`, the source of each application (`career_site`, `job_board`, `referral`).
 10. **Referral links (CE).** A personal link per employee and job (`?ref=…`) that attributes the application to the referrer.
 11. **Frontend (CE).** The split-screen builder with chat, live desktop and mobile preview, theme controls, publish, and revision history; the public career site; the themed public job page with JSON-LD; the apply form; the department field in the job editor; the intake details in the application drawer; the referral links page. In `en-US` and `pt-BR`, Light and Dark for the app pages (the public site uses its own `theme_mode`, §5.3).
@@ -52,13 +52,13 @@ The epic's acceptance criteria (the epics pack) and nothing more. Anything beyon
 
 Everything in §4 of the shared core spec, the multi-tenant spec, the consent and privacy spec, the job requisitions spec, and the pipeline spec applies: typed configuration, no PII in logs, the injectable clock, no `sleep`, tenant-owned tables under forced row-level security with the schema test, `TenantTx` only through `AuthContext`, the cross-tenant proptest extended in every slice that adds a tenant table or an operation, `404` for another organization's IDs, and `403` inside the caller's organization. In addition:
 
-- **Typed IDs.** `CareerSiteRevisionId`, `CandidateDocumentId`, and `ReferralLinkId` are distinct newtypes over UUID.
+- **Typed IDs.** `CareerSiteRevisionId`, `CandidateDocumentId`, `ApplicationSubmissionId`, and `ReferralLinkId` are distinct newtypes over UUID.
 - **Business-unit-owned.** Career site revisions, candidate documents, and referral links belong to one business unit and live under `/v1/business-units/{business_unit_id}/…` (`…` below). Repository functions take `(&mut TenantTx, BusinessUnitId, …)` and filter on both columns (REL-01).
 - **Public routes.** Every route under `/v1/public/` takes no `AuthContext`, joins the allowlist and its route coverage test, and calls one `ats-core` function per operation that resolves the organization slug through a named system-scope lookup returning the ID only (ADR 0005 §2). Reads run in the read-only public transaction of ADR 0005 §2. The one public write of this epic, the application intake, runs in its own narrow transaction type (A1). Every unknown slug, unknown site, unpublished site, job that is not `open`, and another organization's ID gets the same `404 not-found` body. Responses carry `Cache-Control: no-store`, except the feed (§7.7).
 - **Staff free text** (prompts, block texts) and **candidate PII** (consent and privacy spec §4, which includes every resume file and its file name) never appear in logs, metric labels, Problem Details, `audit_logs` details, job payloads, or object keys.
-- **JSON columns** (`career_site_schema_json`, `prompt_history_json`, `knockout_answers`, `submitted_contact`) are typed in Rust, with `#[serde(default)]` on every optional member (REL-02) and unknown members rejected on write.
+- **JSON columns** (`career_site_schema_json`, `prompt_history_json`, `knockout_answers`, `submitted_contact`, `duplicate_hints`, `pending_consents`) are typed in Rust, with `#[serde(default)]` on every optional member (REL-02) and unknown members rejected on write.
 - **Candidate-facing texts** (the application confirmation email) live with the portal emails in `crates/ats-core/src/country_packs/<id>/emails/`, in `en-US` and `pt-BR` (`CLAUDE.md` §1).
-- **Hiring events are candidate activity** (pipeline spec §4): a public application sets the candidate's `last_activity_at` and recomputes `retention_until`.
+- **Hiring events are candidate activity** (pipeline spec §4), with one exception: a public application proves nothing about who sent it, so it moves an existing candidate's `last_activity_at` and `retention_until` only when its submission is confirmed from the email (§7.6). Until then it is treated like a portal action, which never moves them (consent spec §5.1). A staff move of the application counts as usual. A candidate that the application creates gets `last_activity_at` at creation, as every candidate does.
 - **Problem types added by this epic** (RFC 7807, as in shared core §5.3):
 
 | Type slug | Status | When |
@@ -108,6 +108,7 @@ Stored in `career_site_schema_json`; the full contract is §6.
 
 - `created_by` also accepts `{ kind: "candidate", id }`, the candidate's own ID, for a candidate created by a public application (the `CHECK` changes).
 - Staff set the tax ID with `POST` and `PATCH …/candidates` (`tax_id: { country_code, value }`, validated by the Country Pack's person tax ID rule; `422 tax_id.*` otherwise). The candidate response gains `tax_id: { kind, on_file: true } | null`, never the value or the digest.
+- A public application stores a tax ID only on a candidate it creates, and only when no other non-anonymized candidate of the unit holds the same digest. Otherwise the tax ID is not stored, and the submission's duplicate hint names the holder (§7.8).
 - The candidate data provider of ATS-002 S2 erases both columns.
 
 ### 5.5 `candidate_documents` (CE, S2)
@@ -125,7 +126,7 @@ Stored in `career_site_schema_json`; the full contract is §6.
 | `file_name` | text, nullable | The name the candidate's browser sent, at most 255 characters, control characters removed. Candidate PII. |
 | `created_at` | timestamptz | |
 
-- A candidate keeps every document. A resume whose `sha256` equals one the candidate already has is not stored again: the new application links to the existing object through a new row with the same `object_key` (P7).
+- A candidate keeps every document. A resume whose `sha256` equals one the candidate already has is not stored again: the new application links to the existing object through a new row with the same `object_key` (P7), and the object the intake wrote for this submission is queued in `object_deletions` in the same transaction (§7.6, A5).
 - A provider of the candidate data registry (ATS-002 S7) claims the table: export lists each document with a one-hour signed URL in `files`; erasure deletes the rows and queues each distinct `object_key` in the `object_deletions` outbox.
 
 ### 5.6 `applications` additions (CE, S2 and S3)
@@ -136,16 +137,36 @@ ATS-004 S1 creates `applications` with `source = 'staff'`. This epic adds:
 | :--- | :--- | :--- |
 | `source` | text | Now `staff`, `career_site`, `job_board`, or `referral`. |
 | `source_detail` | text, nullable | For `job_board`, the `utm_source` value of the job page URL when it matches `[a-z0-9_-]{1,40}`; null otherwise. |
-| `knockout_answers` | jsonb, nullable | `[ { question_id, question, answer: "yes" \| "no", disqualifying } ]`: the job's questions as shown, the answers, and whether each answer was the disqualifying one. Null for staff applications. |
-| `knockout_flagged` | boolean | True when at least one answer was disqualifying. Default false. |
-| `privacy_notice` | jsonb, nullable | `{ pack, version, locale, sha256 }` of the privacy notice the form showed. Null for staff applications. |
-| `submitted_contact` | jsonb, nullable | `{ full_name, email, phone }` as the form sent them (normalized). Candidate PII, erased by the provider. Null for staff applications. |
-| `identity_mismatch` | text[] | The fields of `submitted_contact` that differ from the matched candidate's stored values (`full_name`, `email`, `phone`). Empty when the application created the candidate. |
+| `knockout_flagged` | boolean | True when any submission of the application had a disqualifying answer. Default false. |
 | `referral_link_id` | uuid, nullable | S3. Composite foreign key to `referral_links`. Set exactly when `source = 'referral'`. |
 
 `created_by` and the creating `stage_transitions.moved_by` are `{ kind: "candidate", id }` for a public application (the pipeline spec's `CHECK` gains the kind).
 
-### 5.7 `referral_links` (CE, S3)
+What each public submission sent (the contact, the answers, the notice, the identity checks) is in `application_submissions` (§5.7), one row per submission. A document that a later submission adds to an existing application is therefore attributed to the submission that sent it, never to the first one.
+
+### 5.7 `application_submissions` (CE, S2)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `candidate_id`, `application_id` | uuid | Composite foreign keys to `candidates` and `applications`; row-level security. |
+| `document_id` | uuid | The resume this submission sent. Composite foreign key to `candidate_documents`; unique. |
+| `kind` | text | `initial` (it created the application) or `resubmission`. |
+| `knockout_answers` | jsonb | `[ { question_id, question, answer: "yes" \| "no", disqualifying } ]`: the job's questions as shown, the answers, and whether each answer was the disqualifying one. |
+| `knockout_flagged` | boolean | True when at least one answer was disqualifying. |
+| `privacy_notice` | jsonb | `{ pack, version, locale, sha256 }` of the privacy notice the form showed. |
+| `submitted_contact` | jsonb, nullable | `{ full_name, email, phone }` as the form sent them (normalized). Candidate PII, erased by the provider. |
+| `identity_mismatch` | text[] | The submitted fields that differ from the candidate's stored values: `full_name`, `phone`, `tax_id` (§7.8). Empty when the submission created the candidate. |
+| `duplicate_hints` | jsonb | `[ { candidate_id, keys: ["tax_id" \| "phone"] } ]`: the other non-anonymized candidates of the unit that share the submitted tax ID or phone (§7.8). Empty when none. IDs only. |
+| `pending_consents` | jsonb | `[ { purpose, notice_pack_id, notice_version, notice_sha256, locale } ]`: the purposes ticked on the form and not yet granted. Emptied when the submission is confirmed. |
+| `confirmed_at` | timestamptz, nullable | When a confirmation link of the candidate confirmed this submission (§7.6). |
+| `created_at` | timestamptz | |
+
+- **At most 5 submissions per application.** A sixth is dropped (§7.6).
+- **Pending choices are never granted after 48 hours.** A confirmation only confirms submissions at most 48 hours old; the portal offers the purposes of an older one again.
+- A provider of the candidate data registry (ATS-002 S7) claims the table: export lists each submission; erasure deletes the candidate's rows. A duplicate hint on another candidate's submission that names an erased candidate keeps the ID only, and the drawer shows it as anonymized.
+
+### 5.8 `referral_links` (CE, S3)
 
 | Column | Type | Rules |
 | :--- | :--- | :--- |
@@ -154,6 +175,10 @@ ATS-004 S1 creates `applications` with `source = 'staff'`. This epic adds:
 | `referrer_user_id` | uuid | Composite foreign key to `users`. Unique per (job, referrer). |
 | `code` | text | 22 random base-62 characters from the operating system's CSPRNG; unique. |
 | `created_at` | timestamptz | |
+
+### 5.9 `portal_links` addition (CE, S2)
+
+`kind` (text, default `sign_in`): `sign_in` for the portal's own links (consent spec §7.3), `application_confirmation` for the link of the confirmation email (§7.6). Only an `application_confirmation` link confirms submissions; both open a portal session.
 
 ## 6. Block document (CE, S1)
 
@@ -191,7 +216,7 @@ CareerSiteDocument = {
 | `theme_mode` | `light` or `dark`: the site's look for every visitor. |
 | `brand_primary_color` | `#RRGGBB`, as the person or the model chose it. |
 | `font_pair` | `talvoro` (the app's bundled fonts), `system_sans`, or `system_serif` (serif headings on the system sans body). No font is loaded from outside the app. |
-| `logo_url` | Null, or an absolute `https://` URL of at most 2,048 characters, without user information, rendered only as an `<img src>` with `referrerpolicy="no-referrer"`. |
+| `logo_url` | Null, or an absolute `https://` URL of at most 2,048 characters, without user information, rendered only as an `<img src>` with `referrerpolicy="no-referrer"`. Set only by a person, in a manual save; generation and refinement copy it from the parent (§7.4). |
 
 The resolved palette (§6.4) is not stored; every response computes it from the tokens.
 
@@ -262,8 +287,8 @@ S1 adds `career_site.manage`; S3 adds `referrals.create`. Each slice updates the
 | `POST …/career-site/revisions/generate` | `career_site.manage` | `{ prompt, language, parent_revision_id? }` | `201 Revision` | `422`, the AI errors of the job requisitions spec §7.7 |
 
 - **No parent: generation.** The model writes a whole document from the prompt, the unit's display name, and the language. **With a parent: refinement.** The model gets the parent's document and the prompt and writes the whole next document. `prompt` is 1 to 2,000 characters.
-- **The call.** `LlmGateway::complete` with purpose `career_site.generate`, the prompt as untrusted input (shared core §5.5), and the block document's JSON Schema as the structured output schema. No candidate data exists in any input, so the consent guard does not apply (ADR 0005 §3). The trusted instructions name the language (`Output language: <language>`) and the mode (`Mode: generate` or `Mode: refine`), tell the model to keep every block and text of the parent that the prompt does not ask to change, and tell it not to invent numbers, names, or quotes it was not given.
-- **Then the server** assigns missing block IDs, keeps the IDs of blocks the parent had, runs §6.3, and stores a new `draft` revision whose parent is `parent_revision_id`. A document that fails §6.3 after the gateway's one repair attempt gets the gateway's schema error mapping and stores nothing. Nothing is ever published by this operation.
+- **The call.** `LlmGateway::complete` with purpose `career_site.generate`, the prompt as untrusted input (shared core §5.5), and the block document's JSON Schema without `logo_url` as the structured output schema. No candidate data exists in any input, so the consent guard does not apply (ADR 0005 §3). The trusted instructions name the language (`Output language: <language>`) and the mode (`Mode: generate` or `Mode: refine`), tell the model to keep every block and text of the parent that the prompt does not ask to change, and tell it not to invent numbers, names, or quotes it was not given.
+- **Then the server** assigns missing block IDs, keeps the IDs of blocks the parent had, sets `theme.logo_url` to the parent's (null without a parent) and ignores any `logo_url` the model returned, so only a manual save (§7.3) ever changes the logo URL, runs §6.3, and stores a new `draft` revision whose parent is `parent_revision_id`. A document that fails §6.3 after the gateway's one repair attempt gets the gateway's schema error mapping and stores nothing. Nothing is ever published by this operation.
 - **No transaction across the call** (ADR 0005 §3): read the parent and commit, call the gateway, then insert the revision and its audit row in a new transaction. `audit_logs`: `career_site.ai_generated` with `{ llm_purpose, provider, model, usage_record_id, outcome }`, written also when the gateway failed after it was reached.
 - **Deterministic answers in E2E** (ADR 0005 §5): fixtures in `crates/ats-core/src/career_site/fixtures/`, one per (mode, language). The `generate` fixture puts `open_roles_board` last; the `refine` fixture is the same document with `open_roles_board` right after `hero`. They are selected by the `Mode:` and `Output language:` markers of the trusted instructions, never by the prompt.
 
@@ -293,21 +318,34 @@ S1 adds `career_site.manage`; S3 adds `referrals.create`. Each slice updates the
   - `privacy_notice` must name the current notice (`409 notice-changed` otherwise), and so must each consent;
   - `website` is a honeypot the form hides: a non-empty value gets the same `202` and stores nothing;
   - the resume is checked by magic bytes with the `ObjectStore` validation of ATS-000 S3 (PDF, DOCX, JPEG, PNG), never by name or `Content-Type`, at most 10 MiB; the route's body limit is 11 MiB.
-- **Order of work.** Validate the body and the file, check `Origin`, then the rate limits (10 applications per client IP per hour, 5 per (organization, email) per hour, PostgreSQL fixed windows as in ADR 0003 §2; `429` with `Retry-After`), then write the object, then one transaction (A1, A2):
-  1. resolve the identity (§7.8), locking the candidate row first;
-  2. lock the job `FOR SHARE` and call `jobs::accepts_applications` (ADR 0005 §1); a job that is not `open` gets the same `404` as a public read;
-  3. when the candidate already has an application to this job, add the document to it and write `application.resubmitted`; otherwise create the application through the pipeline's intake function (pipeline spec §7.3) with its source, knockout answers, privacy notice, submitted contact, and identity mismatch, which writes its first `stage_transitions` row and enqueues the first stage's automations;
-  4. insert the `candidate_documents` row (§5.5);
-  5. record each ticked consent with `source = 'application_form'`, **only when this application created the candidate** (P4);
-  6. update the candidate's activity and `retention_until`;
-  7. enqueue the confirmation email.
-  An object written before a transaction that rolls back is deleted by the job of A5; it is never referenced.
-- **No enumeration.** The `202` body is the same whether the candidate was new, matched, already applied to the job, or the honeypot was filled. Only validation (`422`, `413`), `Origin` (`403`), a changed notice (`409`), the rate limits (`429`), and a job that is not public (`404`) answer differently, and none depends on whether a candidate exists.
-- **Confirmation email** to the submitted email, in the form's locale, through `EmailSender` with an idempotency key per application: the job title, the unit's display name, a link to the privacy portal, and, when the candidate already existed and ticked a consent, a sentence that consent choices are made in the portal. Never the knockout answers.
-- **Knockout answers.** Each answer is stored with the question as shown and whether it was the disqualifying one; `knockout_flagged` is true when any was. The application enters the first stage like every other application (P5).
-- `audit_logs`: `application.created` (pipeline spec) with `source`, `application.resubmitted`, `consent.granted` with `source`, `candidate.created` with `created_by.kind = "candidate"`; never a name, email, phone, answer, or file name.
+- **Order of work.**
+  1. **Before the body is read:** the per-IP limit (10 applications per client IP per hour, PostgreSQL fixed windows as in ADR 0003 §2; `429` with `Retry-After`) and `Origin`.
+  2. **Then** read and validate the body and the file (the route's body limit is 11 MiB) and compute the file's SHA-256. A filled honeypot answers `202` here and stores nothing.
+  3. **Then** write the object under a random key (A5).
+  4. **Then one transaction** (A1, A2):
+     1. resolve the identity (§7.8), locking the candidate row first;
+     2. lock the job `FOR SHARE` and call `jobs::accepts_applications` (ADR 0005 §1); a job that is not `open` gets the same `404` as a public read;
+     3. decide what the submission adds: when the candidate already has an application to this job, a resubmission to it, unless that application already has 5 submissions; otherwise a new application through the pipeline's intake function (pipeline spec §7.3) with its source, which writes its first `stage_transitions` row and enqueues the first stage's automations;
+     4. apply the per-(organization, email) limit: 5 submissions per hour that store something new (a new application, or a resume the candidate does not already have). A submission over the limit, and a sixth submission to one application, is **dropped**: the transaction stores nothing but the deletion of the new object, and the answer is the same `202`;
+     5. insert the `candidate_documents` row (§5.5) and the `application_submissions` row (§5.7) with the knockout answers, the privacy notice, the submitted contact, the identity mismatch, the duplicate hints, and the ticked purposes as `pending_consents`; set the application's `knockout_flagged` when this submission's is true; write `application.resubmitted` for a resubmission;
+     6. queue the new object in `object_deletions` when the transaction does not reference it (a resume the candidate already has, a dropped submission);
+     7. enqueue the confirmation email, unless one was already sent to this (unit, email) in the last 24 hours.
+  An object written before a transaction that rolls back is deleted by the sweep of A5; it is never referenced.
+- **Nothing is granted and no activity moves at intake.** The intake writes no `privacy_consents` row. For a candidate it did not create, it changes neither `last_activity_at` nor `retention_until` (§4).
+- **No enumeration.** The `202` body is the same whether the candidate was new, matched by email, shared only a tax ID or a phone with another candidate, already applied to the job, went over the per-email limit, or filled the honeypot. Only the per-IP limit (`429`), `Origin` (`403`), validation (`422`, `413`), a changed notice (`409`), and a job that is not public (`404`) answer differently, and none depends on whether a candidate exists.
+- **Confirmation email (double opt-in, P4).** To the submitted email, in the form's locale, through `EmailSender` with an idempotency key per (unit, email, 24-hour window).
+  - **One message for every case** (P9): the same subject and the same body for a new candidate, a candidate matched by email, a submission whose tax ID or phone matched another candidate, and a resubmission. It holds only the job title, the unit's display name, and one link, never a submitted value, a knockout answer, or a sentence that depends on the record.
+  - **The link** is a portal link (consent spec §7.3) of kind `application_confirmation` (§5.9) for the candidate the submission went to, single-use and valid for 24 hours, with its own Message-ID.
+  - **For a candidate the application created,** this email is the privacy notice email of the consent spec §7.3, which is not sent a second time.
+- **Confirming.** Redeeming an `application_confirmation` link runs one transaction that locks the candidate row first and then:
+  1. for each unconfirmed submission of that candidate at most 48 hours old, records each pending purpose whose notice is still current as a `granted` row of `privacy_consents` with `source = 'application_form'`, the notice shown, and the link's Message-ID as `evidence_message_id`; sets `confirmed_at`; and empties `pending_consents`. A purpose whose notice changed since is not granted, and the portal offers it again;
+  2. sets the candidate's `last_activity_at` and recomputes `retention_until`;
+  3. opens the portal session, as every portal link does.
+  Pending choices that are never confirmed are never granted, so no AI scoring runs on them.
+- **Knockout answers.** Each answer is stored with the question as shown and whether it was the disqualifying one; the submission's `knockout_flagged` is true when any was, and so is the application's. The application enters the first stage like every other application (P5).
+- `audit_logs`: `application.created` (pipeline spec) with `source`, `application.resubmitted`, `application.submission_dropped` with the job ID and the reason (`limit` or `cap`) only, `application.submission_confirmed`, `consent.granted` with `source`, `candidate.created` with `created_by.kind = "candidate"`; never a name, email, phone, answer, or file name.
 
-**Intake details for staff (S2).** The application response (pipeline spec §7.3) gains `intake: { source, source_detail, referral: { referrer: { id, display_name } } | null, knockout: { flagged, answers } | null, identity_mismatch, submitted_contact, privacy_notice } | null` (null for staff applications). `submitted_contact` passes through `PiiMasker`.
+**Intake details for staff (S2).** The application response (pipeline spec §7.3) gains `intake: { source, source_detail, referral: { referrer: { id, display_name } } | null, knockout_flagged, submissions: [ { id, kind, created_at, document_id, knockout: { flagged, answers }, privacy_notice, submitted_contact, identity_mismatch, duplicate_hints: [ { candidate_id, keys, anonymized } ], confirmed_at } ] } | null` (null for staff applications), oldest submission first. `submitted_contact` passes through `PiiMasker`.
 
 ### 7.7 Job distribution (CE, S3)
 
@@ -327,23 +365,25 @@ S1 adds `career_site.manage`; S3 adds `referrals.create`. Each slice updates the
 
 ### 7.8 Identity resolution (CE, S2)
 
-`ats_core::candidates::identity::upsert_candidate_identity(tx, business_unit, SubmittedIdentity) -> IdentityOutcome { candidate_id, created: bool, mismatch: Vec<IdentityField> }`.
+`ats_core::candidates::identity::upsert_candidate_identity(tx, business_unit, SubmittedIdentity) -> IdentityOutcome { candidate_id, created: bool, mismatch: Vec<IdentityField>, duplicate_hints: Vec<DuplicateHint> }`.
 
 - **Keys,** each normalized before any lookup:
   - **tax ID:** the Country Pack's person tax ID rule for the given country (checksum included; an invalid one gets `422 tax_id.*`), then the keyed digest (A3);
   - **email:** trimmed and lowercased (the stored form of `candidates.email`, equivalent to `CITEXT` equality);
   - **phone:** E.164 by `normalize_phone(input, default_country) -> Result<E164, PhoneError>` (A4), where `default_country` is `phone_country_code`, else the job's country.
-- **Precedence.** Look up the non-anonymized candidates of the unit by tax ID, then email, then phone. The first key that matches exactly one candidate decides; a key that matches more than one candidate (possible for phone) is skipped. No match creates a candidate. A later key never overrides an earlier one, and a candidate that matched is never changed by a key it did not match on.
-- **Never overwrites.** A match adds; it never changes the stored name, email, phone, country, or tax ID. The submitted values go to the application's `submitted_contact`, and the fields that differ go to `identity_mismatch`, which the application drawer shows. A tax ID given for a matched candidate without one is not stored (it is unproven), and is listed in `identity_mismatch` as `tax_id`.
-- **Concurrency** (A2): two applications with the same key at the same moment resolve to one candidate (test).
-- **Pure core.** The decision is a pure function `resolve(keys, matches) -> Decision` that the property test uses: deterministic, independent of the order in which matches are listed, never choosing a candidate that matched no key, and idempotent (applying the same submission twice yields the same candidate and one application).
+- **Only the email attaches (P10).** The email is the one key that the confirmation link and the portal prove. The non-anonymized candidate of the unit with the submitted email (at most one: emails are unique per unit, consent spec §5.1) is the match. With none, a candidate is created from the submitted values.
+- **Tax ID and phone only hint.** Then every other non-anonymized candidate of the unit with the same tax ID digest or the same phone is listed in `duplicate_hints`, with the keys it shares. Such a candidate is never attached to, changed, or contacted.
+- **Never overwrites.** A match adds; it never changes the stored name, email, phone, country, or tax ID. The submitted values go to the submission's `submitted_contact`, and the fields that differ from the stored ones go to its `identity_mismatch`: `full_name`, `phone`, and `tax_id` (the email cannot differ, it is the match key). A tax ID given for a matched candidate is never stored (it is unproven) and is listed as `tax_id` when the candidate has none or another one. A tax ID given for a created candidate is stored only when no other non-anonymized candidate of the unit holds its digest.
+- **No identity squatting (tests, both orders, for the tax ID and for the phone).** A submission with someone else's tax ID or phone and its own email never reaches the other person's record; that person's later submission with their own email never reaches the record of whoever used their tax ID or phone first. Each submission lands on the candidate of its own email, with a duplicate hint naming the other.
+- **Concurrency** (A2): two applications with the same email at the same moment resolve to one candidate; two with the same new tax ID and different emails create two candidates, of which exactly one holds the digest (tests).
+- **Pure core.** The decision is a pure function `resolve(keys, matches) -> Decision` that the property test uses: deterministic, independent of the order in which matches are listed, attaching only to a candidate that matched on email, never listing the resolved candidate as a hint, listing every other candidate that shares the tax ID or phone, and idempotent (applying the same submission twice yields the same candidate and one application).
 - **E.164 proptest (S2):** for arbitrary inputs and default countries, `normalize_phone` of its own output returns the same output (idempotent); formatting variants of one number (spaces, dots, dashes, parentheses, `00` or `+` international prefix, the national trunk prefix) normalize to the same value; every output matches the existing `candidates.phone` `CHECK`.
 
 ### 7.9 Candidate documents (CE, S2)
 
 | Operation | Permission | Success | Errors |
 | :--- | :--- | :--- | :--- |
-| `GET …/candidates/{candidate_id}/documents` | `candidates.read` | `200 { items: [ { id, kind, content_kind, size_bytes, file_name, application_id, created_at } ] }`, newest first | `404` |
+| `GET …/candidates/{candidate_id}/documents` | `candidates.read` | `200 { items: [ { id, kind, content_kind, size_bytes, file_name, application_id, submission_id, created_at } ] }`, newest first | `404` |
 | `POST …/candidates/{candidate_id}/documents/{document_id}/download` | `candidates.read` | `200 { url, expires_at }`: a signed URL valid for 5 minutes | `404`, `410 candidate-anonymized` |
 
 `file_name` passes through `PiiMasker`; for a masked viewer (`client_reviewer`, EE) the download answers `403 forbidden`. Each download writes `candidate_document.downloaded` to `audit_logs`.
@@ -387,7 +427,7 @@ So engineers on different epics can work at the same time, each slice lists what
 | Slice | Shared |
 | :--- | :--- |
 | S1 | Tables: `business_units` (new column), `jobs` (new `department` column; the guardrail's checked fields), `audit_logs` (new actions). Files: the role matrix and its snapshot (`crates/ats-core/src/auth/permissions.rs`; ATS-003 S3 and ATS-004 S1, S3 edit it), the `AuditEvent` enum (`crates/ats-core/src/privacy/audit.rs`), `crates/ats-core/src/jobs/` (drafts, guardrail fields, `jobs::public` from ATS-003 S3), the public route allowlist and coverage test (`auth_coverage.rs`), the cross-tenant proptest harness, the edition parity transcript (`crates/ats-diff-oracle/`, a `CODEOWNERS` path), the fake provider's marker fixtures (ATS-003 S4), `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/`. |
-| S2 | Tables: `candidates` (new columns, the `created_by` `CHECK`), `applications` and `stage_transitions` (new columns, the principal `CHECK`; ATS-004 S1 creates them), `privacy_consents` (the `source` `CHECK`; append-only), `audit_logs`. Files: `crates/ats-core/src/candidates.rs`, the pipeline intake function (ATS-004 S1), the provider list (`crates/ats-core/src/privacy/registry.rs`; ATS-002 S7, ATS-004 S1, S3), the consent ledger writer (`crates/ats-core/src/privacy/`), `crates/ats-workers/src/lib.rs` (ATS-002 S7, ATS-004 S2 add jobs), the country pack emails, `Cargo.toml` and `Cargo.lock` if A4 adds a dependency, the public route allowlist, the cross-tenant proptest harness, the parity transcript, `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/`. |
+| S2 | Tables: `candidates` (new columns, the `created_by` `CHECK`), `applications` and `stage_transitions` (new columns, the principal `CHECK`; ATS-004 S1 creates them), `privacy_consents` (the `source` `CHECK`; append-only), `portal_links` (the `kind` column; ATS-002), `audit_logs`. Files: `crates/ats-core/src/candidates.rs`, the pipeline intake function (ATS-004 S1), the portal link redeem path (ATS-002 S3), the provider list (`crates/ats-core/src/privacy/registry.rs`; ATS-002 S7, ATS-004 S1, S3), the consent ledger writer (`crates/ats-core/src/privacy/`), `crates/ats-workers/src/lib.rs` (ATS-002 S7, ATS-004 S2 add jobs), the country pack emails, `Cargo.toml` and `Cargo.lock` if A4 adds a dependency, the public route allowlist, the cross-tenant proptest harness, the parity transcript, `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/`. |
 | S3 | Tables: `applications` (`referral_link_id`). Files: the Country Pack contract type files (a schema.org mapping column), `jobs::public` (ATS-003 S3), the role matrix and its snapshot, the public route allowlist, the cross-tenant proptest harness, `Cargo.toml` and `Cargo.lock` if A8 adds a dependency, `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/`. |
 | S4 | Files: the router tree (`frontend/src/routes/careers/` from ATS-003 S6, `frontend/src/routes/_app/settings/`), the job editor (`frontend/src/routes/_app/jobs/$jobId.tsx`; ATS-003 S6, S7 change it), `frontend/src/locales/en-US.json` and `pt-BR.json`, the settings sub-nav. |
 | S5 | Files: the public job page (ATS-003 S6), the application drawer (ATS-004 S4, S5), the candidate page (`frontend/src/routes/_app/candidates/$candidateId.tsx`; ATS-004 S4), the locale bundles. |
@@ -400,7 +440,7 @@ Depends on: ATS-003 S3, ATS-003 S4. Waits for: the ADR answers to A6 and A7. Del
 2. The block document types, `validate` (§6.3), and the JSON Schema the gateway uses, generated from the same Rust types (A6). **Proptest:** the injection and round-trip properties of §6.3.
 3. `resolve` (§6.4). **Proptest:** the contrast properties of §6.4.
 4. The operations of §7.2, §7.3, §7.4, and §7.5 with `career_site.manage` (users only) in the role matrix, its snapshot, and `GET /v1/roles`. `jobs.department` in the job create, update, and read contract and the guardrail's checked fields.
-5. Generation and refinement through `LlmGateway::complete` with the fixtures of §7.4: with `LLM_PROVIDER=fake`, generate returns the `generate` fixture of the language, refine returns the `refine` fixture with `open_roles_board` right after `hero` and the block IDs of the parent kept; a prompt that contains a `Mode:` or `Output language:` line still gets the fixture of the real mode and language; an invalid model answer stores nothing; the audit row is written after a gateway failure and holds no prompt text (canary test).
+5. Generation and refinement through `LlmGateway::complete` with the fixtures of §7.4 (a gateway answer that carries a `logo_url` stores the parent's `logo_url`, or null without a parent; test): with `LLM_PROVIDER=fake`, generate returns the `generate` fixture of the language, refine returns the `refine` fixture with `open_roles_board` right after `hero` and the block IDs of the parent kept; a prompt that contains a `Mode:` or `Output language:` line still gets the fixture of the real mode and language; an invalid model answer stores nothing; the audit row is written after a gateway failure and holds no prompt text (canary test).
 6. Publish and rollback: two concurrent publishes with the same `expected_published_revision_id` yield one `200` and one `409` (test); after publishing A, then B, then A again, A is `published`, B `archived`, and the public read returns A's document.
 7. Public reads: the same `404` body for an unknown slug, an unknown site, a unit without a published site, and another organization's site (test asserting status, headers apart from `Date` and the trace ID, and body); a draft is never served; `prompt_history` and `created_by` never appear in a public response. The open roles filters and facets return only `open` jobs of that unit.
 8. **Proptest, zero cross-tenant access** covers `career_site_revisions` and the new operations, and the public operations with one organization's slug and another's site slug.
@@ -409,25 +449,28 @@ Depends on: ATS-003 S3, ATS-003 S4. Waits for: the ADR answers to A6 and A7. Del
 
 Depends on: S1, ATS-004 S1, ATS-002 S7. Waits for: the ADR answers to A1, A2, A3, A4, A5, and A9. Security-sensitive: the first unauthenticated write of tenant data, file upload, consent records, and identity matching.
 
-1. Migration: the `candidates` additions (§5.4), `candidate_documents` (§5.5) under forced row-level security, the `applications` additions of §5.6 except `referral_link_id`, the `created_by` and `moved_by` kind `candidate`, and `privacy_consents.source` `application_form` (the append-only table's `CHECK` only; its triggers and grants unchanged).
+1. Migration: the `candidates` additions (§5.4), `candidate_documents` (§5.5) and `application_submissions` (§5.7) under forced row-level security, the `applications` additions of §5.6 except `referral_link_id`, the `created_by` and `moved_by` kind `candidate`, `portal_links.kind` (§5.9), and `privacy_consents.source` `application_form` (the append-only table's `CHECK` only; its triggers and grants unchanged).
 2. `normalize_phone` and `upsert_candidate_identity` (§7.8) with the pure `resolve`. **Proptests:** the E.164 properties and the identity resolution properties of §7.8.
 3. The application form and the application operation of §7.6, in the order of work given there, with the job `FOR SHARE` contract of ADR 0005 §1.
-4. **No enumeration (test):** the `202` response is byte-identical apart from `Date` and the trace ID for a new candidate, a candidate matched by each key, a repeat application to the same job, and a filled honeypot.
-5. **Never overwrites (test):** an application that matches a candidate by phone with another name and email leaves the candidate's stored fields unchanged, sets `identity_mismatch` to `[full_name, email]`, and keeps both resumes; an application to a second job by email adds a second application and a second document to one candidate.
-6. **Consent from the form (tests):** a new candidate's ticked purposes are recorded with `source = 'application_form'` and the notice shown; a matched candidate's are not, and the confirmation email says where to choose; a stale notice gets `409 notice-changed` and stores nothing, object included.
-7. **Uploads (tests):** each accepted kind is stored with its magic-byte kind; a renamed executable, an HTML file named `.pdf`, a macro-enabled `.docm`, and an 11 MiB file are refused; no object remains after a refused or rolled-back request (A5); no object key contains PII.
-8. Rate limits per IP and per (organization, email) on the injectable clock; `Origin` checked; the job `404` for a job that is not `open`, including one closed between the form read and the submit (test with the job locked).
-9. Concurrency: two simultaneous applications with the same email to two jobs create one candidate and two applications (test).
-10. The confirmation email through `RecordingEmailSender` and Mailpit, in both locales, with the idempotency key; captured logs contain no submitted name, email, phone, or file name (canary test).
-11. Staff reads: `intake` on the application response (§7.6), the document list and download (§7.9), `PiiMasker` on `submitted_contact` and `file_name` in both editions, `tax_id` on `POST`/`PATCH …/candidates` (§5.4).
-12. The candidate data provider for `candidate_documents` and the new columns: export lists the documents with signed URLs; erasure nulls the tax ID digest and `submitted_contact`, deletes the document rows, and queues each object once (test with two rows sharing one object).
-13. **Proptest, zero cross-tenant access** covers `candidate_documents` and the new operations, and the public operations with one organization's slug and another's job ID.
+4. **No enumeration (test):** for a new candidate, a candidate matched by email, a submission whose tax ID matches another candidate, one whose phone matches another candidate, a repeat application to the same job, a submission over the per-email limit, and a filled honeypot, the `202` response is byte-identical apart from `Date` and the trace ID; for the first five, the confirmation email has the same subject and the same body apart from the link token, and a new candidate receives no second (privacy notice) email.
+5. **Never overwrites (tests):** an application matched by email with another name and phone leaves the candidate's stored fields unchanged, sets the submission's `identity_mismatch` to `[full_name, phone]`, and keeps both resumes; an application to a second job with the same email adds a second application and a second document to one candidate.
+6. **No identity squatting (tests, §7.8):** someone else's tax ID with another email first, then the owner with their own email: two candidates, the owner's resume only on the owner's record, the digest only on the first record, and a duplicate hint on the owner's submission. The owner first, then someone else with the owner's tax ID and another email: a second candidate with a hint, and the owner's record, documents, and applications unchanged. The same two orders with the phone.
+7. **Consent from the form, double opt-in (tests):** a submission with ticked purposes leaves no active grant until its confirmation link is redeemed, and the consent guard refuses `ai_scoring` for that candidate; redeeming grants them with `source = 'application_form'`, the notice shown, and the link's Message-ID as `evidence_message_id`, for a new candidate and for one matched by email; a submission older than 48 hours, or a purpose whose notice changed, gets no grant; a stale notice at submission gets `409 notice-changed` and stores nothing, object included.
+8. **Per-submission records (tests):** a resubmission with another name or another phone records its own `submitted_contact` and `identity_mismatch`, and the application's `intake` lists both submissions, each with its document; a sixth submission to one application stores nothing and answers the same `202`.
+9. **Activity and retention (tests):** a public application matched to an existing candidate changes neither `last_activity_at` nor `retention_until`; redeeming its confirmation link moves both; a later staff move of the application moves both.
+10. **Uploads (tests):** each accepted kind is stored with its magic-byte kind; a renamed executable, an HTML file named `.pdf`, a macro-enabled `.docm`, and an 11 MiB file are refused; no object remains after a refused or rolled-back request (A5); no object key contains PII; a submission of a resume the candidate already has queues its new object for deletion, and after erasure and the object deletion job no object of the candidate remains.
+11. **Limits (tests, on the injectable clock):** the per-IP limit answers `429` before the body is read; the per-(organization, email) limit counts only submissions that store something new and drops the rest with the same `202`; at most one confirmation email per (unit, email) per 24 hours, and a submission inside that window is confirmed by the outstanding link; `Origin` checked; the job `404` for a job that is not `open`, including one closed between the form read and the submit (test with the job locked).
+12. Concurrency: two simultaneous applications with the same email to two jobs create one candidate and two applications; the tax ID race of §7.8 (tests).
+13. The confirmation email through `RecordingEmailSender` and Mailpit, in both locales, with the idempotency key; captured logs contain no submitted name, email, phone, or file name (canary test).
+14. Staff reads: `intake` with its submissions and duplicate hints on the application response (§7.6), the document list and download (§7.9), `PiiMasker` on `submitted_contact` and `file_name` in both editions, `tax_id` on `POST`/`PATCH …/candidates` (§5.4).
+15. The candidate data provider for `candidate_documents`, `application_submissions`, and the new columns: export lists the documents with signed URLs and the submissions; erasure nulls the tax ID digest, deletes the submission and document rows, and queues each object once (test with two rows sharing one object).
+16. **Proptest, zero cross-tenant access** covers `candidate_documents`, `application_submissions`, and the new operations, and the public operations with one organization's slug and another's job ID.
 
 ### S3. Job distribution and referral links (backend; full gate)
 
 Depends on: S2. Waits for: the ADR answer to A8.
 
-1. Migration: `referral_links` (§5.7) under forced row-level security; `applications.referral_link_id`.
+1. Migration: `referral_links` (§5.8) under forced row-level security; `applications.referral_link_id`.
 2. `posting_json_ld` on `PublicJob` (§7.7) and the schema.org mapping of every contract type of every pack (a test fails on an unmapped contract type).
 3. The XML feed (§7.7) with its `404` equality and `Cache-Control`.
 4. **Proptests:** the XML and JSON-LD round-trip and embedding properties of §7.7.
@@ -452,7 +495,7 @@ Depends on: S3, S4, ATS-004 S4.
 
 1. The public job page (ATS-003 S6) takes its site's theme and header when the job's unit has a published site, writes `posting_json_ld` as in §7.7, and keeps `ref` and `utm_source` for the form.
 2. The apply form at `/careers/{organization_slug}/jobs/{job_id}/apply`: name, email, optional phone with country, the resume field (`accept` PDF, DOCX, JPEG, PNG; on a phone it offers the camera), the knockout questions as yes-or-no choices, the optional tax ID where offered, and the consent bar: the privacy notice summary with a link to its full text, and one unticked choice per purpose with its notice. Client-side checks mirror the API's; server errors are translated. A confirmation page on `202`. The form's language follows the page locale.
-3. The application drawer (ATS-004 S4) shows the intake details: source and referrer, the knockout answers with a "Knockout answer" flag that never hides or moves the card, the identity mismatch with the submitted values, the privacy notice version, and the resumes with download; the candidate page lists every application and document.
+3. The application drawer (ATS-004 S4) shows the intake details: source and referrer, the knockout answers with a "Knockout answer" flag that never hides or moves the card, each submission with its submitted values, identity mismatch, duplicate hints linking to the other candidates, privacy notice version, confirmation state, and resume with download; the candidate page lists every application and document.
 4. `/referrals` (permission `referrals.create`): the caller's links with copy buttons and counts; "Get referral link" on an open job.
 5. Playwright E2E (`frontend/e2e/fast-apply.spec.ts`): on a mobile viewport, an anonymous visitor opens a job from the published site and completes the form with a JPEG photo resume in under 60 seconds of test time, ticks no consent, and sees the confirmation; the job page holds one `JobPosting` JSON-LD whose title, pay, and location match the job; the same email applies to a second job from a referral link; the recruiter sees one candidate with two applications, two resumes, the referrer, and the knockout flag; the Mailpit confirmation arrives. Zero console errors.
 6. Playwright E2E (`frontend/e2e/career-site-journey.spec.ts`), the epic's verification journey in one run: generate, refine, publish, desktop and mobile rendering, the JSON-LD, the photo-resume apply in under 60 seconds, cross-job deduplication, and the rollback, with zero console errors. Both E2E files run in `en-US` and `pt-BR`, Light and Dark for the app pages.
@@ -467,7 +510,7 @@ Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its
 | Slice | `FEATURE_MAP.md` row (Feature) | E2E spec or test command | Gate mode |
 | :--- | :--- | :--- | :--- |
 | ATS-005 S1 | Career site builder API: immutable revisions, the validated block document and theme tokens, the WCAG AA contrast resolver, AI generation and refinement through the LLM gateway, publish and one-click rollback, the public career site and open roles board with country and department filters, `career_site.manage` | `cargo test -p ats-core -p ats-api` (block injection and round-trip proptest, contrast proptest, publish races, public `404` equality, cross-tenant proptest, parity transcript) | Full (existing E2E suite) |
-| ATS-005 S2 | Fast Apply and identity resolution: the public application form and endpoint with magic-byte resume upload, knockout answers and flags, the Country Pack consent bar, no enumeration, rate limits, `upsert_candidate_identity` by tax ID, email, or E.164 phone without overwriting or losing resumes, candidate documents | `cargo test -p ats-core -p ats-api -p ats-workers` (E.164 and identity proptests, intake transaction and concurrency, uploads, consent from the form, no-enumeration, Mailpit, erasure provider, cross-tenant proptest) | Full (existing E2E suite) |
+| ATS-005 S2 | Fast Apply and identity resolution: the public application form and endpoint with magic-byte resume upload, knockout answers and flags, the Country Pack consent bar confirmed from the email, no enumeration, rate limits, `upsert_candidate_identity` attaching by email and flagging tax ID and E.164 phone duplicates without overwriting or losing resumes, per-submission intake records, candidate documents | `cargo test -p ats-core -p ats-api -p ats-workers` (E.164 and identity proptests, identity squatting, intake transaction and concurrency, uploads, double opt-in, no-enumeration of response and email, Mailpit, erasure provider, cross-tenant proptest) | Full (existing E2E suite) |
 | ATS-005 S3 | Job distribution and referral links: `JobPosting` JSON-LD, the XML job feed, source attribution, `referrals.create` | `cargo test -p ats-core -p ats-api` (XML and JSON-LD round-trip proptests, feed `404` equality, referral attribution, cross-tenant proptest) | Full (existing E2E suite) |
 | ATS-005 S4 | Career site builder with chat, live desktop and mobile preview, theme controls, publish and rollback, and the public career site | `frontend/e2e/career-site-builder.spec.ts` | Full (UI) |
 | ATS-005 S5 | Fast Apply form with photo resume, themed job page with JSON-LD, intake details in the application drawer, referral links page, and the epic's verification journey | `frontend/e2e/fast-apply.spec.ts`, `frontend/e2e/career-site-journey.spec.ts` | Full (UI) |
@@ -476,21 +519,29 @@ Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its
 
 ### 11.1 Board questions
 
-None. The epic's acceptance criteria are all in a slice. The Enterprise items of the license scope (custom domains, multi-locale sync) are not acceptance criteria and move to Phase 2, as the Board decided for custom domains in ATS-001 (Q4); this is reported on the epic issue.
+**Q1. Deduplication by tax ID and phone.** The epic asks for `upsert_candidate_identity` "deduplicating across jobs by normalized tax ID, email, or E.164 phone". A public form cannot prove who owns a tax ID or a phone number: attaching on them lets a person who applies first with someone else's tax ID own that person's later applications and resumes, and read them through the portal of their own email (adversarial pass on revision 1).
+
+- **A (recommended; this spec):** the email attaches automatically; a tax ID or phone shared with another candidate is detected on every submission and shown to staff as a duplicate hint, and a merge by staff is Phase 2 (§12). Every key of the epic is used, and no duplicate goes unseen, but two records can exist until staff merge them.
+- **B:** A, plus a staff action in v1 that moves an application to the hinted candidate. About one more S2 and S5 capability; it puts the date at risk.
+- **C:** attach on all three keys as the epic wrote it. Not recommended: it keeps the identity squatting above.
+
+The spec proceeds with A unless the Board chooses otherwise.
+
+Every other acceptance criterion of the epic is in a slice. The Enterprise items of the license scope (custom domains, multi-locale sync) are not acceptance criteria and move to Phase 2, as the Board decided for custom domains in ATS-001 (Q4); this is reported on the epic issue.
 
 ### 11.2 Architecture decisions for the CTO (ADR)
 
 | ID | Decision needed | What this spec assumes | Tickets it changes |
 | :--- | :--- | :--- | :--- |
-| A1 | The first unauthenticated write of tenant data: the transaction type of the public application intake, what it may write, and how a route gets it. | A `PublicIntakeTx` like ADR 0005 §2's `PublicReadTx` (slug resolved by a named system-scope lookup, `talvoro.organization_id` set, row-level security on) with a `pub(crate)` constructor, accepted only by the intake functions of `candidates::identity`, the pipeline intake, `candidate_documents`, and the consent writer for `application_form`. | S2 |
-| A2 | The lock order of an intake with identity resolution: how two concurrent submissions with the same key serialize before a candidate row exists, and how that fits ADR 0004 §1 (candidate first) and the pipeline spec's order (candidate, application, job `FOR SHARE`). | Transaction-scoped advisory locks on each normalized key's digest in ascending order, then the candidate row, then the job `FOR SHARE`, then the application. | S2 |
+| A1 | The first unauthenticated write of tenant data: the transaction type of the public application intake, what it may write, and how a route gets it; and the confirmation that grants pending consents. | A `PublicIntakeTx` like ADR 0005 §2's `PublicReadTx` (slug resolved by a named system-scope lookup, `talvoro.organization_id` set, row-level security on) with a `pub(crate)` constructor, accepted only by the intake functions of `candidates::identity`, the pipeline intake, `candidate_documents`, and `application_submissions`. The intake writes no consent: the grants happen when an `application_confirmation` link is redeemed, in the portal's existing redeem path (consent spec §7.3), which proves control of the address. | S2 |
+| A2 | The lock order of an intake with identity resolution: how two concurrent submissions with the same key serialize before a candidate row exists, and how that fits ADR 0004 §1 (candidate first) and the pipeline spec's order (candidate, application, job `FOR SHARE`). | Transaction-scoped advisory locks on the digests of the normalized email and, when given, the tax ID, in ascending order, then the candidate row, then the job `FOR SHARE`, then the application. | S2 |
 | A3 | The tax ID digest: algorithm, key source and per-organization derivation, and rotation. | HMAC-SHA-256 under a key derived per organization from a new secret (`IDENTITY_DIGEST_KEY`); startup refuses a missing key when any digest exists; rotation is a documented re-key job, out of this epic. | S2 |
 | A4 | E.164 normalization: a dependency (`phonenumber`, MIT or Apache-2.0) or an in-repo normalizer with calling codes and trunk prefixes in `countries.tsv`. | The dependency, if `cargo deny` accepts it and it builds without OpenSSL; otherwise the in-repo normalizer. | S2 |
-| A5 | The upload path: multipart parsing and the 11 MiB body limit on one route, writing the object before the transaction, the object key layout, and deleting an object whose transaction rolled back. | The object is written under a random key before the transaction; a row in an orphan outbox written outside the transaction and deleted by the intake's commit, swept by a job after one hour. | S2 |
+| A5 | The upload path: multipart parsing and the 11 MiB body limit on one route, writing the object before the transaction, the object key layout, and deleting an object whose transaction rolled back. | The object is written under a random key before the transaction; a row in an orphan outbox written outside the transaction and deleted by the intake's commit, swept by a job after one hour. A committed intake that does not reference its object (a resume the candidate already has, a dropped submission) queues it in `object_deletions` in the same transaction. | S2 |
 | A6 | The block document's single source of truth: Rust types from which the validator, the gateway's JSON Schema, and the OpenAPI schema are all derived, and how the frontend's types follow. | `utoipa`-derived schemas from the Rust types; a test that the gateway schema and the OpenAPI component agree. | S1 |
 | A7 | Publish serialization: what row a publish locks, and the database invariant for one published revision per unit. | The business unit row locked `FOR UPDATE` by publish and slug changes; the partial unique index as the backstop. | S1 |
 | A8 | XML and JSON-LD serialization: a writer dependency or in-repo escaping, and the conforming parser the round-trip test uses (a dev-dependency). Whether search engines need a server-rendered page beyond the SPA's JSON-LD (ADR 0001). | In-repo escaping for the writer and `quick-xml` (MIT) as a dev-dependency for the test; JSON-LD written by the SPA, which Google reads from rendered pages, with no change to ADR 0001. | S3 |
-| A9 | Public rate limits: the keys and windows of the intake limits on the counters of ADR 0003 §2. | Their own key prefixes, SHA-256 of `(organization, email)` and of the IP, never in clear. | S2 |
+| A9 | Public rate limits: the keys and windows of the intake limits on the counters of ADR 0003 §2. | Their own key prefixes, SHA-256 of `(organization, email)` and of the IP, never in clear. The per-IP limit runs before the body is read; the per-email limit runs inside the intake transaction, counts only submissions that store something new, and never answers `429`; one confirmation email per (unit, email) per 24 hours. | S2 |
 
 ### 11.3 Made in this spec (product)
 
@@ -499,12 +550,14 @@ None. The epic's acceptance criteria are all in a slice. The Enterprise items of
 | P1 | A career site belongs to a business unit, so each client of an RPO agency gets its own site and theme, at `/careers/{organization_slug}/{career_site_slug}`. |
 | P2 | The model writes a whole block document each time, never HTML and never a patch; the server validates every document the same way, whoever wrote it. Every step is an immutable revision, so any earlier one can be published again. |
 | P3 | A site has no link to anywhere else and no free URL other than the logo, so a prompt cannot turn it into a phishing page. |
-| P4 | Consent choices on the form are recorded only for a candidate the application created. For a candidate who already existed, the form cannot prove that the person submitting is the same one, so the choices are made in the privacy portal, which proves control of the email. |
+| P4 | Consent choices ticked on the form are pending until the person redeems the link of the confirmation email, which proves control of the address as the portal does (double opt-in). Only then are they granted, with the link's Message-ID as evidence, for a new candidate and for one matched by email alike. |
 | P5 | A disqualifying knockout answer flags the application; it never moves, hides, or rejects it. A person decides. |
-| P6 | Identity resolution never overwrites a stored identity field from a public form, and records every difference for staff, because the form is unauthenticated. |
-| P7 | Every resume is kept, per application; an identical file is stored once. |
+| P6 | Identity resolution never overwrites a stored identity field from a public form, and records every difference for staff on the submission that sent it, because the form is unauthenticated. |
+| P7 | Every resume is kept, per submission; an identical file is stored once. |
 | P8 | The tax ID is optional, offered only where the Country Pack says it is customary at application (Brazil's CPF in this epic), and stored only as a keyed digest. |
-| P9 | The public response to an application never reveals whether the person was already known. |
+| P9 | Neither the public response to an application nor its confirmation email reveals whether the person was already known. |
+| P10 | Only the email attaches a public application to an existing candidate. A tax ID or phone shared with another candidate is shown to staff as a duplicate hint and never acted on, because a public form cannot prove who owns them (§11.1 Q1). |
+| P11 | The intake's per-email limit never answers differently and the form sends at most one confirmation email per address and unit per day, so it can be used neither to lock a person out with an error nor to send repeated mail to any address. A submission over the limit is dropped without an error; the person can apply again an hour later. A CAPTCHA is Phase 2. |
 
 ### 11.4 Assumptions on unmerged contracts
 
@@ -518,7 +571,7 @@ None. The epic's acceptance criteria are all in a slice. The Enterprise items of
 | The application drawer | ATS-004 S4 | S5 |
 | The `object_deletions` outbox, the providers' erase, and `privacy.delete_objects` | ATS-002 S7 | S2 criterion 12 |
 
-Already on `main`: `ObjectStore` with magic-byte validation and signed URLs, the LLM gateway with structured output and the fake provider, `EmailSender` with Mailpit (ATS-000); `AuthContext`, `TenantTx`, the role matrix, `PiiMasker`, the counters of ADR 0003 §2, the person tax ID rules of the Country Packs (ATS-001); `candidates`, the consent ledger, the privacy notices and profiles, `audit_logs`, the candidate data provider registry and export (ATS-002 S1 to S6); `jobs` with knockout questions and the job editor (ATS-003 S1, S2, S5).
+Already on `main`: `ObjectStore` with magic-byte validation and signed URLs, the LLM gateway with structured output and the fake provider, `EmailSender` with Mailpit (ATS-000); `AuthContext`, `TenantTx`, the role matrix, `PiiMasker`, the counters of ADR 0003 §2, the person tax ID rules of the Country Packs (ATS-001); `candidates`, the consent ledger, the portal links and their redeem path, the privacy notices and profiles, `audit_logs`, the candidate data provider registry and export (ATS-002 S1 to S6); `jobs` with knockout questions and the job editor (ATS-003 S1, S2, S5).
 
 ## 12. Phase 2
 
@@ -531,7 +584,7 @@ Beyond the epic's acceptance criteria; none of these is a slice of this epic.
 - HEIC photos, multi-page photo resumes, and resume parsing (ATS-006).
 - Posting to job board APIs behind a `JobBoardPublisher` trait, a sitemap, and per-board feeds.
 - A CAPTCHA or proof-of-work on the form, beyond the honeypot and rate limits.
-- Staff merge and split of candidates, and storing a tax ID given for a matched candidate after the candidate proves it in the portal.
+- Staff merge and split of candidates, including merging the candidates a duplicate hint names (§11.1 Q1), and storing a tax ID given for a matched candidate after the candidate proves it in the portal.
 - Referral link revocation, rewards, and referral reports.
 - Conversion analytics of the career site and the form.
 
@@ -548,9 +601,11 @@ Added to `GLOSSARY.md` by this spec's pull request, in a new "Career site and ap
 - **Open roles board**: the block that lists the unit's open jobs, with country and department filters.
 - **Fast Apply**: the public application form: name, contact, resume, knockout answers, and the consent bar, with no account.
 - **Consent bar**: the part of the form that shows the controller's privacy notice and offers each consent purpose, unticked.
-- **Identity resolution**: matching a public application to an existing candidate of the unit by tax ID, email, or phone, in that order, without overwriting stored fields (`upsert_candidate_identity`).
-- **Identity mismatch**: the fields an application submitted that differ from the matched candidate's stored values, shown to staff.
-- **Candidate document**: a stored file about a candidate, such as a resume, kept per application.
+- **Identity resolution**: matching a public application to the existing candidate of the unit with the same email, and flagging other candidates with the same tax ID or phone as duplicate hints, without overwriting stored fields (`upsert_candidate_identity`).
+- **Identity mismatch**: the fields a submission sent that differ from the matched candidate's stored values, shown to staff.
+- **Duplicate hint**: another candidate of the unit that shares a submission's tax ID or phone, shown to staff; never merged or changed automatically.
+- **Application submission**: one public submission of the application form: its resume, answers, contact, identity checks, and pending consent choices.
+- **Candidate document**: a stored file about a candidate, such as a resume, kept per submission.
 - **Knockout flag**: the mark on an application with a disqualifying knockout answer; it never moves or rejects the application.
 - **Application source**: how an application arrived: `staff`, `career_site`, `job_board`, or `referral`.
 - **Job feed**: the XML list of an organization's open jobs that job boards read.
