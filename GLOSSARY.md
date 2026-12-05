@@ -181,6 +181,36 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Live board event**: an IDs-only notice that a committed change touched a job's board, after which each open board refetches what it shows.
 - **Volume run**: the shared scheduled and on-demand load test (`ats-load`) that runs each epic's scenarios on a seeded dataset and compares them with their p95 budgets; for the pipeline board, 120,000 applications on one job. A green run is a release criterion.
 
+## Career site and applications
+
+- **Career site**: a business unit's public site at `/careers/{organization_slug}/{career_site_slug}`, built from a block document.
+- **Career site revision**: one immutable version of a career site's block document, `draft`, `published`, or `archived`; publishing an earlier one is a rollback.
+- **Block document**: the typed JSON of a career site: theme tokens and an ordered list of blocks. It holds no HTML, script, or link.
+- **Block**: one section of a career site, of one of eight types (`hero`, `stats_strip`, `culture_values`, `benefits_grid`, `team_testimonials`, `open_roles_board`, `faq_accordion`, `cta_banner`).
+- **Theme tokens**: a career site's `theme_mode`, `brand_primary_color`, `font_pair`, and `logo_url`.
+- **Contrast resolver**: the function that adjusts a brand color until it meets WCAG AA (4.5:1) against the site's surface.
+- **Open roles board**: the block that lists the unit's open jobs, with country and department filters.
+- **Fast Apply**: the public application form: name, contact, resume, knockout answers, and the consent bar, with no account.
+- **Consent bar**: the part of the form that shows the controller's privacy notice and offers each consent purpose, unticked.
+- **Contact key**: the one key a public submission must prove: the email when given, else the phone.
+- **Identity resolution**: at a submission's confirmation, attaching it to the unit's candidate that holds the proven contact key, or creating a candidate that holds only that key, without overwriting stored fields.
+- **Identity mismatch**: the fields a confirmed submission sent that differ from the attached candidate's stored values, shown to staff field by field.
+- **Duplicate hint**: another candidate of the unit that holds a submission's tax ID, profile URL, or second contact key, found on read and shown per key to staff who see that key unmasked; never merged or changed automatically.
+- **Application submission**: one public submission of the application form: its contact key, resume, answers, other keys, and pending consent choices. It holds no candidate until it is confirmed.
+- **Confirming a submission**: proving its contact key, by an explicit confirm in a session opened by the emailed link or by the one-time code; it attaches the submission to the unit's holder of the key or creates a candidate, creates or extends the application, and records the consent choices.
+- **Confirmation session**: the 30-minute session that a confirmation link opens, bound to one unit and one email, in which the person confirms the submissions made under that email.
+- **Submission reference**: the short random code a public application shows on its confirmation page and repeats in its confirmation email, so the person can recognize their own submission; never a lookup key.
+- **Dropped submission**: a public submission that stores nothing because it went over an intake limit, or that is deleted because its confirmation would give an application a sixth submission; staff see only a count per job.
+- **Expired submission**: an unconfirmed submission older than 48 hours; it can no longer be confirmed and is deleted within a day.
+- **Candidate document**: a stored file about a candidate, such as a resume, kept per confirmed submission.
+- **Knockout flag**: the mark on an application with a disqualifying knockout answer in one of its submissions; it never moves or rejects the application.
+- **Partial export**: an export that leaves out submissions confirmed under a previous address (an email or phone the candidate no longer holds) and says how many and why, with none of their content.
+- **Form revision**: a keyed digest of a job's knockout questions, wording and polarity included, that a submission must match so no answer is recorded against a question that changed.
+- **Application source**: how an application arrived: `staff`, `career_site`, `job_board`, or `referral`.
+- **Job feed**: the XML list of an organization's open jobs that job boards read.
+- **`JobPosting` JSON-LD**: the structured data on a public job page that search engines read.
+- **Referral link**: an employee's personal link to an open job that attributes applications to them.
+
 ## Job calibration
 
 - **Job calibration**: anchoring a job's match score to 1 to 3 anonymized reference profiles, through criteria one person submits and a second person approves.
