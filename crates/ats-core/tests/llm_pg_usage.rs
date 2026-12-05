@@ -557,10 +557,15 @@ async fn no_migration_adds_a_vector_column_or_stores_provider_keys() {
     // ATS-001 S9a stores each organization's provider key only as AES-256-GCM ciphertext, bound
     // to its organization, table, and column (ADR 0003 §6): one binary column, never text.
     let encrypted = ["llm_credentials.api_key_ciphertext"];
+    // ATS-002 S7's erasure outbox stores object storage keys: paths of IDs (consent and privacy
+    // spec §4, §5.7.1), not credentials.
+    let object_keys = ["object_deletions.object_key"];
     let key_columns: Vec<&String> = key_columns
         .iter()
         .filter(|column| {
-            !hashes.contains(&column.as_str()) && !encrypted.contains(&column.as_str())
+            !hashes.contains(&column.as_str())
+                && !encrypted.contains(&column.as_str())
+                && !object_keys.contains(&column.as_str())
         })
         .collect();
     assert!(key_columns.is_empty(), "{key_columns:?}");

@@ -35,6 +35,8 @@ export const INVALID_TOKEN_TYPE = "urn:talvoro:problem:invalid-token";
 export const CANDIDATE_ANONYMIZED_TYPE = "urn:talvoro:problem:candidate-anonymized";
 /** A grant that names a notice version or hash that is no longer current (spec §4). */
 export const NOTICE_CHANGED_TYPE = "urn:talvoro:problem:notice-changed";
+/** A grant while the candidate's erasure waits for the end of a legal hold (spec §4, §7.6). */
+export const ERASURE_SCHEDULED_TYPE = "urn:talvoro:problem:erasure-scheduled";
 
 /** The portal's own client: same API base as the app, no staff session watcher. */
 export const portalClient = createApiClient({ baseUrl: import.meta.env.VITE_API_BASE_URL });
@@ -59,6 +61,11 @@ export function isSignedOutOfPortal(error: unknown): error is ApiError {
 /** Whether a grant named a notice that changed since the page loaded it. */
 export function isNoticeChanged(error: unknown): error is ApiError {
   return isApiError(error) && error.type === NOTICE_CHANGED_TYPE;
+}
+
+/** Whether the API refused a grant because the candidate's erasure is scheduled. */
+export function isErasureScheduled(error: unknown): error is ApiError {
+  return isApiError(error) && error.type === ERASURE_SCHEDULED_TYPE;
 }
 
 /** `POST /v1/portal/links`. Never rejects: see the module comment. */
