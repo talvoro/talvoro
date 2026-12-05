@@ -179,4 +179,4 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Held automations**: an application created by a public intake whose stage-entry automations wait until the candidate confirms; while held, no move of it sends anything.
 - **Keyset cursor**: a page position given by the last row's sort key (`stage_entered_at`, `id`), so a page at any depth reads only its own rows.
 - **Live board event**: an IDs-only notice that a committed change touched a job's board, after which each open board refetches what it shows.
-- **Volume run**: the scheduled load test of the board on a seeded dataset of 120,000 applications, compared with the p95 budgets; a green run is a release criterion.
+- **Volume run**: the shared scheduled and on-demand load test (`ats-load`) that runs each epic's scenarios on a seeded dataset and compares them with their p95 budgets; for the pipeline board, 120,000 applications on one job. A green run is a release criterion.
