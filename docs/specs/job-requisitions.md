@@ -193,7 +193,7 @@ Changing `location_country_code` to a country whose pack lacks the job's `contra
 - **Which rules apply.** The phrase rules of the `generic` pack's baseline for the job's language, plus the phrase rules of the job's pack (from `location_country_code`) for that language, plus that pack's pay transparency rule (§6.2). The baseline lives in `country_packs/generic/` and is included by every pack.
 - **What is checked.** Every text the public or a candidate will see: the title, the description, each criterion's name and description, and each knockout question. Knockout questions are also checked against the knockout rules (below).
 - **Rule.** `{ id, severity: block | warn, category, legal_reference, scope: all | knockout_question, phrases }`. A rule with scope `all` checks every text above; a knockout rule (scope `knockout_question`) checks only each knockout question's `question` (S2b). `id` is stable (for example `us.age.preference`). `category` is one of `age`, `sex_or_gender`, `pregnancy_or_family`, `marital_status`, `race_or_color`, `national_origin_or_citizenship`, `religion`, `disability`, `sexual_orientation`, `appearance`, `pay`, `location`. `legal_reference` names the law (for example `ADEA, 29 U.S.C. § 623(e)` or `Lei 9.029/1995, art. 1`).
-- **Severity policy.** `block` only for an explicit preference for, or exclusion of, people by a protected characteristic (for example "men only", "under 35", "no pregnant women", or, in `pt-BR`, a demand for "good appearance" or for a single woman), for a demand for a pregnancy or sterility test (a crime under Lei 9.029/1995, art. 2), and for the pay and location rules of §6.2. Wording that may be lawful in context, or that only correlates with a protected group (for example "digital native", "recent graduate", "native English speaker", "must be a US citizen"), is `warn`. A false `block` is a pack defect fixed in a release; there is no per-job override (decision P3).
+- **Severity policy.** `block` only for an explicit preference for, or exclusion of, people by a protected characteristic (for example "men only", "under 35", "no pregnant women", or, in `pt-BR`, a demand for "good appearance" or for a single woman), for a demand for a pregnancy or sterility test (a crime under Lei 9.029/1995, art. 2), for the pay and location rules of §6.2, and for the knockout rules below. Wording that may be lawful in context, or that only correlates with a protected group (for example "digital native", "recent graduate", "native English speaker", "must be a US citizen"), is `warn`. A false `block` is a pack defect fixed in a release; there is no per-job override (decision P3).
 - **Matching** is case-insensitive, whole-word, and insensitive to diacritics in every language, so a phrase written without its accents still matches, and spaces, hyphens, and punctuation between words do not matter ("men-only" matches "men only"). A phrase may contain a number placeholder that matches any whole number, so one phrase covers every age. The rule file format and the matching engine are ADR 0005 §4.
 - **Report.** `ComplianceReport { rules_version, findings, blocking }`. Each finding is `{ rule_id, severity, category, code, legal_reference, pointer, start, end, excerpt }`: `pointer` is the JSON pointer of the field (for example `/requirements_json/criteria/2/name`), `start` and `end` are UTF-16 code unit offsets in that field for the editor to highlight (absent for pay and location findings), and `excerpt` is the matched text. `code` is `compliance.<rule_id>`. `blocking` is true when any finding is `block`.
 - **`rules_version`** identifies the rule set (packs and languages) of the running build: `jr1-` followed by 16 hexadecimal characters of a hash over the matcher's version and every pack's rule and phrase files (ADR 0005 §4). It changes whenever any rule, phrase, or matching rule changes, and not when only a test vector changes. It is recorded on each submission (§5.4).
@@ -220,7 +220,7 @@ The rules above find a *statement* of preference ("no pregnant women"). A knocko
 | `generic.knockout.marital_status` | marital status | `block` | `block` | `block` | `block` | `marital_status` | ILO Convention No. 156 (1981), art. 3; CEDAW (1979), art. 11(2) |
 | `generic.knockout.sex` | sex or gender | `block` | `block` | `block` | `block` | `sex_or_gender` | ILO Convention No. 111 (1958), art. 1 |
 | `generic.knockout.age` | age or date of birth | `block` | `block` | `block` | `block` | `age` | ILO Recommendation No. 162 (1980), paras. 3 and 5 |
-| `generic.knockout.age_bound` | being over or under a stated age (a legal minimum age is lawful, so a person decides) | `warn` | `warn` | `warn` | `warn` | `age` | ILO Recommendation No. 162 (1980), paras. 3 and 5 |
+| `generic.knockout.age_bound` | being over or under a stated age, including a minimum age ("at least {number}", "{number} or older", "{number} or over"; a legal minimum age is lawful, so a person decides) | `warn` | `warn` | `warn` | `warn` | `age` | ILO Recommendation No. 162 (1980), paras. 3 and 5 |
 | `generic.knockout.religion` | religion or belief | `block` | `block` | `block` | `block` | `religion` | ILO Convention No. 111 (1958), art. 1 |
 | `generic.knockout.race` | race, color, or ethnicity | `block` | `block` | `block` | `block` | `race_or_color` | ILO Convention No. 111 (1958), art. 1 |
 | `generic.knockout.origin` | place of birth or national origin | `block` | `block` | `block` | `block` | `national_origin_or_citizenship` | ILO Convention No. 111 (1958), art. 1 |
@@ -229,12 +229,14 @@ The rules above find a *statement* of preference ("no pregnant women"). A knocko
 | `generic.knockout.disability` | having a disability or a health condition (positive action can make it lawful: Directive 2000/78/EC, art. 7; in Brazil, the disability quota of Lei 8.213/1991, art. 93) | `warn` | `warn` | `warn` | `warn` | `disability` | UN Convention on the Rights of Persons with Disabilities (2006), art. 27 |
 | `us.knockout.disability` | the same, in the `us` pack, where an employer may not ask before an offer | — | `block` | — | — | `disability` | ADA, 42 U.S.C. § 12112(d)(2) |
 
+  The guardrail cannot tell a legal minimum age from another age bound, because `{number}` matches every number (ADR 0005 §4), so every minimum-age question, "Are you at least 18 years old?" included, gets the `generic.knockout.age_bound` `warn` and a person decides.
+
   The `eu` and `br` packs add no knockout rule: the baseline already covers the characteristics of Directive 2000/78/EC, Directive 2006/54/EC, and Lei 9.029/1995, art. 1, and their existing rules with scope `all` (for example `eu.origin.nationality`, `br.sex.military_certificate`) keep applying to knockout questions. A US question about disability gets both the baseline `warn` and the `us` `block`; overlapping findings are all reported (ADR 0005 §4).
 - **Knockout test vectors.** Each pack has, per language, committed knockout vectors: questions that must produce a named knockout rule's finding when they are a knockout question, and questions that must produce none. Every knockout rule has at least one vector in each language, and the same texts placed in the description produce no finding of a knockout rule. At minimum:
-  - `en-US` must flag: "Are you pregnant?", "Do you plan to have children?", "Are you married?", "How old are you?", "What is your date of birth?", "What is your gender?", "What is your religion?", "What is your race or ethnicity?", "Where were you born?", "What is your sexual orientation?" (each `block`); "Are you over 40?" and "What is your nationality?" (`warn`); "Do you have a disability?" (`warn` in every pack, and also `block` in the `us` pack).
-  - `en-US` must not flag: "Are you at least 18 years old?", "Are you legally authorized to work in the United States?", "Will you now or in the future require visa sponsorship?", "Can you perform the essential functions of this job with or without reasonable accommodation?", "Do you have experience caring for pregnant patients?", "Do you have a valid driver's license?".
-  - `pt-BR` must flag the Portuguese for: "Are you pregnant?", "Do you intend to get pregnant?", "Do you have children?", "What is your marital status?", "How old are you?", "What is your religion?", "What is your race or color?" (each `block`); "Do you have a disability?" and "Are you Brazilian?" (`warn`, `br` pack); each written with and without accents.
-  - `pt-BR` must not flag the Portuguese for: "Are you of legal age?", "Do you have experience caring for pregnant women?", "Do you have a valid driver's license?".
+  - `en-US` must flag: "Are you pregnant?", "Do you plan to have children?", "Are you married?", "How old are you?", "What is your date of birth?", "What is your gender?", "What is your religion?", "What is your race or ethnicity?", "Where were you born?", "What is your sexual orientation?" (each `block`); "Are you over 40?", "Are you at least 18 years old?", "Are you at least 50 years old?", "Are you 40 or older?", "Are you 21 or over?", and "What is your nationality?" (`warn`); "Do you have a disability?" (`warn` in every pack, and also `block` in the `us` pack).
+  - `en-US` must not flag: "Are you legally authorized to work in the United States?", "Will you now or in the future require visa sponsorship?", "Can you perform the essential functions of this job with or without reasonable accommodation?", "Do you have experience caring for pregnant patients?", "Do you have a valid driver's license?".
+  - `pt-BR` must flag the Portuguese for: "Are you pregnant?", "Do you intend to get pregnant?", "Do you have children?", "What is your marital status?", "How old are you?", "What is your religion?", "What is your race or color?" (each `block`); "Are you 18 or older?", "Are you at least 50 years old?", and "Are you of legal age?" (`generic.knockout.age_bound`, `warn`); "Do you have a disability?" and "Are you Brazilian?" (`warn`, `br` pack); each written with and without accents.
+  - `pt-BR` must not flag the Portuguese for: "Do you have experience caring for pregnant women?", "Do you have a valid driver's license?".
 
 ## 7. Contracts
 
@@ -343,7 +345,7 @@ No requirement needs the Enterprise Edition. Multi-step approval chains and appr
 
 ## 9. Slices and acceptance criteria
 
-Each slice is one ticket and one pull request. Order: **S1 → (S2, S5) → (S2b, S3, S4) → (S6, S7)**. Backend engineers take S1, S2, S2b, S3, and S4; the frontend engineer takes S5, S6, and S7.
+Each slice is one ticket and one pull request. Order: **S1 → (S2, S5) → S2b → (S3, S4) → (S6, S7)**. Backend engineers take S1, S2, S2b, S3, and S4; the frontend engineer takes S5, S6, and S7.
 
 "Backend" below means the slice adds no page. Every slice that adds or changes an API operation regenerates `openapi/openapi.json` and `frontend/src/lib/api-types.gen.ts`, so it changes `frontend/` and passes the full gate, existing E2E suite included (§10).
 
@@ -352,7 +354,7 @@ Each slice is one ticket and one pull request. Order: **S1 → (S2, S5) → (S2b
 | S1 Job drafts API, openings, contract types, weights | ATS-001 S3, ATS-001 S4, ATS-002 S3 (merged) | — |
 | S2 Legal guardrail | S1 | ADR: A4 |
 | S2b Legal guardrail on knockout questions | S2 | ADR: A6 |
-| S3 Approval gate, openings state machine, public job API | S2, ATS-002 S3 (merged), ATS-001 S8a | ADR: A1, A2 |
+| S3 Approval gate, openings state machine, public job API | S2, S2b, ATS-002 S3 (merged), ATS-001 S8a | ADR: A1, A2 |
 | S4 AI Job Architect API | S2, ATS-001 S9a (merged), ATS-002 S3 (merged) | ADR: A3, A5 |
 | S5 Jobs list and job editor pages | S1, ATS-001 S5 (merged) | — |
 | S6 Compliance panel, approval, openings, and public job pages | S3, S5 | its upstream tickets |
@@ -387,7 +389,7 @@ Depends on: S1. Waits for: ADR 0005 to merge (A4: rule files and matching).
 
 ### S2b. Legal guardrail on knockout questions (backend; full gate)
 
-Depends on: S2. Waits for: the ADR 0005 amendment that answers A6 (how a rule is scoped to knockout questions and how knockout vectors are written). S3 does not wait for it: S3's readiness check reads `blocking`, whichever rules produced it, so a knockout `block` stops submission and approval as soon as S2b is on `main`.
+Depends on: S2. Waits for: the ADR 0005 amendment that answers A6 (how a rule is scoped to knockout questions and how knockout vectors are written). S3 depends on it: readiness is not checked again once a job is `open`, so if S3 merged first, a job with "Are you pregnant?" could be approved and stay public.
 
 1. The knockout rules of §6.3 in the `generic` baseline and the `us` pack, with their severity, category, legal reference, and scope, and their phrases in `en-US` and `pt-BR`, inside the packs' directories (REL-06). A knockout rule checks only `/knockout_questions/<i>/question`; the rules with scope `all` still check every text, knockout questions included.
 2. Each pack's committed knockout vectors (§6.3) pass in both languages: every "must flag" question produces its rule's finding, with severity, `code`, pointer `/knockout_questions/<i>/question`, and offsets; every "must not flag" question produces no finding; the same texts in the description produce no knockout rule finding. A test fails when a knockout rule lacks a vector in a language it has phrases for.
@@ -398,7 +400,7 @@ Depends on: S2. Waits for: the ADR 0005 amendment that answers A6 (how a rule is
 
 ### S3. Approval gate, openings state machine, and public job API (backend; full gate)
 
-Depends on: S2, ATS-002 S3 (`audit_logs`, merged), ATS-001 S8a (API keys, for criterion 3). Waits for: ADR 0005 to merge (A1: where the gate is enforced; A2: public reads without `AuthContext`).
+Depends on: S2, S2b (knockout rules, so no job with a knockout `block` can be approved), ATS-002 S3 (`audit_logs`, merged), ATS-001 S8a (API keys, for criterion 3). Waits for: ADR 0005 to merge (A1: where the gate is enforced; A2: public reads without `AuthContext`).
 
 1. Migration adds `job_approvals` (§5.4) under forced row-level security with its partial unique index; the operations of §7.4 and §7.5 with the readiness check, the races, and `audit_logs` rows of §7.4 and §7.5.
 2. `jobs.approve` joins the role matrix (§7.2) with the snapshot, `GET /v1/roles`, and the multi-tenant spec's §6.2 table updated.
