@@ -1,9 +1,6 @@
-import type { ReactNode } from "react";
-
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
+import { useParams } from "@tanstack/react-router";
 
-import { ArrowLeft } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { AuthCard, AuthNotice } from "@/components/auth/auth-card";
@@ -14,32 +11,7 @@ import { type ConsentReceipt, fetchConsentReceipt, isSignedOutOfPortal, portalRe
 import { NoticeText } from "./notice-text";
 import { MONO_CLASSES, USER_CONTENT, useFormatDateTime } from "./portal-format";
 import { PortalRequestCard } from "./portal-request-card";
-
-function BackLink({ organizationSlug }: { organizationSlug: string }) {
-  const { t } = useTranslation();
-  return (
-    <Link
-      to="/privacy/$organizationSlug"
-      params={{ organizationSlug }}
-      data-testid="consent-receipt-back"
-      className="text-foreground focus-visible:ring-ring/50 inline-flex w-fit items-center gap-1.5 rounded-sm text-sm font-medium underline-offset-4 outline-hidden hover:underline focus-visible:ring-[3px]"
-    >
-      <ArrowLeft size={16} strokeWidth={1.75} aria-hidden="true" />
-      {t("privacy.receipt.back")}
-    </Link>
-  );
-}
-
-function Row({ label, testId, children }: { label: string; testId: string; children: ReactNode }) {
-  return (
-    <div className="grid gap-1 border-b py-3 last:border-b-0 sm:grid-cols-[12rem_1fr] sm:gap-4">
-      <dt className="text-muted-foreground text-sm">{label}</dt>
-      <dd className="min-w-0 text-sm" data-testid={testId}>
-        {children}
-      </dd>
-    </div>
-  );
-}
+import { PortalBackLink, PortalRow } from "./portal-section";
 
 /**
  * `/privacy/{organization_slug}/receipts/{consent_id}` (spec §7.4, §9 S4 AC 2): one ledger row of
@@ -75,7 +47,7 @@ export function ConsentReceiptPage() {
             <p>{t("privacy.receipt.notFound")}</p>
           </AuthNotice>
         </div>
-        <BackLink organizationSlug={organizationSlug} />
+        <PortalBackLink organizationSlug={organizationSlug} testId="consent-receipt-back" />
       </AuthCard>
     );
   }
@@ -93,7 +65,7 @@ export function ConsentReceiptPage() {
           retryLabel={t("privacy.home.retry")}
           onRetry={() => void receipt.refetch()}
         />
-        <BackLink organizationSlug={organizationSlug} />
+        <PortalBackLink organizationSlug={organizationSlug} testId="consent-receipt-back" />
       </AuthCard>
     );
   }
@@ -122,7 +94,7 @@ function ReceiptView({ organizationSlug, receipt }: { organizationSlug: string; 
       aria-labelledby="consent-receipt-title"
       className="flex w-full max-w-3xl flex-col gap-6"
     >
-      <BackLink organizationSlug={organizationSlug} />
+      <PortalBackLink organizationSlug={organizationSlug} testId="consent-receipt-back" />
       <header className="flex flex-col gap-1.5">
         <h1 id="consent-receipt-title" className="font-display text-2xl font-semibold tracking-tight">
           {t("privacy.receipt.title")}
@@ -130,31 +102,31 @@ function ReceiptView({ organizationSlug, receipt }: { organizationSlug: string; 
         <p className="text-muted-foreground text-sm">{t("privacy.receipt.description")}</p>
       </header>
       <dl className="bg-card text-card-foreground rounded-md border px-5 py-2">
-        <Row label={t("privacy.receipt.purpose")} testId="consent-receipt-purpose">
+        <PortalRow label={t("privacy.receipt.purpose")} testId="consent-receipt-purpose">
           {purpose}
-        </Row>
-        <Row label={t("privacy.receipt.action")} testId="consent-receipt-action">
+        </PortalRow>
+        <PortalRow label={t("privacy.receipt.action")} testId="consent-receipt-action">
           {t(`privacy.receipt.actions.${receipt.action}`)}
-        </Row>
-        <Row label={t("privacy.receipt.occurredAt")} testId="consent-receipt-occurred-at">
+        </PortalRow>
+        <PortalRow label={t("privacy.receipt.occurredAt")} testId="consent-receipt-occurred-at">
           <span className={MONO_CLASSES} {...USER_CONTENT}>
             {formatDateTime(receipt.occurred_at)}
           </span>
-        </Row>
+        </PortalRow>
         {receipt.expires_at ? (
-          <Row label={t("privacy.receipt.expiresAt")} testId="consent-receipt-expires-at">
+          <PortalRow label={t("privacy.receipt.expiresAt")} testId="consent-receipt-expires-at">
             <span className={MONO_CLASSES} {...USER_CONTENT}>
               {formatDateTime(receipt.expires_at)}
             </span>
-          </Row>
+          </PortalRow>
         ) : null}
-        <Row label={t("privacy.home.organization")} testId="consent-receipt-organization">
+        <PortalRow label={t("privacy.home.organization")} testId="consent-receipt-organization">
           <span {...USER_CONTENT}>{receipt.organization_name}</span>
-        </Row>
-        <Row label={t("privacy.home.businessUnit")} testId="consent-receipt-business-unit">
+        </PortalRow>
+        <PortalRow label={t("privacy.home.businessUnit")} testId="consent-receipt-business-unit">
           <span {...USER_CONTENT}>{receipt.business_unit_name}</span>
-        </Row>
-        <Row label={t("privacy.receipt.noticeVersion")} testId="consent-receipt-notice-version">
+        </PortalRow>
+        <PortalRow label={t("privacy.receipt.noticeVersion")} testId="consent-receipt-notice-version">
           <span className={MONO_CLASSES} {...USER_CONTENT}>
             {t("privacy.receipt.noticeVersionValue", {
               pack: notice.pack,
@@ -162,17 +134,17 @@ function ReceiptView({ organizationSlug, receipt }: { organizationSlug: string; 
               locale: notice.locale,
             })}
           </span>
-        </Row>
-        <Row label={t("privacy.receipt.noticeHash")} testId="consent-receipt-notice-hash">
+        </PortalRow>
+        <PortalRow label={t("privacy.receipt.noticeHash")} testId="consent-receipt-notice-hash">
           <span className={`${MONO_CLASSES} break-all`} {...USER_CONTENT}>
             {notice.sha256}
           </span>
-        </Row>
-        <Row label={t("privacy.receipt.receiptId")} testId="consent-receipt-id">
+        </PortalRow>
+        <PortalRow label={t("privacy.receipt.receiptId")} testId="consent-receipt-id">
           <span className={`${MONO_CLASSES} break-all`} {...USER_CONTENT}>
             {receipt.consent_id}
           </span>
-        </Row>
+        </PortalRow>
       </dl>
       <section aria-labelledby="consent-receipt-notice-title" className="flex flex-col gap-3">
         <h2 id="consent-receipt-notice-title" className="font-display text-lg font-semibold tracking-tight">

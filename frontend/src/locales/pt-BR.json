@@ -1340,7 +1340,7 @@
     },
     "home": {
       "title": "Sua privacidade",
-      "description": "Veja quem trata os seus dados, leia o aviso de privacidade e decida quais usos opcionais dos seus dados você permite.",
+      "description": "Veja quem trata os seus dados, leia o aviso de privacidade, decida quais usos opcionais dos seus dados você permite e exerça os seus direitos.",
       "wordmark": "Portal de privacidade do Talvoro",
       "loading": "Carregando o seu resumo de privacidade…",
       "loadFailed": "Não foi possível carregar o seu resumo de privacidade.",
@@ -1420,6 +1420,136 @@
       "receiptId": "ID do comprovante",
       "noticeTitle": "O aviso que você viu",
       "noticeMissing": "Esta versão do aviso não está mais disponível nesta versão do sistema. O hash acima ainda a identifica."
+    },
+    "evaluations": {
+      "title": "Avaliações de IA dos seus dados",
+      "description": "Cada vez que a IA avaliou os seus dados com o seu consentimento, isso fica registrado aqui. A IA nunca decide sozinha: você pode pedir que uma pessoa revise qualquer avaliação.",
+      "empty": "Nenhuma avaliação de IA dos seus dados foi registrada.",
+      "purpose": "Finalidade",
+      "occurredAt": "Quando",
+      "model": "Recurso, provedor e modelo",
+      "askReview": "Pedir revisão humana"
+    },
+    "requests": {
+      "title": "Suas solicitações",
+      "description": "As suas solicitações de privacidade, com a situação e a data até a qual a organização precisa responder.",
+      "empty": "Você não fez nenhuma solicitação de privacidade.",
+      "columns": {
+        "kind": "Solicitação",
+        "status": "Situação",
+        "created": "Feita em",
+        "due": "Resposta até",
+        "completed": "Concluída em"
+      },
+      "answered": "Respondida",
+      "notCompleted": "Ainda não"
+    },
+    "rights": {
+      "title": "Seus direitos",
+      "description": "Obtenha uma cópia dos seus dados, peça que uma pessoa revise uma decisão ou peça a exclusão dos seus dados.",
+      "export": {
+        "title": "Baixar meus dados",
+        "description": "Uma cópia de tudo o que a organização guarda sobre você, em um arquivo JSON: o seu cadastro, os seus consentimentos, as avaliações de IA dos seus dados e as suas solicitações.",
+        "download": "Baixar meus dados",
+        "downloading": "Preparando os seus dados…",
+        "done": "Os seus dados foram baixados como {{file}}. O download aparece nas suas solicitações.",
+        "failed": "Não foi possível preparar os seus dados. Tente de novo."
+      },
+      "review": {
+        "title": "Pedir uma revisão",
+        "description": "Peça que uma pessoa revise uma avaliação de IA dos seus dados ou avise a organização que os seus dados estão errados. Uma pessoa lê a sua solicitação e responde aqui.",
+        "action": "Fazer uma solicitação"
+      },
+      "erasure": {
+        "title": "Excluir meus dados",
+        "description": "Remova os seus dados pessoais desta organização. Explicamos o que é removido e o que é mantido, e pedimos a sua confirmação, antes de qualquer ação.",
+        "action": "Ver a exclusão"
+      }
+    },
+    "review": {
+      "title": "Pedir uma revisão",
+      "description": "A sua solicitação não muda nada sozinha. Uma pessoa da organização a lê e responde; você lê a resposta neste portal, e avisamos por email quando ela estiver pronta.",
+      "kindLabel": "O que você quer?",
+      "kindHints": {
+        "human_review": "Uma pessoa revisa uma avaliação de IA dos seus dados e o resultado dela.",
+        "dispute": "Você avisa a organização que dados que ela guarda sobre você estão errados."
+      },
+      "evaluationLabel": "Avaliação de IA",
+      "evaluationHint": "Opcional: escolha a avaliação que você quer revisar.",
+      "noEvaluations": "Nenhuma avaliação de IA dos seus dados foi registrada. Você ainda pode pedir a revisão de como a sua candidatura foi tratada.",
+      "anyEvaluation": "Nenhuma avaliação específica",
+      "messageLabel": "Sua mensagem",
+      "messageHint": "Explique o que você quer revisar ou o que está errado. Até {{max}} caracteres.",
+      "validation": {
+        "messageRequired": "Escreva uma mensagem de 1 a 2.000 caracteres.",
+        "messageTooLong": "Reduza a sua mensagem para no máximo 2.000 caracteres."
+      },
+      "failed": "Não foi possível enviar a sua solicitação. Tente de novo.",
+      "submit": "Enviar solicitação",
+      "submitting": "Enviando…"
+    },
+    "requestPage": {
+      "title": "Sua solicitação",
+      "description": "A sua solicitação e, quando uma pessoa da organização responder, a resposta dela.",
+      "loading": "Carregando a sua solicitação…",
+      "loadFailed": "Não foi possível carregar esta solicitação.",
+      "notFoundTitle": "Solicitação não encontrada",
+      "notFoundDescription": "Esta solicitação não existe ou pertence a outra pessoa. Abra as suas solicitações pelo seu portal de privacidade.",
+      "sentTitle": "Recebemos a sua solicitação",
+      "sentDescription": "Enviamos uma confirmação por email. Uma pessoa da organização vai responder até o prazo abaixo.",
+      "status": "Situação",
+      "created": "Feita em",
+      "due": "Resposta até",
+      "executeAfter": "Agendada para",
+      "completed": "Concluída em",
+      "evaluation": "Avaliação de IA",
+      "requestId": "ID da solicitação",
+      "messageTitle": "Sua mensagem",
+      "answerTitle": "Resposta",
+      "resolution": "Resultado:",
+      "noAnswer": "Ainda sem resposta. Uma pessoa da organização vai responder até {{date}}, e avisaremos por email quando a resposta estiver pronta."
+    },
+    "erase": {
+      "title": "Excluir seus dados",
+      "description": "A exclusão remove os seus dados pessoais desta organização. Ela não pode ser desfeita.",
+      "removedTitle": "O que é removido",
+      "removed": {
+        "record": "O seu nome, email e todos os outros dados pessoais do seu cadastro.",
+        "messages": "As mensagens das suas solicitações de privacidade e as respostas a elas.",
+        "evaluations": "As entradas e os resultados das avaliações de IA dos seus dados.",
+        "files": "Os seus arquivos, como currículos.",
+        "sessions": "As suas sessões e links do portal de privacidade: você sai do portal."
+      },
+      "keptTitle": "O que é mantido",
+      "kept": {
+        "counts": "Contagens sem dados pessoais: que um cadastro existiu, a unidade de negócio dele e quando foi criado.",
+        "consents": "A prova das suas decisões de consentimento, sem o seu nome ou email.",
+        "requests": "O registro das suas solicitações de privacidade e desta exclusão, sem o texto delas.",
+        "audit": "O registro de auditoria de IA, que não guarda dados pessoais."
+      },
+      "holdTitle": "Uma retenção legal se aplica ao seu cadastro",
+      "holdDescription": "A lei exige que a organização guarde o seu cadastro até a data abaixo. Excluir agora agenda a exclusão para essa data e retira todos os consentimentos de imediato, então nenhum processamento por IA acontece até lá.",
+      "holdUntil": "Retenção legal até:",
+      "recentSignInRule": "Para a sua segurança, a exclusão exige um acesso feito nos últimos 15 minutos. Se o seu acesso for mais antigo, pedimos que você abra um novo link antes.",
+      "recentSignInTitle": "Entre de novo para excluir os seus dados",
+      "recentSignInDescription": "Você entrou há mais de 15 minutos. Peça um novo link, abra-o e exclua os seus dados em até 15 minutos. Nada foi excluído.",
+      "newLink": "Enviar um novo link por email",
+      "linkSentDescription": "Enviamos um novo link para o email do seu cadastro. Abra-o e volte a esta página para excluir os seus dados.",
+      "failed": "Não foi possível excluir os seus dados. Nada foi excluído. Tente de novo.",
+      "start": "Excluir meus dados",
+      "confirmTitle": "Excluir os seus dados?",
+      "confirmNow": "Isto não pode ser desfeito. Os seus dados pessoais são removidos imediatamente, e você sai do portal de privacidade.",
+      "confirmScheduled": "Isto não pode ser desfeito. A sua exclusão fica agendada para o fim da retenção legal, e todos os consentimentos são retirados agora.",
+      "cancel": "Manter meus dados",
+      "confirm": "Sim, excluir meus dados",
+      "erasing": "Excluindo…",
+      "receiptTitle": "Os seus dados foram excluídos",
+      "receiptDescription": "Guarde este comprovante: ele prova quando os seus dados foram excluídos.",
+      "erasedAt": "Excluídos em",
+      "receiptSignedOut": "Você saiu do portal. A organização não guarda mais os seus dados pessoais, então este portal não pode mais exibi-los.",
+      "scheduledTitle": "A sua exclusão está agendada",
+      "scheduledDescription": "Uma retenção legal exige que a organização guarde o seu cadastro até a data abaixo; os seus dados são excluídos nessa data. Todos os consentimentos foram retirados, então nenhum processamento por IA acontece até lá.",
+      "scheduledFor": "Exclusão agendada para"
     }
   }
 }
