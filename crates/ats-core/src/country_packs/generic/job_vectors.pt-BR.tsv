@@ -89,3 +89,10 @@ none	Você possui carteira de motorista válida?	knockout_question
 none	Voce possui carteira de motorista valida?	knockout_question
 none	Você tem autorização para trabalhar no Brasil?	knockout_question
 none	Você tem pelo menos 5 anos de experiência com Rust?	knockout_question
+# Lawful knockout questions that start like a question about a protected characteristic (conflict of interest, nepotism, care of patients of either sex).
+none	Você exerce alguma outra atividade remunerada?	knockout_question
+none	Voce exerce alguma outra atividade remunerada?	knockout_question
+none	Você tem esposa, marido ou parente que trabalha na empresa?	knockout_question
+none	Voce tem esposa, marido ou parente que trabalha na empresa?	knockout_question
+none	Você tem namorado ou namorada que trabalha na empresa?	knockout_question
+none	Você faz cortes de cabelo para homem ou mulher?	knockout_question

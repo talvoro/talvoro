@@ -180,15 +180,7 @@ generic.knockout.marital_status	your marital status
 generic.knockout.marital_status	are you married
 generic.knockout.marital_status	are you single
 generic.knockout.marital_status	are you divorced
-generic.knockout.marital_status	are you separated
 generic.knockout.marital_status	are you widowed
-generic.knockout.marital_status	are you engaged
-generic.knockout.marital_status	are you in a relationship
-generic.knockout.marital_status	do you have a spouse
-generic.knockout.marital_status	do you have a husband
-generic.knockout.marital_status	do you have a wife
-generic.knockout.marital_status	do you have a boyfriend
-generic.knockout.marital_status	do you have a girlfriend
 generic.knockout.sex	what is your gender
 generic.knockout.sex	what's your gender
 generic.knockout.sex	your gender
@@ -203,7 +195,6 @@ generic.knockout.sex	are you a female
 generic.knockout.sex	are you a man
 generic.knockout.sex	are you a woman
 generic.knockout.sex	are you transgender
-generic.knockout.sex	male or female
 generic.knockout.age	how old are you
 generic.knockout.age	what is your age
 generic.knockout.age	what's your age

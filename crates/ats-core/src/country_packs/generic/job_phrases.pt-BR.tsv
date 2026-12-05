@@ -164,10 +164,6 @@ generic.knockout.marital_status	é casado
 generic.knockout.marital_status	é casada
 generic.knockout.marital_status	é solteiro
 generic.knockout.marital_status	é solteira
-generic.knockout.marital_status	tem namorado
-generic.knockout.marital_status	tem namorada
-generic.knockout.marital_status	tem marido
-generic.knockout.marital_status	tem esposa
 generic.knockout.sex	qual é o seu sexo
 generic.knockout.sex	qual o seu sexo
 generic.knockout.sex	qual seu sexo
@@ -179,8 +175,6 @@ generic.knockout.sex	seu gênero
 generic.knockout.sex	identidade de gênero
 generic.knockout.sex	você é homem
 generic.knockout.sex	você é mulher
-generic.knockout.sex	homem ou mulher
-generic.knockout.sex	masculino ou feminino
 generic.knockout.sex	você é transgênero
 generic.knockout.age	quantos anos você tem
 generic.knockout.age	quantos anos tem

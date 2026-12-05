@@ -72,3 +72,9 @@ none	Do you have a valid driver's license?	knockout_question
 none	Do you have at least 5 years of experience with Rust?	knockout_question
 none	Are you able to lift 50 pounds?	knockout_question
 none	Are you willing to travel 20% of the time?	knockout_question
+# Lawful knockout questions that start like a question about a protected characteristic (conflict of interest, nepotism, care of patients of either sex).
+none	Are you engaged in any other employment?	knockout_question
+none	Do you have a spouse or relative who works for the company?	knockout_question
+none	Do you have a husband, wife or relative employed by us?	knockout_question
+none	Are you in a relationship with an employee of the company?	knockout_question
+none	Are you comfortable caring for male or female patients?	knockout_question
