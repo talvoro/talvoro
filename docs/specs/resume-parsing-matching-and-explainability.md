@@ -434,7 +434,7 @@ Each slice is one ticket and one pull request. Order: **S1 → (S2, S3)**, **S3 
 
 | Slice | Depends on | Waits for |
 | :--- | :--- | :--- |
-| S1 Resume ingestion, injection defence, and parsed profile (the API contract) | ATS-005 S2 (`candidate_documents`, upload checks), ATS-003 S4 (the fake provider in the API), ATS-002 S7 (erasure providers) | ADR: A1, A9, A10 |
+| S1 Resume ingestion, injection defence, and parsed profile (the API contract) | ATS-005 S2 (`candidate_documents`, upload checks), ATS-003 S4 (the fake provider in the API), ATS-002 S7 (erasure providers) | ADR: A1, A3 (consent grant), A9, A10 |
 | S2 Photo OCR, inbound email, and distance | S1, ATS-005 S2 (identity resolution, `applications.source`) | ADR: A2, A7, A8 |
 | S3 Hybrid match score, weight controls, and ranking | S1, ATS-004 S1 (`applications`) | ADR: A3, A4, A5, A6 |
 | S4 Explanation layer, verifier, cache, and candidate visibility | S3 | — (A6 from S3) |
@@ -456,7 +456,7 @@ So engineers on different epics can work at the same time, each slice lists what
 
 ### S1. Resume ingestion, injection defence, and parsed profile (backend; full gate)
 
-Depends on: ATS-005 S2, ATS-003 S4, ATS-002 S7. Waits for: the ADR answers to A1, A9, and A10. Security-sensitive: hostile files and prompt injection. Delivers the API contract S5 builds on. Its pull request carries no spec change; this spec's PR added the `FEATURE_MAP.md` rows and the `GLOSSARY.md` entries.
+Depends on: ATS-005 S2, ATS-003 S4, ATS-002 S7. Waits for: the ADR answers to A1, A3 (the consent grant ID only), A9, and A10. Security-sensitive: hostile files and prompt injection. Delivers the API contract S5 builds on. Its pull request carries no spec change; this spec's PR added the `FEATURE_MAP.md` rows and the `GLOSSARY.md` entries.
 
 1. Migration: `resume_parses` (§5.1) under forced row-level security, and the additions of §5.1a (`candidate_documents.channel` and `review_status`, existing rows `fast_apply` and `accepted`; `applications.resume_document_id`). The schema test passes.
 2. PDF and DOCX extraction with the page map and the hidden text rules of §6.2, run in a child process with memory and time limits (A1). **Tests with committed fixtures, one per rule, each removed, counted, and warned:**
