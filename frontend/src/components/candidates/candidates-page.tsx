@@ -1,0 +1,134 @@
+import { useState } from "react";
+
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+
+import { Plus, Users } from "lucide-react";
+import { useTranslation } from "react-i18next";
+
+import { MONO_CLASSES, USER_CONTENT, useFormatDate } from "@/components/privacy/portal-format";
+import { EmptyState } from "@/components/shell/empty-state";
+import { PageHeader } from "@/components/shell/page-header";
+import { QueryError, QueryLoading } from "@/components/shell/query-status";
+import { Button } from "@/components/ui/button";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { hasUnitPermission, useMe } from "@/lib/access";
+import { useActiveBusinessUnit } from "@/lib/active-business-unit";
+import { type Candidate, candidatesQueryOptions } from "@/lib/candidates";
+
+import { CandidateContact, CandidateName } from "./candidate-name";
+import { ConsentSummary } from "./consent-summary";
+import { CreateCandidateDialog } from "./create-candidate-dialog";
+
+/**
+ * `/candidates` (consent, privacy, and AI audit spec §9 S9 AC 1): the active unit's candidates,
+ * newest first, with their consent per purpose and the date their data is due for anonymization,
+ * and "Add candidate" for users with `candidates.manage` in the unit.
+ */
+export function CandidatesPage() {
+  const { t } = useTranslation();
+  const me = useMe();
+  const { unit } = useActiveBusinessUnit();
+  const [creating, setCreating] = useState(false);
+  const canManage = hasUnitPermission(me, unit?.id, "candidates.manage");
+
+  return (
+    <div data-testid="page-candidates" className="flex flex-col">
+      <PageHeader
+        title={t("nav.candidates")}
+        description={t("candidates.description")}
+        actions={
+          canManage ? (
+            <Button size="sm" onClick={() => setCreating(true)} data-testid="candidate-create">
+              <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
+              {t("candidates.addCandidate")}
+            </Button>
+          ) : null
+        }
+      />
+      {/* One list per unit: switching units never shows the previous unit's candidates. */}
+      {unit ? <CandidatesList key={unit.id} businessUnitId={unit.id} /> : null}
+      {unit && canManage ? (
+        <CreateCandidateDialog businessUnitId={unit.id} open={creating} onOpenChange={setCreating} />
+      ) : null}
+    </div>
+  );
+}
+
+function CandidatesList({ businessUnitId }: { businessUnitId: string }) {
+  const { t } = useTranslation();
+  const candidates = useQuery(candidatesQueryOptions(businessUnitId));
+
+  if (candidates.isPending) {
+    return <QueryLoading testId="candidates-loading" label={t("candidates.loading")} />;
+  }
+  if (candidates.isError) {
+    return (
+      <QueryError
+        error={candidates.error}
+        testId="candidates-error"
+        message={t("candidates.loadFailed")}
+        retryLabel={t("candidates.retry")}
+        onRetry={() => void candidates.refetch()}
+      />
+    );
+  }
+  if (candidates.data.items.length === 0) {
+    return (
+      <EmptyState icon={Users} title={t("candidates.empty.title")} description={t("candidates.empty.description")} />
+    );
+  }
+  return (
+    <div className="bg-card overflow-x-auto rounded-md border">
+      <Table data-testid="candidates-table">
+        <TableHeader>
+          <TableRow>
+            <TableHead scope="col">{t("candidates.columns.name")}</TableHead>
+            <TableHead scope="col">{t("candidates.columns.email")}</TableHead>
+            <TableHead scope="col">{t("candidates.columns.consent")}</TableHead>
+            <TableHead scope="col">{t("candidates.columns.retentionUntil")}</TableHead>
+            <TableHead scope="col">{t("candidates.columns.added")}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {candidates.data.items.map((candidate) => (
+            <CandidateRow key={candidate.id} candidate={candidate} />
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
+function CandidateRow({ candidate }: { candidate: Candidate }) {
+  const formatDate = useFormatDate();
+  return (
+    <TableRow data-testid={`candidate-row-${candidate.id}`}>
+      <TableCell className="max-w-64 align-top whitespace-normal">
+        <Link
+          to="/candidates/$candidateId"
+          params={{ candidateId: candidate.id }}
+          className="text-foreground block truncate font-medium underline-offset-4 hover:underline"
+          data-testid="candidate-row-link"
+          // The cell truncates long names; the title shows the whole name on hover (FRONTEND_GUIDELINES §3.A).
+          // The title is the candidate's name, so the link is user content; the erased placeholder is not.
+          {...(candidate.full_name == null ? {} : { title: candidate.full_name, ...USER_CONTENT })}
+        >
+          <CandidateName candidate={candidate} testId="candidate-row-name" />
+        </Link>
+      </TableCell>
+      <TableCell className="max-w-64 align-top text-sm break-all whitespace-normal">
+        <CandidateContact candidate={candidate} field="email" testId="candidate-row-email" />
+      </TableCell>
+      <TableCell className="align-top">
+        <ConsentSummary consents={candidate.consents} testIdPrefix="candidate-row-consent" />
+      </TableCell>
+      <TableCell className={`${MONO_CLASSES} align-top`} data-testid="candidate-row-retention" {...USER_CONTENT}>
+        {formatDate(candidate.retention_until)}
+      </TableCell>
+      <TableCell className={`${MONO_CLASSES} align-top`} data-testid="candidate-row-added" {...USER_CONTENT}>
+        {formatDate(candidate.created_at)}
+      </TableCell>
+    </TableRow>
+  );
+}

@@ -270,7 +270,8 @@
     "settingsTeam": "Equipe",
     "settingsRoles": "Papéis",
     "settingsBusinessUnits": "Unidades de negócio",
-    "settingsAi": "Provedor de IA"
+    "settingsAi": "Provedor de IA",
+    "settingsPrivacy": "Privacidade"
   },
   "shell": {
     "home": "Início do Talvoro",
@@ -540,6 +541,138 @@
     "empty": {
       "title": "Nenhum candidato ainda",
       "description": "As pessoas que se candidatarem ou forem adicionadas às suas vagas vão aparecer aqui."
+    },
+    "description": "Os candidatos da unidade de negócio ativa, com o consentimento e a data em que os dados serão anonimizados.",
+    "addCandidate": "Adicionar candidato",
+    "loading": "Carregando candidatos…",
+    "loadFailed": "Não foi possível carregar os candidatos.",
+    "retry": "Tentar novamente",
+    "masked": "Oculto",
+    "notGiven": "Não informado",
+    "anonymized": "Apagado",
+    "columns": {
+      "name": "Nome",
+      "email": "E-mail",
+      "consent": "Consentimento",
+      "retentionUntil": "Mantido até",
+      "added": "Adicionado em"
+    },
+    "create": {
+      "title": "Adicionar candidato",
+      "description": "O candidato recebe um e-mail com o aviso de privacidade e um link para o portal de privacidade, onde só ele pode dar ou retirar o consentimento.",
+      "fields": {
+        "fullName": "Nome completo",
+        "email": "E-mail",
+        "phone": "Telefone (opcional)",
+        "phoneHint": "Formato internacional, como +5511912345678.",
+        "locale": "Idioma dos e-mails e avisos",
+        "localeHint": "O candidato lê o aviso de privacidade neste idioma."
+      },
+      "submit": "Adicionar candidato",
+      "creating": "Adicionando…",
+      "cancel": "Cancelar",
+      "failed": "Não foi possível adicionar o candidato. Tente novamente.",
+      "emailTaken": "Um candidato desta unidade de negócio já tem este e-mail.",
+      "validation": {
+        "fullNameRequired": "Informe o nome do candidato.",
+        "fullNameTooLong": "Use no máximo 200 caracteres.",
+        "emailInvalid": "Informe um endereço de e-mail válido.",
+        "phoneInvalid": "Informe o número no formato internacional, como +5511912345678."
+      }
+    },
+    "detail": {
+      "pageTitle": "Candidato",
+      "back": "Voltar para candidatos",
+      "loading": "Carregando o candidato…",
+      "loadFailed": "Não foi possível carregar o candidato.",
+      "description": "Dados, consentimento, solicitações de privacidade e avaliações por IA deste candidato.",
+      "maskedNote": "Alguns dados deste candidato ficam ocultos para o seu papel.",
+      "detailsTitle": "Dados",
+      "fields": {
+        "email": "E-mail",
+        "phone": "Telefone",
+        "locale": "Idioma",
+        "country": "País de residência",
+        "added": "Adicionado em",
+        "lastActivity": "Última atividade",
+        "retentionUntil": "Mantido até",
+        "id": "ID do candidato"
+      },
+      "consentTitle": "Consentimento",
+      "consentDescription": "Só o candidato dá ou retira o consentimento, no portal de privacidade.",
+      "since": "Desde",
+      "expires": "Expira em",
+      "requestsTitle": "Solicitações de privacidade",
+      "requestsDescription": "Solicitações feitas por este candidato, as mais urgentes primeiro. Uma solicitação de revisão não muda nada até que uma pessoa a resolva.",
+      "requestsLoading": "Carregando as solicitações de privacidade…",
+      "requestsLoadFailed": "Não foi possível carregar as solicitações de privacidade.",
+      "requestsEmpty": "Este candidato não fez nenhuma solicitação de privacidade.",
+      "requestsRestricted": "Só quem gerencia candidatos nesta unidade de negócio pode ver as solicitações de privacidade.",
+      "aiTitle": "Avaliações por IA",
+      "aiDescription": "Todas as avaliações por IA deste candidato, do registro de auditoria de IA à prova de adulteração.",
+      "aiLoading": "Carregando as avaliações por IA…",
+      "aiLoadFailed": "Não foi possível carregar as avaliações por IA.",
+      "aiEmpty": "Nenhuma avaliação por IA deste candidato foi feita.",
+      "aiRestricted": "Só administradores de privacidade podem ver o registro de auditoria de IA.",
+      "aiColumns": {
+        "occurred": "Quando",
+        "feature": "Recurso",
+        "model": "Provedor e modelo",
+        "purpose": "Finalidade do consentimento",
+        "evaluation": "Avaliação"
+      },
+      "aiPayloadKept": "Mantida",
+      "aiPayloadErased": "Apagada"
+    },
+    "requests": {
+      "kinds": {
+        "export": "Exportação de dados",
+        "erasure": "Exclusão",
+        "human_review": "Revisão humana",
+        "dispute": "Contestação de dados"
+      },
+      "statuses": {
+        "open": "Aberta",
+        "scheduled": "Agendada",
+        "completed": "Concluída",
+        "rejected": "Recusada"
+      },
+      "resolutions": {
+        "confirmed": "Decisão confirmada",
+        "changed": "Decisão alterada",
+        "not_applicable": "Não se aplica"
+      },
+      "overdue": "Atrasada",
+      "noMessage": "Sem mensagem",
+      "resolve": "Resolver",
+      "columns": {
+        "kind": "Solicitação",
+        "status": "Situação",
+        "message": "Mensagem do candidato",
+        "received": "Recebida em",
+        "due": "Prazo",
+        "actions": "Ações"
+      },
+      "completedOn": "Concluída em"
+    },
+    "review": {
+      "title": "Resolver: {{kind}}",
+      "description": "A decisão é sua: nada muda automaticamente. O candidato recebe um e-mail avisando que há uma resposta e a lê no portal de privacidade.",
+      "candidateMessage": "O candidato escreveu",
+      "resolutionLabel": "Resultado",
+      "resolutionPlaceholder": "Escolha um resultado",
+      "responseLabel": "Resposta ao candidato",
+      "responseHint": "Explique o resultado em palavras simples. Até 4.000 caracteres.",
+      "submit": "Enviar resposta",
+      "submitting": "Enviando…",
+      "cancel": "Cancelar",
+      "failed": "Não foi possível enviar a resposta. Tente novamente.",
+      "conflict": "Esta solicitação já foi resolvida. Feche este formulário para vê-la.",
+      "validation": {
+        "resolutionRequired": "Escolha um resultado.",
+        "responseRequired": "Escreva uma resposta ao candidato.",
+        "responseTooLong": "Use no máximo 4.000 caracteres."
+      }
     }
   },
   "pipeline": {
@@ -910,6 +1043,25 @@
         "forbidden": "O seu papel não permite esta alteração.",
         "encryptionNotConfigured": "Este servidor ainda não pode armazenar chaves de API: o administrador precisa configurar a criptografia de segredos primeiro. Nada foi salvo."
       }
+    },
+    "privacy": {
+      "description": "Todas as solicitações de privacidade da organização, as atrasadas primeiro. Resolva uma revisão em uma unidade de negócio onde você gerencia candidatos.",
+      "loading": "Carregando as solicitações de privacidade…",
+      "loadFailed": "Não foi possível carregar as solicitações de privacidade.",
+      "retry": "Tentar novamente",
+      "empty": {
+        "title": "Nenhuma solicitação de privacidade",
+        "description": "As solicitações que os candidatos fizerem no portal de privacidade aparecerão aqui."
+      },
+      "columns": {
+        "status": "Situação",
+        "unit": "Unidade de negócio",
+        "due": "Prazo",
+        "actions": "Ações",
+        "request": "Solicitação e candidato"
+      },
+      "openCandidate": "Abrir candidato",
+      "unknownUnit": "Outra unidade de negócio"
     }
   },
   "auth": {
@@ -1119,6 +1271,19 @@
         "target_start_date_invalid": "Informe uma data válida.",
         "unknown_id": "Esta posição não existe mais. Recarregue a página e tente novamente.",
         "duplicate_id": "Esta posição aparece duas vezes. Recarregue a página e tente novamente."
+      },
+      "full_name": {
+        "invalid_length": "Use de 1 a 200 caracteres.",
+        "control_characters": "Remova os caracteres especiais do nome."
+      },
+      "phone": {
+        "invalid_format": "Informe o número no formato internacional, como +5511912345678."
+      },
+      "locale": {
+        "unsupported": "Escolha um dos idiomas listados."
+      },
+      "response": {
+        "invalid": "Escreva uma resposta de 1 a 4.000 caracteres."
       }
     }
   },
