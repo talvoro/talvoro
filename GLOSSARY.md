@@ -180,3 +180,16 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Keyset cursor**: a page position given by the last row's sort key (`stage_entered_at`, `id`), so a page at any depth reads only its own rows.
 - **Live board event**: an IDs-only notice that a committed change touched a job's board, after which each open board refetches what it shows.
 - **Volume run**: the shared scheduled and on-demand load test (`ats-load`) that runs each epic's scenarios on a seeded dataset and compares them with their p95 budgets; for the pipeline board, 120,000 applications on one job. A green run is a release criterion.
+
+## Application integrity
+
+- **Integrity signal**: a deterministic fact about a candidate or an application that may point to fraud, stored with its evidence for a person to review; never a score and never a decision.
+- **Signal collector**: a pure, versioned function that computes one family of integrity signals from its inputs and committed reference lists.
+- **Signal fingerprint**: the hash of a signal's kind, subject, evidence, and collector version; the same fingerprint is never stored twice as current.
+- **Superseded signal**: a signal whose evidence no longer holds, kept and still awaiting review when it was never reviewed.
+- **Integrity review**: a person's final "Mark reviewed" or "Dismiss with note" on one signal, kept in an append-only record.
+- **Interview statement**: a fact about a past position or a skill that a candidate stated in an interview, as a person recorded it.
+- **Profile consistency check**: the comparison of interview statements with the application's parsed resume, field by field, logging each exact mismatch.
+- **Network country**: the country that a Fast Apply request's IP address resolves to; the address itself is never stored.
+- **Identity verifier**: the pluggable adapter of a regional identity verification provider, chosen per Country Pack and used only when the candidate opts in.
+- **Zero auto-rejection**: the guarantee, proven by a source test and a property test, that no integrity signal, review, or verification ever changes an application's stage.
