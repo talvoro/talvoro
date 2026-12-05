@@ -222,6 +222,19 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Input hash**: the digest of everything an explanation depends on (job content, calibration, resume); a change makes the cached explanation stale.
 - **Candidate visibility**: the per-job setting that lets candidates see the criteria of their evaluation in the privacy portal.
 
+## Assessments
+
+- **Assessment template**: a business unit's reusable assessment: a questionnaire, a timed technical test, or the DISC instrument.
+- **Knockout questionnaire**: an assessment whose knockout questions flag an answer that disqualifies under the job's rules; the flag never rejects.
+- **Assessment submission**: one assessment sent to one application: the invitation, the candidate's answers, and the result.
+- **Server-side deadline**: the end of a timed assessment, fixed by the server at the start (`started_at + time_limit_minutes`) and enforced with a 30-second network tolerance, whatever the candidate's clock says.
+- **Passing score**: the percentage of points, set when sending, at or above which a submission without a knockout flag moves its application forward automatically.
+- **Automatic progression**: the stage move an assessment makes when its passing score is reached; forward only, never to `hired` or `rejected`.
+- **DISC profile**: four shares, Dominance, Influence, Steadiness, and Conscientiousness, that sum to exactly 100.00, computed by a fixed formula from a forced-choice questionnaire; it informs and never decides.
+- **Ideal DISC profile**: the DISC profile a hiring team sets for a job, against which each candidate's profile is compared by Euclidean distance.
+- **Assessment runner**: the public page where a candidate takes an assessment from the link emailed to them or shared by a staff user.
+- **Voided submission**: a finalized assessment submission whose result staff withdrew, for example after the candidate's email was corrected; its answers and result are withheld from every read until erasure clears them, the application stays where it is, and the template can be sent again.
+
 ## Job calibration
 
 - **Job calibration**: anchoring a job's match score to 1 to 3 anonymized reference profiles, through criteria one person submits and a second person approves.
