@@ -29,3 +29,17 @@ generic.age.range	Classes for children between 3 and 5 years old.
 generic.age.range	A company younger than 10 years.
 generic.age.range	Equipment no older than 5 years.
 generic.age.range	Tutoring for students under the age of 12.
+# Invisible and compatibility characters, written as escapes: a soft hyphen, a zero-width space, a zero-width non-joiner, a zero-width joiner, a word joiner, a byte order mark, fullwidth letters, mathematical bold letters, and Arabic-Indic digits.
+generic.sex.preference	M\u{AD}en only.
+generic.age.limit	We hire applicants under 3\u{200B}5.
+generic.sex.preference	Me\u{200C}n only.
+generic.race.preference	Whi\u{200D}tes only.
+generic.religion.preference	Christ\u{2060}ians preferred.
+generic.origin.exclusion	No for\u{FEFF}eigners.
+generic.sex.preference	\u{FF2D}\u{FF45}\u{FF4E} only.
+generic.sex.preference	\u{1D40C}\u{1D41E}\u{1D427} only.
+generic.age.limit	We hire applicants under \u{663}\u{665}.
+none	Must be at least \u{661}\u{668} years old.
+none	Men\u{200B}only is one word here.
+# A city is public text too.
+generic.sex.preference	Denver - men only

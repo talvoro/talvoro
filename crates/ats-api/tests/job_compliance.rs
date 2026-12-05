@@ -327,6 +327,40 @@ async fn the_findings_follow_the_job_country_and_language() {
     assert_eq!(generic["compliance"]["blocking"], false);
 }
 
+/// Spec §6.3: the city is public text, so a phrase in it is a finding at `/location_city`, and a
+/// phrase hidden with an invisible character is found too.
+#[tokio::test]
+async fn the_city_is_checked_like_any_public_text() {
+    let org = Org::new().await;
+    let job = org
+        .create(json!({
+            "title": "Engineer",
+            "location_subdivision_code": "US-TX",
+            "location_city": "Denver - men only",
+        }))
+        .await;
+    assert_eq!(
+        findings(&job),
+        [finding("/location_city", "generic.sex.preference", "block")]
+    );
+    assert_eq!(job["compliance"]["blocking"], true);
+    let city = &job["compliance"]["findings"][0];
+    assert_eq!((&city["start"], &city["end"]), (&json!(9), &json!(17)));
+    assert_eq!(city["excerpt"], "men only");
+
+    // A soft hyphen inside a word hides nothing, and the offsets cover it.
+    let hidden = org
+        .patch(&job, json!({ "location_city": "Denver - m\u{AD}en only" }))
+        .await;
+    let city = &hidden["compliance"]["findings"][0];
+    assert_eq!(city["pointer"], "/location_city");
+    assert_eq!((&city["start"], &city["end"]), (&json!(9), &json!(18)));
+    assert_eq!(city["excerpt"], "m\u{AD}en only");
+
+    let cleared = org.patch(&job, json!({ "location_city": "Denver" })).await;
+    assert_eq!(cleared["compliance"]["findings"], json!([]));
+}
+
 /// AC 3: the job profile states the pay transparency rule of each pack and the rule set version.
 #[tokio::test]
 async fn the_job_profile_states_pay_transparency_and_the_rules_version() {

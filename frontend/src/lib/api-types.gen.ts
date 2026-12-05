@@ -1455,8 +1455,8 @@ export interface components {
             /** @description Whether any finding is `block`. */
             blocking: boolean;
             /**
-             * @description In field order (title, description, criteria, knockout questions, then location and
-             *     pay), then by `start`, then by rule ID.
+             * @description In field order (title, description, criteria, knockout questions, city, then location
+             *     and pay), then by `start`, then by rule ID.
              */
             findings: components["schemas"]["FindingBody"][];
             /** @description The guardrail rule set the findings come from, such as `jr1-0123456789abcdef`. */

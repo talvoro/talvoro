@@ -27,7 +27,8 @@ pub struct ComplianceReport {
     /// The rule set the check ran with, such as `jr1-0123456789abcdef`.
     pub rules_version: String,
     /// In field order (title, description, each criterion's name and description, each knockout
-    /// question, then the location and pay findings), then by `start`, then by rule ID.
+    /// question, the city, then the location and pay findings), then by `start`, then by rule
+    /// ID.
     pub findings: Vec<Finding>,
     /// Whether any finding is `block`.
     pub blocking: bool,
@@ -111,8 +112,8 @@ impl JobGuardrail {
 
     /// Checks `content` with `rules`.
     ///
-    /// Findings are in document order: the fields as the editor shows them (title, description,
-    /// criteria and questions by index), each field's findings by `start`, then rule ID, and the
+    /// Findings are in document order: the fields of [`checked_fields`] in its order (title,
+    /// description, criteria and questions by index, city), each field's findings by `start`, then rule ID, and the
     /// pay and location findings last. ADR 0005 §4 sorts by field pointer instead; a pointer sort
     /// would put criterion 10 before criterion 2.
     pub fn check_with(content: &JobContent, rules: &RuleSets<'_>) -> ComplianceReport {
@@ -172,7 +173,9 @@ fn finding(rule: JobRule, pointer: String, text: Option<TextMatch>) -> Finding {
     }
 }
 
-/// Every text a candidate or the public sees, with its JSON pointer, in field order.
+/// Every free text a candidate or the public sees (spec §6.3), with its JSON pointer, in field
+/// order: the title, the description, each criterion's name and description, each knockout
+/// question, and the city when it is set.
 pub fn checked_fields(content: &JobContent) -> Vec<(String, &str)> {
     let mut fields = vec![
         ("/title".to_owned(), content.title.as_str()),
@@ -193,6 +196,9 @@ pub fn checked_fields(content: &JobContent) -> Vec<(String, &str)> {
             format!("/knockout_questions/{index}/question"),
             &question.question,
         ));
+    }
+    if let Some(city) = &content.location.city {
+        fields.push(("/location_city".to_owned(), city));
     }
     fields
 }

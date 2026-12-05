@@ -335,8 +335,8 @@ pub struct ComplianceBody {
     pub rules_version: String,
     /// Whether any finding is `block`.
     pub blocking: bool,
-    /// In field order (title, description, criteria, knockout questions, then location and
-    /// pay), then by `start`, then by rule ID.
+    /// In field order (title, description, criteria, knockout questions, city, then location
+    /// and pay), then by `start`, then by rule ID.
     pub findings: Vec<FindingBody>,
 }
 

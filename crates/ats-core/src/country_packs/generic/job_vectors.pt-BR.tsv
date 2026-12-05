@@ -38,3 +38,16 @@ generic.age.range	Turmas para crianças entre 3 e 5 anos de idade.
 generic.age.range	Atendimento a crianças até 5 anos de idade.
 none	Vaga afirmativa para mãe solteira.
 none	Vaga afirmativa para mae solteira.
+# Invisible and compatibility characters, written as escapes: a soft hyphen, a zero-width space, a zero-width non-joiner, a zero-width joiner, a word joiner, a byte order mark, fullwidth letters, mathematical bold letters, and Arabic-Indic digits.
+generic.sex.preference	Sexo masc\u{AD}ulino obrigatório.
+generic.age.limit	Idade máxima de 3\u{200B}0 anos.
+generic.race.preference	Somente bran\u{200C}cos.
+generic.orientation.preference	Somente hetero\u{200D}ssexuais.
+generic.origin.exclusion	Não aceitamos estran\u{2060}geiros.
+generic.pregnancy.exclusion	Não aceitamos ges\u{FEFF}tantes.
+generic.race.preference	Somente \u{FF42}\u{FF52}\u{FF41}\u{FF4E}\u{FF43}\u{FF4F}\u{FF53}.
+generic.race.preference	Somente \u{1D41B}\u{1D42B}\u{1D41A}\u{1D427}\u{1D41C}\u{1D428}\u{1D42C}.
+generic.age.limit	Idade máxima de \u{663}\u{660} anos.
+none	Ser maior de \u{661}\u{668} anos.
+# A city is public text too.
+generic.sex.preference	São Paulo - sexo masculino obrigatório

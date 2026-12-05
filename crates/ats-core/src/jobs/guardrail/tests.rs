@@ -143,8 +143,9 @@ fn every_pack_passes_its_test_vectors() {
                 checked += 1;
                 let mut content = compliant_job(code, language);
                 content.description = format!("{PREFIX}{}{SUFFIX}", vector.text);
-                content.requirements.criteria = vec![criterion(vector.text, "")];
-                content.knockout_questions = vec![question(vector.text)];
+                content.requirements.criteria = vec![criterion(&vector.text, "")];
+                content.knockout_questions = vec![question(&vector.text)];
+                content.location.city = Some(vector.text.clone());
                 let report = JobGuardrail::check(&content);
                 assert_offsets(&content, &report);
                 let context = format!("{} {language} {:?}", pack.id(), vector.text);
@@ -152,19 +153,20 @@ fn every_pack_passes_its_test_vectors() {
                     None => assert!(report.findings.is_empty(), "{context}: {report:?}"),
                     Some(rule_id) => {
                         let offset = utf16(PREFIX).len();
-                        let text_end = offset + utf16(vector.text).len();
+                        let text_end = offset + utf16(&vector.text).len();
                         for (pointer, start, end) in [
                             ("/description", offset, text_end),
                             (
                                 "/requirements_json/criteria/0/name",
                                 0,
-                                utf16(vector.text).len(),
+                                utf16(&vector.text).len(),
                             ),
                             (
                                 "/knockout_questions/0/question",
                                 0,
-                                utf16(vector.text).len(),
+                                utf16(&vector.text).len(),
                             ),
+                            ("/location_city", 0, utf16(&vector.text).len()),
                         ] {
                             let found = report
                                 .findings
@@ -530,6 +532,44 @@ fn a_finding_never_shows_its_excerpt_in_debug_output() {
     assert!(shown.contains("generic.sex.preference"), "{shown}");
 }
 
+/// Spec §6.3: the city is public text, checked when it is set, after the knockout questions and
+/// before the pay and location findings.
+#[test]
+fn the_city_is_checked_when_it_is_set() {
+    let mut content = job("US", JobLanguage::EnUs);
+    content.location.subdivision = Some("US-CO".to_owned());
+    content.location.city = Some("Denver - men only".to_owned());
+    content.knockout_questions = vec![question("Men only?")];
+    let report = JobGuardrail::check(&content);
+    let summary: Vec<(&str, &str, Option<(usize, usize)>)> = report
+        .findings
+        .iter()
+        .map(|f| {
+            (
+                f.pointer.as_str(),
+                f.rule_id,
+                f.text.as_ref().map(|t| (t.start, t.end)),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "/knockout_questions/0/question",
+                "generic.sex.preference",
+                Some((0, 8))
+            ),
+            ("/location_city", "generic.sex.preference", Some((9, 17))),
+            ("/salary_min_cents", "us.pay.range_required", None),
+        ]
+    );
+    assert_eq!(report.findings[1].severity, Severity::Block);
+    assert_offsets(&content, &report);
+    content.location.city = None;
+    assert!(!pointers(&content).contains(&"/location_city".to_owned()));
+}
+
 /// A job without any finding is not blocking, and warnings alone are not either.
 #[test]
 fn warnings_alone_do_not_block() {
@@ -595,9 +635,10 @@ fn arbitrary_job() -> impl Strategy<Value = JobContent> {
         text(),
         prop::collection::vec((text(), text()), 0..3),
         prop::collection::vec(text(), 0..3),
+        prop::option::of(text()),
     )
         .prop_map(
-            |(pack, language, title, description, criteria, questions)| {
+            |(pack, language, title, description, criteria, questions, city)| {
                 let code = CountryPackRegistry::packs()[pack].countries()[0].as_str();
                 let mut content = job(code, language);
                 content.title = title;
@@ -607,6 +648,7 @@ fn arbitrary_job() -> impl Strategy<Value = JobContent> {
                     .map(|(name, description)| criterion(name, description))
                     .collect();
                 content.knockout_questions = questions.iter().map(|q| question(q)).collect();
+                content.location.city = city;
                 content
             },
         )
@@ -635,7 +677,83 @@ fn field_mut<'a>(content: &'a mut JobContent, pointer: &str) -> &'a mut String {
         ["knockout_questions", index, "question"] => {
             &mut content.knockout_questions[index.parse::<usize>().unwrap()].question
         }
+        ["location_city"] => content.location.city.as_mut().unwrap(),
         _ => panic!("{pointer}"),
+    }
+}
+
+/// Default-ignorable code points: one of each kind the matcher drops, from both ends of its
+/// ranges, and tags (two UTF-16 code units).
+fn ignorable() -> impl Strategy<Value = char> {
+    prop::sample::select(vec![
+        '\u{00AD}',
+        '\u{034F}',
+        '\u{061C}',
+        '\u{115F}',
+        '\u{1160}',
+        '\u{17B4}',
+        '\u{180B}',
+        '\u{180F}',
+        '\u{200B}',
+        '\u{200C}',
+        '\u{200D}',
+        '\u{200E}',
+        '\u{202A}',
+        '\u{202E}',
+        '\u{2060}',
+        '\u{2066}',
+        '\u{206F}',
+        '\u{3164}',
+        '\u{FE00}',
+        '\u{FE0F}',
+        '\u{FEFF}',
+        '\u{FFA0}',
+        '\u{1BCA0}',
+        '\u{1D173}',
+        '\u{E0001}',
+        '\u{E0041}',
+        '\u{E0FFF}',
+    ])
+}
+
+/// The rule IDs a check of `title` reports in a job of `pack` in `language`.
+fn title_rules(pack: &dyn CountryPack, language: JobLanguage, title: &str) -> Vec<&'static str> {
+    let mut content = compliant_job(pack.countries()[0].as_str(), language);
+    content.title = title.to_owned();
+    let report = JobGuardrail::check(&content);
+    assert_offsets(&content, &report);
+    let mut rules: Vec<&'static str> = report.findings.iter().map(|f| f.rule_id).collect();
+    rules.sort_unstable();
+    rules.dedup();
+    rules
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// Inserting default-ignorable code points anywhere in any rule phrase changes neither which
+    /// rules match nor whether the offsets cover the text, invisible characters included.
+    #[test]
+    fn invisible_characters_never_change_which_rule_matches(
+        phrase_choice in any::<prop::sample::Index>(),
+        inserts in prop::collection::vec((any::<prop::sample::Index>(), ignorable()), 1..6),
+    ) {
+        let phrases = source_phrases();
+        let (pack, language, rule_id, phrase) = *phrase_choice.get(&phrases);
+        let plain = written(phrase);
+        let mut hidden: Vec<char> = plain.chars().collect();
+        for (at, c) in inserts {
+            let at = at.index(hidden.len() + 1);
+            hidden.insert(at, c);
+        }
+        let hidden: String = hidden.into_iter().collect();
+        let expected = title_rules(pack, language, &plain);
+        prop_assert!(expected.contains(&rule_id));
+        prop_assert_eq!(title_rules(pack, language, &hidden), expected, "{:?}", hidden);
     }
 }
 

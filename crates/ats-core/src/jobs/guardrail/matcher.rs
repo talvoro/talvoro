@@ -1,21 +1,32 @@
 //! The word-token matcher of the legal guardrail (ADR 0005 §4): no regular expressions, no new
 //! dependency.
 //!
-//! 1. **Normalize** each input character: decompose it (NFD), lowercase it, and drop every
-//!    combining mark. Each output character remembers the input character it came from, so a
-//!    match maps back to the original text.
+//! 1. **Normalize** each input character: drop it when it is a default-ignorable code point
+//!    (a soft hyphen, a zero-width space or joiner, a variation selector, a tag, ...); otherwise
+//!    take its compatibility decomposition (NFKD, which also folds fullwidth and mathematical
+//!    letters and digits to their plain forms), lowercase it, and drop every combining mark and
+//!    default-ignorable code point. Each output character remembers the input character it came
+//!    from, so a match maps back to the original text.
 //! 2. **Tokenize** into words: maximal runs of alphanumeric output characters. Everything else
-//!    separates words.
+//!    separates words. An input character that normalizes to nothing (a combining mark or a
+//!    default-ignorable code point) joins the word it is in instead of splitting it, so
+//!    `m<U+00AD>en` is the word `men`.
 //! 3. A **phrase** is normalized and tokenized the same way. It matches a run of consecutive
 //!    words equal to its words, so matching is whole-word, case-insensitive, accent-insensitive,
 //!    and blind to the spaces, hyphens and punctuation between words.
-//! 4. The phrase token `{number}` matches any word made only of ASCII decimal digits.
+//! 4. The phrase token `{number}` matches any word made only of numeric characters after step 1
+//!    ([`char::is_numeric`]: the decimal digits of every script, such as Arabic-Indic digits, and the few other
+//!    numerals NFKD leaves as they are).
 
-use unicode_normalization::char::{decompose_canonical, is_combining_mark};
+use unicode_normalization::char::{decompose_compatible, is_combining_mark};
 
 /// The version of the matching rules above. Raise it whenever they change: it is part of
 /// `rules_version` (ADR 0005 §4).
-pub const MATCHER_VERSION: u32 = 1;
+///
+/// - 1: canonical decomposition; `{number}` matches ASCII digits only.
+/// - 2: default-ignorable code points join a word; compatibility decomposition; `{number}`
+///   matches the digits of every script.
+pub const MATCHER_VERSION: u32 = 2;
 
 /// The placeholder a phrase uses for any whole number.
 pub const NUMBER_PLACEHOLDER: &str = "{number}";
@@ -40,7 +51,7 @@ pub struct Word {
 pub enum PhraseToken {
     /// A normalized word, compared for equality.
     Word(String),
-    /// `{number}`: any word made only of ASCII decimal digits.
+    /// `{number}`: any word made only of numeric characters.
     Number,
 }
 
@@ -48,17 +59,46 @@ impl PhraseToken {
     fn matches(&self, word: &str) -> bool {
         match self {
             Self::Word(expected) => expected == word,
-            Self::Number => !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()),
+            Self::Number => !word.is_empty() && word.chars().all(char::is_numeric),
         }
     }
 }
 
-/// Appends the normalized form of `c` to `out`: its canonical decomposition, lowercased, without
-/// combining marks. A combining mark alone produces nothing.
+/// Whether `c` is a default-ignorable code point (Unicode `Default_Ignorable_Code_Point`):
+/// a character a renderer shows as nothing, such as a soft hyphen, a zero-width space, a
+/// zero-width joiner, a bidirectional control, a variation selector, a filler, or a tag.
+pub fn is_default_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+/// Appends the normalized form of `c` to `out` (step 1): nothing for a default-ignorable code
+/// point, otherwise its compatibility decomposition, lowercased, without combining marks and
+/// default-ignorable code points. A combining mark alone produces nothing.
 fn normalize_char(c: char, out: &mut Vec<char>) {
-    decompose_canonical(c, |d| {
+    if is_default_ignorable(c) {
+        return;
+    }
+    decompose_compatible(c, |d| {
         for lower in d.to_lowercase() {
-            if !is_combining_mark(lower) {
+            if !is_combining_mark(lower) && !is_default_ignorable(lower) {
                 out.push(lower);
             }
         }
@@ -79,8 +119,8 @@ pub fn words(text: &str) -> Vec<Word> {
         normalized.clear();
         normalize_char(c, &mut normalized);
         if normalized.is_empty() {
-            // A combining mark (or another character that normalizes to nothing) belongs to the
-            // word before it, and does not split it.
+            // A combining mark or a default-ignorable code point belongs to the word it is in,
+            // and does not split it.
             if let Some(word) = current.as_mut() {
                 word.end_utf16 = utf16;
                 word.end_byte = end_byte;
@@ -217,6 +257,123 @@ mod tests {
         assert_eq!(find("résumé review", "resume review"), [(0, 13)]);
         assert_eq!(find("resume review", "résumé review"), [(0, 13)]);
         assert_eq!(find("naïve", "NAIVE"), [(0, 5)]);
+    }
+
+    /// Every default-ignorable code point named in [`is_default_ignorable`], one per range end.
+    const IGNORABLES: [char; 30] = [
+        '\u{00AD}',
+        '\u{034F}',
+        '\u{061C}',
+        '\u{115F}',
+        '\u{1160}',
+        '\u{17B4}',
+        '\u{17B5}',
+        '\u{180B}',
+        '\u{180F}',
+        '\u{200B}',
+        '\u{200C}',
+        '\u{200D}',
+        '\u{200F}',
+        '\u{202A}',
+        '\u{202E}',
+        '\u{2060}',
+        '\u{206F}',
+        '\u{3164}',
+        '\u{FE00}',
+        '\u{FE0F}',
+        '\u{FEFF}',
+        '\u{FFA0}',
+        '\u{1BCA0}',
+        '\u{1BCA3}',
+        '\u{1D173}',
+        '\u{1D17A}',
+        '\u{E0000}',
+        '\u{E0001}',
+        '\u{E007F}',
+        '\u{E0FFF}',
+    ];
+
+    #[test]
+    fn default_ignorable_code_points_join_the_word_they_are_in() {
+        for c in IGNORABLES {
+            assert!(is_default_ignorable(c), "{c:?}");
+            assert_eq!(texts(&format!("m{c}en only")), ["men", "only"], "{c:?}");
+            let end = 8 + 2 * c.len_utf16();
+            assert_eq!(
+                find("men only", &format!("m{c}en o{c}nly")),
+                [(0, end)],
+                "{c:?}"
+            );
+            assert_eq!(texts(&format!("{c}")), Vec::<String>::new(), "{c:?}");
+        }
+        for c in ['a', ' ', '-', '\u{301}', '\u{2028}', '\u{205F}'] {
+            assert!(!is_default_ignorable(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn offsets_cover_the_invisible_characters_inside_a_match() {
+        // U+00AD is one UTF-16 code unit; U+E0041 (a tag) is two.
+        let text = "x m\u{AD}en o\u{E0041}nly y";
+        let words = words(text);
+        assert_eq!(words[1].text, "men");
+        assert_eq!((words[1].start_utf16, words[1].end_utf16), (2, 6));
+        assert_eq!(&text[words[1].start_byte..words[1].end_byte], "m\u{AD}en");
+        assert_eq!(words[2].text, "only");
+        assert_eq!((words[2].start_utf16, words[2].end_utf16), (7, 13));
+        assert_eq!(
+            &text[words[2].start_byte..words[2].end_byte],
+            "o\u{E0041}nly"
+        );
+        assert_eq!(find("men only", text), [(2, 13)]);
+    }
+
+    #[test]
+    fn a_space_still_separates_words() {
+        for space in [
+            " ",
+            "\u{A0}",
+            "\u{2003}",
+            "\u{3000}",
+            "\n",
+            "\t",
+            "\u{200B} ",
+        ] {
+            assert_eq!(
+                texts(&format!("men{space}only")),
+                ["men", "only"],
+                "{space:?}"
+            );
+        }
+        assert_eq!(find("men only", "menonly"), []);
+        assert_eq!(find("men only", "men\u{200B}only"), []);
+    }
+
+    #[test]
+    fn compatibility_forms_fold_to_their_plain_letters_and_digits() {
+        // Fullwidth, mathematical bold, and a ligature.
+        assert_eq!(texts("\u{FF2D}\u{FF45}\u{FF4E}"), ["men"]);
+        assert_eq!(texts("\u{1D426}\u{1D41E}\u{1D427}"), ["men"]);
+        assert_eq!(texts("\u{FB01}ne"), ["fine"]);
+        assert_eq!(find("under {number}", "UNDER \u{FF13}\u{FF15}"), [(0, 8)]);
+    }
+
+    #[test]
+    fn the_number_placeholder_matches_the_digits_of_every_script() {
+        // Arabic-Indic, extended Arabic-Indic, Devanagari, and mathematical digits.
+        for number in [
+            "\u{663}\u{665}",
+            "\u{6F3}\u{6F5}",
+            "\u{969}\u{96B}",
+            "\u{1D7D1}\u{1D7D3}",
+        ] {
+            assert_eq!(
+                find("under {number}", &format!("under {number}")).len(),
+                1,
+                "{number:?}"
+            );
+        }
+        assert_eq!(find("under {number}", "under \u{663}a"), []);
     }
 
     #[test]

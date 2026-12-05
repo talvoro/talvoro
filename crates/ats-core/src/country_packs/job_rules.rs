@@ -134,11 +134,12 @@ pub struct Phrase {
 }
 
 /// One test vector of a pack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vector {
     /// The rule whose finding the text must produce, or `None` when it must produce none.
     pub expected: Option<&'static str>,
-    pub text: &'static str,
+    /// The text, with its escapes resolved ([`unescape_vector`]).
+    pub text: String,
 }
 
 /// A pack's phrases in one language, indexed by their first token.
@@ -310,8 +311,49 @@ pub fn parse(pack: PackId, files: &JobRuleFiles, baseline: Option<&PackJobRules>
     }
 }
 
+/// Resolves the escapes of a vector's text: `\u{<hex>}` is that code point and `\\` a
+/// backslash, so a vector can hold a character that does not show, such as a soft hyphen,
+/// without writing it raw. Panics on any other backslash, on a bad code point, and on a raw
+/// control or default-ignorable character.
+pub fn unescape_vector(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        assert!(
+            !c.is_control() && !matcher::is_default_ignorable(c),
+            "vector {text:?}: write {c:?} as an escape"
+        );
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('\\') => out.push('\\'),
+            Some('u') => {
+                assert_eq!(chars.next(), Some('{'), "vector {text:?}: bad escape");
+                let mut hex = String::new();
+                loop {
+                    match chars.next() {
+                        Some('}') => break,
+                        Some(c) if c.is_ascii_hexdigit() && hex.len() < 6 => hex.push(c),
+                        _ => panic!("vector {text:?}: bad escape \\u{{{hex}"),
+                    }
+                }
+                let decoded = u32::from_str_radix(&hex, 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .unwrap_or_else(|| panic!("vector {text:?}: bad escape \\u{{{hex}}}"));
+                out.push(decoded);
+            }
+            other => panic!("vector {text:?}: bad escape \\{other:?}"),
+        }
+    }
+    out
+}
+
 /// The vectors of `files` in `language`; empty when the pack has none. Panics on a malformed
-/// line or an expected rule that is in neither the pack nor the baseline.
+/// line, a bad escape ([`unescape_vector`]), or an expected rule that is in neither the pack nor
+/// the baseline.
 pub fn vectors(
     files: &JobRuleFiles,
     language: JobLanguage,
@@ -335,7 +377,10 @@ pub fn vectors(
                     file.name
                 );
             }
-            Vector { expected, text }
+            Vector {
+                expected,
+                text: unescape_vector(text),
+            }
         })
         .collect()
 }
@@ -356,8 +401,13 @@ fn is_rule_id(id: &str) -> bool {
 /// each pack and each of its rule, phrase and data files in name order, the file name, a zero
 /// byte, the file length as 8 bytes big-endian, and the file's bytes.
 pub fn rules_version_of(packs: &[JobRuleFiles]) -> String {
+    rules_version_with(MATCHER_VERSION, packs)
+}
+
+/// [`rules_version_of`] with another matcher version.
+fn rules_version_with(matcher_version: u32, packs: &[JobRuleFiles]) -> String {
     let mut hash = Sha256::new();
-    hash.update(MATCHER_VERSION.to_be_bytes());
+    hash.update(matcher_version.to_be_bytes());
     for pack in packs {
         for file in pack.versioned() {
             hash.update(file.name.as_bytes());

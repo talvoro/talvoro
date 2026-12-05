@@ -696,7 +696,7 @@
             "type": "boolean"
           },
           "findings": {
-            "description": "In field order (title, description, criteria, knockout questions, then location and\npay), then by `start`, then by rule ID.",
+            "description": "In field order (title, description, criteria, knockout questions, city, then location\nand pay), then by `start`, then by rule ID.",
             "items": {
               "$ref": "#/components/schemas/FindingBody"
             },

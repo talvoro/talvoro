@@ -249,12 +249,16 @@ fn rules_version_has_its_format_and_covers_every_pack() {
     assert_eq!(version, CountryPackRegistry::rules_version());
 }
 
-/// AC 7: `rules_version` changes when any rule, phrase, or data file of any pack changes, and
-/// stays the same when only a test vector changes.
+/// AC 7: `rules_version` changes when any rule, phrase, or data file of any pack changes, or the
+/// matcher's version, and stays the same when only a test vector changes.
 #[test]
 fn rules_version_follows_rules_and_phrases_but_not_vectors() {
     let files = job_rule_files();
     let original = rules_version_of(&files);
+    for older in 1..MATCHER_VERSION {
+        assert_ne!(rules_version_with(older, &files), original, "{older}");
+    }
+    assert_eq!(rules_version_with(MATCHER_VERSION, &files), original);
     let append = |text: &str| format!("{text}# one more comment\n");
     for (index, pack) in files.iter().enumerate() {
         for kind in [JobRuleFileKind::Rules, JobRuleFileKind::Phrases] {
@@ -406,4 +410,28 @@ fn a_pay_transparency_code_outside_the_pack_fails() {
         file("pay_transparency.tsv", "# h\nUS-ZZ\tlaw\n"),
         &["US-CA", "US-WA"],
     );
+}
+
+/// A vector writes an invisible character as an escape, never raw.
+#[test]
+fn vector_escapes_resolve_and_raw_invisible_characters_are_refused() {
+    assert_eq!(unescape_vector("plain text"), "plain text");
+    assert_eq!(unescape_vector("m\\u{AD}en"), "m\u{AD}en");
+    assert_eq!(unescape_vector("\\u{E0041}x\\\\"), "\u{E0041}x\\");
+    for bad in [
+        "m\u{AD}en",
+        "a\u{200B}b",
+        "a\u{7}b",
+        "\\x",
+        "\\u41",
+        "\\u{41",
+        "\\u{D800}",
+        "\\u{1234567}",
+        "\\",
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| unescape_vector(bad)).is_err(),
+            "{bad:?}"
+        );
+    }
 }
