@@ -7,6 +7,7 @@
 
 use jiff::Timestamp;
 
+use crate::ai::Clock;
 use crate::db::DbError;
 use crate::ids::{BusinessUnitId, CandidateId, PortalLinkId, PortalSessionId};
 use crate::portal::{PortalAccess, PortalPrincipal};
@@ -89,15 +90,19 @@ SELECT EXISTS (
     WHERE /*tenant*/s.organization_id = $1 AND s.business_unit_id = $2
       AND s.candidate_id = $3 AND s.id = $4
       AND s.email_sha256 = sha256(convert_to(c.email, 'UTF8'))
+      AND s.idle_expires_at > to_timestamp($5::float8 / 1000000)
+      AND s.absolute_expires_at > to_timestamp($5::float8 / 1000000)
 )";
 
 /// Revalidates a session in the transaction that will serve the request. Read the session in a
 /// fresh statement after locking the candidate, so a correction that committed while waiting
-/// cannot leave a deleted session visible in the lock statement's snapshot.
+/// cannot leave a deleted session visible in the lock statement's snapshot. Sample the clock
+/// after taking the lock so a session that expired while waiting is also refused.
 pub(crate) async fn session_is_current(
     tx: &mut TenantTx,
     principal: &PortalPrincipal,
     access: PortalAccess,
+    clock: &dyn Clock,
 ) -> Result<bool, DbError> {
     let organization = tx.organization_id().as_uuid();
     let unit = principal.business_unit_id.as_uuid();
@@ -120,6 +125,7 @@ pub(crate) async fn session_is_current(
         .bind(unit)
         .bind(candidate)
         .bind(principal.session_id.as_uuid())
+        .bind(micros(clock.now()))
         .fetch_one(tx.conn())
         .await?)
 }

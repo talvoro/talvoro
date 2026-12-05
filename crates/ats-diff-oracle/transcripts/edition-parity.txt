@@ -2063,11 +2063,11 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 > {
 >   "token": "<portal-token>"
 > }
-< 401 application/problem+json
+< 400 application/problem+json
 < {
 <   "detail": "The link is not valid. It may have expired, been used, or been replaced by a newer one.",
 <   "instance": "/v1/portal/sessions",
-<   "status": 401,
+<   "status": 400,
 <   "title": "Invalid Token",
 <   "trace_id": "<id-38>",
 <   "type": "urn:talvoro:problem:invalid-token"

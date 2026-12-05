@@ -6,6 +6,9 @@
 //! route does, so a portal session never reaches a staff handler and a staff session never
 //! reaches a portal handler, whatever cookies the browser holds.
 
+use std::{fmt, sync::Arc};
+
+use ats_core::ai::Clock;
 use ats_core::auth::sessions::SessionToken;
 use ats_core::portal::{self, PortalAccess, PortalPrincipal};
 use ats_core::tenancy::TenantTx;
@@ -54,17 +57,27 @@ pub fn portal_token(headers: &HeaderMap) -> Option<SessionToken> {
 /// handler that serves a signed-in candidate opens its [`TenantTx`] through it. The one
 /// exception is sign-in, `POST /v1/portal/sessions`: the request carries no cookie yet, so it
 /// opens the transaction for the session it has just created.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PortalContext {
     pub principal: PortalPrincipal,
     pool: PgPool,
+    clock: Arc<dyn Clock>,
+}
+
+impl fmt::Debug for PortalContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PortalContext")
+            .field("principal", &self.principal)
+            .field("pool", &self.pool)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PortalContext {
     /// A tenant transaction that revalidates the session and holds the candidate lock.
     pub async fn tenant_tx(&self, access: PortalAccess) -> Result<TenantTx, ApiError> {
         self.principal
-            .begin(&self.pool, access)
+            .begin(&self.pool, access, self.clock.as_ref())
             .await?
             .ok_or(ApiError::Unauthenticated)
     }
@@ -101,6 +114,7 @@ pub async fn optional_portal_session(
     Ok(principal.map(|principal| PortalContext {
         principal,
         pool: state.pool.clone(),
+        clock: state.clock.clone(),
     }))
 }
 

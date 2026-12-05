@@ -131,7 +131,7 @@ async fn a_link_arrives_by_its_message_id_and_opens_one_session_once() {
 
     // Single use.
     let again = redeem(&app.router, &token).await;
-    common::team::assert_problem(&again, 401, "invalid-token");
+    common::team::assert_problem(&again, 400, "invalid-token");
 
     // `portal.signed_in` names the candidate and the session only.
     let trail = testing::snapshot(&app.pool, "audit_logs").await;
@@ -243,6 +243,16 @@ async fn creating_a_candidate_emails_the_privacy_notice_with_a_working_link() {
 }
 
 #[tokio::test]
+async fn malformed_and_unknown_portal_links_return_invalid_token() {
+    let app = AuthApp::new().await;
+    let unknown = ats_core::auth::link_token::LinkToken::generate();
+    for token in ["malformed", unknown.expose()] {
+        let refused = redeem(&app.router, token).await;
+        common::team::assert_problem(&refused, 400, "invalid-token");
+    }
+}
+
+#[tokio::test]
 async fn links_last_24_hours_and_sessions_follow_the_clock() {
     let sender = Arc::new(RecordingEmailSender::new());
     let app = AuthApp::with_email(sender.clone()).await;
@@ -254,7 +264,7 @@ async fn links_last_24_hours_and_sessions_follow_the_clock() {
     request_link(&app, "acme", &email, &next_peer()).await;
     let expired = last_token(&sender, "acme");
     app.clock.advance(Duration::from_secs(24 * 3600));
-    common::team::assert_problem(&redeem(&app.router, &expired).await, 401, "invalid-token");
+    common::team::assert_problem(&redeem(&app.router, &expired).await, 400, "invalid-token");
 
     // 30 minutes without use end a session; use extends it.
     request_link(&app, "acme", &email, &next_peer()).await;
@@ -287,6 +297,45 @@ async fn links_last_24_hours_and_sessions_follow_the_clock() {
     }
     app.clock.advance(Duration::from_secs(5 * 60));
     assert_eq!(me(cookie.clone()).await, 401);
+}
+
+#[tokio::test]
+async fn the_handler_transaction_rechecks_expiry_after_authentication() {
+    use ats_api::auth::portal::optional_portal_session;
+    use ats_api::error::ApiError;
+    use ats_core::portal::{PortalAccess, SESSION_IDLE_TIMEOUT};
+
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    candidate(&app, &acme, acme.unit, &unique_email("expiry")).await;
+    let opened = redeem(&app.router, &last_token(&sender, "acme")).await;
+    let request = portal_request(
+        "GET",
+        "/v1/portal/me",
+        Some(&opened.portal_cookie()),
+        None,
+        common::PEER,
+    );
+    let state = common::state(app.pool.clone()).with_clock(app.clock.clone());
+    let ctx = optional_portal_session(request.headers(), &state)
+        .await
+        .unwrap()
+        .expect("the freshly opened session authenticates");
+
+    app.clock
+        .advance(SESSION_IDLE_TIMEOUT - Duration::from_secs(1));
+    ctx.tenant_tx(PortalAccess::Read)
+        .await
+        .unwrap()
+        .commit()
+        .await
+        .unwrap();
+    app.clock.advance(Duration::from_secs(1));
+    assert!(matches!(
+        ctx.tenant_tx(PortalAccess::Read).await,
+        Err(ApiError::Unauthenticated)
+    ));
 }
 
 #[test]
@@ -367,7 +416,7 @@ async fn assert_email_corrections(
         let me = portal_call(&app.router, "GET", "/v1/portal/me", &cookie, None).await;
         common::team::assert_problem(&me, 401, "unauthenticated");
         let refused = redeem(&app.router, &unused).await;
-        common::team::assert_problem(&refused, 401, "invalid-token");
+        common::team::assert_problem(&refused, 400, "invalid-token");
 
         assert_eq!(
             request_link(app, "acme", &email, &next_peer()).await.status,
@@ -416,7 +465,7 @@ async fn two_concurrent_redemptions_of_one_token_open_exactly_one_session() {
         statuses.push(racer.await.unwrap());
     }
     statuses.sort_unstable();
-    assert_eq!(statuses, [200, 401]);
+    assert_eq!(statuses, [200, 400]);
     let sessions = testing::snapshot(&app.pool, "portal_sessions").await;
     assert_eq!(
         sessions.iter().filter(|row| row.contains(&id)).count(),

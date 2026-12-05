@@ -582,7 +582,8 @@ pub async fn request_portal_link(
             body = PortalMe,
             headers(("Set-Cookie" = String, description = "The `__Host-talvoro_portal` session cookie.")),
         ),
-        (status = 401, description = "Invalid Token: the link is unknown, expired, used, or ended when the candidate's email changed. Unauthenticated: the request carries an `Authorization` header.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 400, description = "Invalid Token: the link is unknown, expired, or used.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Unauthenticated: the request carries an `Authorization` header, which no portal request may.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin. The link still works.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 410, description = "Candidate Anonymized: the candidate's personal data was erased.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation Failed: a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
@@ -595,7 +596,7 @@ pub async fn create_portal_session(
     ApiJson(request): ApiJson<PortalSessionRequest>,
 ) -> Result<Response, ApiError> {
     let trace = trace_id(&request_id).to_owned();
-    let token = LinkToken::parse(&request.token).ok_or(ApiError::InvalidPortalToken)?;
+    let token = LinkToken::parse(&request.token).ok_or(ApiError::InvalidToken)?;
     let redeemed = links::redeem(
         &state.pool,
         &token,
@@ -604,7 +605,7 @@ pub async fn create_portal_session(
     )
     .await
     .map_err(|err| match err {
-        RedeemError::InvalidToken => ApiError::InvalidPortalToken,
+        RedeemError::InvalidToken => ApiError::InvalidToken,
         RedeemError::CandidateAnonymized { .. } => ApiError::CandidateAnonymized,
         RedeemError::Database(err) => err.into(),
     })?;
@@ -621,12 +622,12 @@ pub async fn create_portal_session(
     // The request carries no portal cookie yet. Revalidate the new session under the lock
     // before loading the overview so a correction cannot change the email between these steps.
     let mut tx = principal
-        .begin(&state.pool, PortalAccess::Read)
+        .begin(&state.pool, PortalAccess::Read, state.clock.as_ref())
         .await?
-        .ok_or(ApiError::InvalidPortalToken)?;
+        .ok_or(ApiError::InvalidToken)?;
     let me = overview::overview(&mut tx, principal, state.clock.now(), public_origin(&state))
         .await?
-        .ok_or(ApiError::InvalidPortalToken)?;
+        .ok_or(ApiError::InvalidToken)?;
     tx.commit().await?;
     let mut response = (StatusCode::OK, Json(portal_me(me))).into_response();
     let response_headers = response.headers_mut();

@@ -87,7 +87,7 @@ async fn migrate_applies_every_migration_and_enables_vector() {
 }
 
 #[tokio::test]
-async fn migrating_existing_portal_credentials_binds_them_to_the_current_email() {
+async fn migrating_existing_portal_credentials_revokes_them_and_accepts_new_links() {
     use ats_core::ai::clock::ManualClock;
     use ats_core::auth::{link_token::LinkToken, sessions::SessionToken};
     use ats_core::ids::UserId;
@@ -157,19 +157,46 @@ async fn migrating_existing_portal_credentials_binds_them_to_the_current_email()
     .execute(&mut *tx)
     .await
     .unwrap();
-    tx.commit().await.unwrap();
-
-    db::migrate(&pool).await.unwrap();
-    let clock = ManualClock::new(now);
-    let principal = portal::sessions::authenticate(&pool, &session, &clock)
+    // An old server can issue credentials while the upgrade starts. The migration must wait
+    // for that transaction, then delete its rows before adding the required digest.
+    let writer_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
         .await
-        .unwrap()
-        .expect("the existing session remains valid");
-    assert_eq!(principal.candidate_id, candidate);
-    let opened = portal::links::redeem(&pool, &link, &clock, None)
+        .unwrap();
+    let (migration, ()) = tokio::join!(db::migrate(&pool), async {
+        testing::until_someone_waits_on(&pool, writer_pid).await;
+        tx.commit().await.unwrap();
+    });
+    migration.unwrap();
+
+    let clock = ManualClock::new(now);
+    assert!(testing::snapshot(&pool, "portal_links").await.is_empty());
+    assert!(testing::snapshot(&pool, "portal_sessions").await.is_empty());
+    assert!(
+        portal::sessions::authenticate(&pool, &session, &clock)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        portal::links::redeem(&pool, &link, &clock, None).await,
+        Err(portal::links::RedeemError::InvalidToken)
+    ));
+
+    let mut tx = testing::tenant_tx(&pool, org).await;
+    let fresh = portal::links::create_for_candidate(&mut tx, unit, candidate, now, "example.com")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let opened = portal::links::redeem(&pool, &fresh.token, &clock, None)
         .await
         .unwrap();
     assert_eq!(opened.principal.candidate_id, candidate);
+    let principal = portal::sessions::authenticate(&pool, &opened.token, &clock)
+        .await
+        .unwrap()
+        .expect("the session opened after the migration authenticates");
+    assert_eq!(principal.candidate_id, candidate);
     pool.close().await;
 }
 

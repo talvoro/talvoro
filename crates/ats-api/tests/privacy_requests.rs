@@ -411,6 +411,82 @@ async fn an_export_waiting_on_a_candidate_cannot_outlast_an_email_correction() {
     assert_eq!(register.json()["items"], json!([]));
 }
 
+#[tokio::test]
+async fn a_request_waiting_to_be_created_cannot_use_a_revoked_session() {
+    let app = AuthApp::new().await;
+    let org = org(&app, "request-create-corrected").await;
+    let id = candidate(&app, &org, "BR", "previous@example.com").await;
+    let cookie = portal_session(&app, &org, id).await;
+    let rejected = correct_email_during(
+        &app,
+        &org,
+        id,
+        "corrected@example.com",
+        portal_call(
+            &app.router,
+            "POST",
+            "/v1/portal/requests",
+            &cookie,
+            Some(json!({ "kind": "dispute", "message": "Please check my application." })),
+        ),
+    )
+    .await;
+    assert_problem(&rejected, 401, "unauthenticated");
+
+    let register = call(
+        &app.router,
+        "GET",
+        "/v1/privacy-requests",
+        &org.owner_token,
+        None,
+    )
+    .await;
+    assert_eq!(register.status, 200, "{}", register.text);
+    assert_eq!(register.json()["items"], json!([]));
+}
+
+#[tokio::test]
+async fn a_request_read_rechecks_the_session_after_authentication() {
+    use ats_api::auth::portal::optional_portal_session;
+    use ats_api::error::ApiError;
+    use ats_api::routes::privacy_requests::get_portal_request;
+    use axum::extract::{Path, State};
+    use common::portal::portal_request;
+
+    let app = AuthApp::new().await;
+    let org = org(&app, "request-read-corrected").await;
+    let id = candidate(&app, &org, "BR", "previous@example.com").await;
+    let cookie = portal_session(&app, &org, id).await;
+    let created = create_request(&app, &cookie, "dispute").await;
+    let request_id = created["id"].as_str().unwrap();
+    let path = format!("/v1/portal/requests/{request_id}");
+    let request = portal_request("GET", &path, Some(&cookie), None, PEER);
+    let state = common::state(app.pool.clone()).with_clock(app.clock.clone());
+    let ctx = optional_portal_session(request.headers(), &state)
+        .await
+        .unwrap()
+        .expect("the session authenticates before the correction");
+
+    // Complete the correction between the extractor and the read handler.
+    let correction = call(
+        &app.router,
+        "PATCH",
+        &format!("/v1/business-units/{}/candidates/{id}", org.unit),
+        &org.owner_token,
+        Some(json!({ "email": "corrected@example.com" })),
+    )
+    .await;
+    assert_eq!(correction.status, 200, "{}", correction.text);
+    assert!(matches!(
+        get_portal_request(State(state), ctx, Path(request_id.to_owned())).await,
+        Err(ApiError::Unauthenticated)
+    ));
+
+    let fresh_cookie = portal_session(&app, &org, id).await;
+    let visible = portal_call(&app.router, "GET", &path, &fresh_cookie, None).await;
+    assert_eq!(visible.status, 200, "{}", visible.text);
+}
+
 /// `GET /v1/portal/export` writes a register row and an audit row, so a browser request from
 /// another site is refused before anything is written; a same-origin request, or one from a client
 /// that sends no fetch metadata, still downloads the export.

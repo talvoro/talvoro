@@ -114,9 +114,6 @@ pub enum ApiError {
     /// type for every cause (spec §4).
     #[error("invalid token")]
     InvalidToken,
-    /// A magic link that cannot open a portal session.
-    #[error("invalid portal token")]
-    InvalidPortalToken,
     /// The request breaks an invariant. `detail` says which, in `en-US`, and never echoes a
     /// submitted value.
     #[error("conflict")]
@@ -199,7 +196,6 @@ impl ApiError {
             Self::Forbidden => &FORBIDDEN,
             Self::EnterpriseFeature => &ENTERPRISE_FEATURE,
             Self::InvalidToken => &INVALID_TOKEN,
-            Self::InvalidPortalToken => &INVALID_PORTAL_TOKEN,
             Self::Conflict { .. } => &CONFLICT,
             Self::CandidateAnonymized => &CANDIDATE_ANONYMIZED,
             Self::NoticeChanged => &NOTICE_CHANGED,
@@ -342,12 +338,6 @@ macro_rules! kinds {
         };)*
     };
 }
-
-// Keep the problem type used by mail links while returning 401 for portal authentication.
-const INVALID_PORTAL_TOKEN: ProblemKind = ProblemKind {
-    status: StatusCode::UNAUTHORIZED,
-    ..INVALID_TOKEN
-};
 
 kinds! {
     NOT_FOUND: "not-found", NOT_FOUND, "Not Found", "The requested resource does not exist.";

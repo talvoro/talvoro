@@ -366,7 +366,7 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
 | `POST /v1/portal/codes/verify` (I3) | `{ challenge_token, code }` | `200 PortalMe` with `Set-Cookie: __Host-talvoro_portal` (one candidate holds the number), or `200 { units: [ { business_unit_name, selection_token } ] }` and no cookie (several units) | `403 csrf-rejected`, `422 code.invalid` |
 | `POST /v1/portal/codes/select` (I3) | `{ selection_token }` | `200 PortalMe`, `Set-Cookie: __Host-talvoro_portal` | `400 invalid-token`, `403 csrf-rejected` |
 | `POST /v1/portal/codes/recover` (I3) | `{ handle, code }` | `200 PortalMe`, `Set-Cookie: __Host-talvoro_portal` (always one candidate, never a unit list) | `403 csrf-rejected`, `422 code.invalid`, `429 rate-limited` (per IP) |
-| `POST /v1/portal/sessions` | `{ token }` | `200 PortalMe`, `Set-Cookie: __Host-talvoro_portal` | `401 invalid-token`, `403 csrf-rejected`, `410 candidate-anonymized` |
+| `POST /v1/portal/sessions` | `{ token }` | `200 PortalMe`, `Set-Cookie: __Host-talvoro_portal` | `400 invalid-token`, `403 csrf-rejected`, `410 candidate-anonymized` |
 | `DELETE /v1/portal/sessions/current` | — | `204`, cookie cleared | `403 csrf-rejected` |
 | `GET /v1/portal/me` | — | `200 PortalMe` | `401 unauthenticated` |
 

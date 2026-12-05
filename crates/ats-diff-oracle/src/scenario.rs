@@ -945,7 +945,7 @@ pub async fn run(binary: &Binary) -> String {
             },
         )
         .await;
-    assert_eq!(refused.status, 401, "{}", refused.body);
+    assert_eq!(refused.status, 400, "{}", refused.body);
     run.call(
         "the candidate signs out of the privacy portal",
         portal,

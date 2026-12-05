@@ -6330,7 +6330,16 @@ export interface operations {
                     "application/json": components["schemas"]["PortalMe"];
                 };
             };
-            /** @description Invalid Token: the link is unknown, expired, used, or ended when the candidate's email changed. Unauthenticated: the request carries an `Authorization` header. */
+            /** @description Invalid Token: the link is unknown, expired, or used. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthenticated: the request carries an `Authorization` header, which no portal request may. */
             401: {
                 headers: {
                     [name: string]: unknown;

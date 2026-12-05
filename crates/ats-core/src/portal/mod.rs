@@ -27,6 +27,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use sqlx::PgPool;
 
+use crate::ai::Clock;
 use crate::db::DbError;
 
 use crate::ids::{BusinessUnitId, CandidateId, OrganizationId, PortalSessionId};
@@ -100,15 +101,16 @@ pub struct PortalPrincipal {
 }
 
 impl PortalPrincipal {
-    /// Opens a tenant transaction if this session still proves the current email address.
+    /// Opens a tenant transaction if this session is unexpired and proves the current email.
     /// The candidate stays locked until the operation commits or rolls back.
     pub async fn begin(
         &self,
         pool: &PgPool,
         access: PortalAccess,
+        clock: &dyn Clock,
     ) -> Result<Option<TenantTx>, DbError> {
         let mut tx = TenantTx::begin(pool, self.scope()).await?;
-        if !crate::repo::portal::session_is_current(&mut tx, self, access).await? {
+        if !crate::repo::portal::session_is_current(&mut tx, self, access, clock).await? {
             return Ok(None);
         }
         Ok(Some(tx))

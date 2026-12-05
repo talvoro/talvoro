@@ -8667,6 +8667,16 @@
               }
             }
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid Token: the link is unknown, expired, or used."
+          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -8675,7 +8685,7 @@
                 }
               }
             },
-            "description": "Invalid Token: the link is unknown, expired, used, or ended when the candidate's email changed. Unauthenticated: the request carries an `Authorization` header."
+            "description": "Unauthenticated: the request carries an `Authorization` header, which no portal request may."
           },
           "403": {
             "content": {
