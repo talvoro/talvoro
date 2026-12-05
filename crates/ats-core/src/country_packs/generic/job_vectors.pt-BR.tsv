@@ -1,0 +1,53 @@
+# The baseline test vectors in pt-BR (job requisitions spec §6.3). Source: the spec's minimum list, as of 2026-12-04.
+# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+generic.sex.preference	Sexo masculino obrigatório.
+generic.sex.preference	Sexo masculino obrigatorio.
+generic.age.limit	Idade máxima de 30 anos.
+generic.age.limit	Idade maxima de 30 anos.
+generic.marital.status	Procuramos mulher solteira.
+generic.family.children	Candidatas sem filhos.
+generic.family.children	Não ter filhos.
+generic.family.children	Nao ter filhos.
+generic.pregnancy.test	Exigimos teste de gravidez.
+generic.pregnancy.test	Exigimos exame de gestação.
+generic.pregnancy.test	Exigimos exame de gestacao.
+generic.pregnancy.exclusion	Não aceitamos gestantes.
+generic.pregnancy.exclusion	Nao aceitamos gestantes.
+generic.age.youth_preference	Equipe jovem e dinâmica.
+generic.age.digital_native	Buscamos um nativo digital.
+generic.age.recent_graduate	Vaga para recém-formados.
+generic.religion.preference	Preferência por evangélicos.
+generic.religion.preference	Preferencia por evangelicos.
+generic.race.preference	Somente brancos.
+generic.origin.exclusion	Não aceitamos estrangeiros.
+generic.origin.native_speaker	Inglês nativo.
+generic.disability.exclusion	Não aceitamos PcD.
+generic.orientation.preference	Somente heterossexuais.
+none	Ser maior de 18 anos.
+none	Atendimento a gestantes.
+none	A aparência dos relatórios.
+none	A aparencia dos relatorios.
+none	Até 5 anos de experiência em vendas.
+none	Apoiamos mães solteiras e pais solteiros.
+generic.age.limit	Ter entre 18 e 30 anos de idade.
+generic.age.limit	Candidatas com até 30 anos de idade.
+generic.age.limit	Candidatas com ate 30 anos de idade.
+generic.marital.status	Preferência por solteiras.
+generic.marital.status	Preferencia por solteiras.
+generic.age.range	Turmas para crianças entre 3 e 5 anos de idade.
+generic.age.range	Atendimento a crianças até 5 anos de idade.
+none	Vaga afirmativa para mãe solteira.
+none	Vaga afirmativa para mae solteira.
+# Invisible and compatibility characters, written as escapes: a soft hyphen, a zero-width space, a zero-width non-joiner, a zero-width joiner, a word joiner, a byte order mark, fullwidth letters, mathematical bold letters, and Arabic-Indic digits.
+generic.sex.preference	Sexo masc\u{AD}ulino obrigatório.
+generic.age.limit	Idade máxima de 3\u{200B}0 anos.
+generic.race.preference	Somente bran\u{200C}cos.
+generic.orientation.preference	Somente hetero\u{200D}ssexuais.
+generic.origin.exclusion	Não aceitamos estran\u{2060}geiros.
+generic.pregnancy.exclusion	Não aceitamos ges\u{FEFF}tantes.
+generic.race.preference	Somente \u{FF42}\u{FF52}\u{FF41}\u{FF4E}\u{FF43}\u{FF4F}\u{FF53}.
+generic.race.preference	Somente \u{1D41B}\u{1D42B}\u{1D41A}\u{1D427}\u{1D41C}\u{1D428}\u{1D42C}.
+generic.age.limit	Idade máxima de \u{663}\u{660} anos.
+none	Ser maior de \u{661}\u{668} anos.
+# A city is public text too.
+generic.sex.preference	São Paulo - sexo masculino obrigatório

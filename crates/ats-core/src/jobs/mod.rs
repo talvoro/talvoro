@@ -11,6 +11,7 @@
 //! panic message can (spec §4).
 
 pub mod drafts;
+pub mod guardrail;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod weights;

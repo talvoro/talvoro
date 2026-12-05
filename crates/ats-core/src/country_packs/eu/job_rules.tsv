@@ -1,0 +1,5 @@
+# The eu pack's guardrail rules (job requisitions spec §6.2, §6.3, ADR 0005 §4). Source: Directive (EU) 2023/970, Directive 2000/78/EC, TFEU art. 45, Regulation (EU) No 492/2011, as of 2026-12-04. Product defaults that an operator's counsel should review; not legal advice.
+# Columns: rule_id, severity (block or warn), category, legal_reference.
+eu.age.preference	block	age	Directive 2000/78/EC, arts. 2 and 6
+eu.origin.nationality	warn	national_origin_or_citizenship	TFEU, art. 45(2); Regulation (EU) No 492/2011, art. 3
+eu.pay.range_required	block	pay	Directive (EU) 2023/970, art. 5

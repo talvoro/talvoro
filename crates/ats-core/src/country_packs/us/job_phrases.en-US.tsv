@@ -1,0 +1,32 @@
+# The us pack's phrases in en-US (job requisitions spec §6.3). Source: the rules of job_rules.tsv, as of 2026-12-04.
+# Columns: rule_id, phrase. {number} matches any whole number.
+# A block phrase names a person or a demand on one (spec §6.3, P3). Age wording that can also describe a child, a product or a company ("younger than {number}") is generic.age.range, a warn.
+us.age.preference	no one over {number}
+us.age.preference	over {number} need not apply
+us.age.preference	applicants {number} or younger
+us.age.preference	applicants {number} years or younger
+us.age.preference	applicants {number} years of age or younger
+us.age.preference	candidates {number} or younger
+us.age.preference	candidates {number} years or younger
+us.age.preference	candidates {number} years of age or younger
+us.age.preference	you must be {number} or younger
+us.age.preference	you must be {number} years or younger
+us.age.preference	you must be {number} years of age or younger
+generic.age.range	{number} or younger
+generic.age.range	{number} years or younger
+generic.age.range	{number} years of age or younger
+us.sex.preference	gentlemen only
+us.sex.preference	ladies only
+us.sex.preference	guys only
+us.sex.preference	girls only
+us.sex.preference	girl friday
+us.citizenship.requirement	us citizen
+us.citizenship.requirement	us citizens
+us.citizenship.requirement	us citizenship
+us.citizenship.requirement	u s citizen
+us.citizenship.requirement	u s citizens
+us.citizenship.requirement	u s citizenship
+us.citizenship.requirement	american citizen
+us.citizenship.requirement	american citizens
+us.citizenship.requirement	american citizenship
+us.citizenship.requirement	green card holders only

@@ -1,0 +1,45 @@
+# The baseline test vectors in en-US (job requisitions spec §6.3). Source: the spec's minimum list, as of 2026-12-04.
+# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+generic.sex.preference	Men only.
+generic.sex.preference	Men-only shift.
+generic.sex.preference	Female candidates preferred for this role.
+generic.age.limit	We hire applicants under 35.
+generic.age.youth_preference	Join our young and energetic team!
+generic.age.digital_native	You are a digital native.
+generic.age.recent_graduate	Ideal for a recent graduate.
+generic.pregnancy.exclusion	No pregnant women.
+generic.pregnancy.test	A pregnancy test is required.
+generic.family.children	Candidates without children only.
+generic.marital.status	Must be single.
+generic.religion.preference	Christians preferred.
+generic.race.preference	Whites only.
+generic.origin.exclusion	No foreigners.
+generic.origin.native_speaker	Native English speaker required.
+generic.disability.exclusion	No disabled applicants.
+generic.orientation.preference	Heterosexual only.
+none	Must be at least 18 years old.
+none	You will manage a young product line.
+none	Salesman of the year award.
+none	Christian Dior brand experience.
+none	Women and men are equally welcome to apply.
+none	Under 5 minutes response time to customer tickets.
+generic.age.limit	Candidates younger than 30 only.
+generic.age.limit	Applicants aged 20 to 30.
+generic.age.range	Classes for children between 3 and 5 years old.
+generic.age.range	A company younger than 10 years.
+generic.age.range	Equipment no older than 5 years.
+generic.age.range	Tutoring for students under the age of 12.
+# Invisible and compatibility characters, written as escapes: a soft hyphen, a zero-width space, a zero-width non-joiner, a zero-width joiner, a word joiner, a byte order mark, fullwidth letters, mathematical bold letters, and Arabic-Indic digits.
+generic.sex.preference	M\u{AD}en only.
+generic.age.limit	We hire applicants under 3\u{200B}5.
+generic.sex.preference	Me\u{200C}n only.
+generic.race.preference	Whi\u{200D}tes only.
+generic.religion.preference	Christ\u{2060}ians preferred.
+generic.origin.exclusion	No for\u{FEFF}eigners.
+generic.sex.preference	\u{FF2D}\u{FF45}\u{FF4E} only.
+generic.sex.preference	\u{1D40C}\u{1D41E}\u{1D427} only.
+generic.age.limit	We hire applicants under \u{663}\u{665}.
+none	Must be at least \u{661}\u{668} years old.
+none	Men\u{200B}only is one word here.
+# A city is public text too.
+generic.sex.preference	Denver - men only

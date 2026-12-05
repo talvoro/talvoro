@@ -270,7 +270,8 @@
     "settingsTeam": "Equipe",
     "settingsRoles": "Papéis",
     "settingsBusinessUnits": "Unidades de negócio",
-    "settingsAi": "Provedor de IA"
+    "settingsAi": "Provedor de IA",
+    "settingsPrivacy": "Privacidade"
   },
   "shell": {
     "home": "Início do Talvoro",
@@ -321,12 +322,357 @@
     "empty": {
       "title": "Nenhuma vaga ainda",
       "description": "As vagas que você abrir para contratação vão aparecer aqui."
+    },
+    "description": "As vagas da unidade de negócio ativa, das mais recentes às mais antigas.",
+    "newJob": "Nova vaga",
+    "loading": "Carregando vagas",
+    "loadFailed": "Não foi possível carregar as vagas.",
+    "retry": "Tentar novamente",
+    "noSalary": "Não informado",
+    "emptyFiltered": {
+      "title": "Nenhuma vaga com este status",
+      "description": "Escolha outro status ou mostre todas as vagas."
+    },
+    "filter": {
+      "label": "Status da vaga",
+      "all": "Todos os status"
+    },
+    "columns": {
+      "title": "Título",
+      "status": "Situação",
+      "headcount": "Número de vagas",
+      "location": "Local",
+      "salary": "Salário"
+    },
+    "statuses": {
+      "draft": "Rascunho",
+      "pending_approval": "Aguardando aprovação",
+      "open": "Aberta",
+      "closed": "Encerrada",
+      "filled": "Preenchida"
+    },
+    "workplaceTypes": {
+      "onsite": "Presencial",
+      "hybrid": "Híbrido",
+      "remote": "Remoto"
+    },
+    "salaryPeriods": {
+      "year": "Por ano",
+      "month": "Por mês",
+      "week": "Por semana",
+      "day": "Por dia",
+      "hour": "Por hora"
+    },
+    "salaryPerPeriod": {
+      "year": "{{amount}} por ano",
+      "month": "{{amount}} por mês",
+      "week": "{{amount}} por semana",
+      "day": "{{amount}} por dia",
+      "hour": "{{amount}} por hora"
+    },
+    "languages": {
+      "en-US": "Inglês (Estados Unidos)",
+      "pt-BR": "Português (Brasil)"
+    },
+    "disqualifyingAnswers": {
+      "yes": "Sim",
+      "no": "Não"
+    },
+    "contractTypes": {
+      "us": {
+        "full_time": "Funcionário em tempo integral",
+        "part_time": "Funcionário em meio período",
+        "temporary": "Funcionário temporário",
+        "contractor": "Prestador independente (1099)",
+        "internship": "Estágio"
+      },
+      "eu": {
+        "permanent": "Contrato por tempo indeterminado",
+        "fixed_term": "Contrato por prazo determinado",
+        "part_time": "Contrato de meio período",
+        "temporary_agency": "Trabalho temporário por agência",
+        "freelance": "Autônomo (freelancer)",
+        "internship": "Estágio ou trainee"
+      },
+      "br": {
+        "clt": "CLT",
+        "pj": "Pessoa jurídica (PJ)",
+        "temporary": "Trabalho temporário (Lei 6.019/1974)",
+        "internship": "Estágio (Lei 11.788/2008)",
+        "apprentice": "Aprendiz (Lei 10.097/2000)"
+      },
+      "generic": {
+        "full_time": "Tempo integral",
+        "part_time": "Meio período",
+        "temporary": "Temporário",
+        "contractor": "Prestador de serviços",
+        "internship": "Estágio"
+      }
+    },
+    "create": {
+      "title": "Nova vaga",
+      "description": "Dê um título à vaga para criar o rascunho. O restante você preenche no editor.",
+      "cancel": "Cancelar",
+      "submit": "Criar rascunho",
+      "creating": "Criando",
+      "failed": "Não foi possível criar a vaga. Tente novamente."
+    },
+    "details": {
+      "notSet": "Não definido",
+      "disqualifyingAnswer": "Resposta que desclassifica: {{answer}}",
+      "ratesCriterion": "Avalia o critério"
+    },
+    "editor": {
+      "pageTitle": "Vaga",
+      "back": "Todas as vagas",
+      "loading": "Carregando a vaga",
+      "loadFailed": "Não foi possível carregar a vaga.",
+      "description": "Um rascunho não fica visível para candidatos. Salve as alterações conforme avança.",
+      "readOnlyNotDraft": "Só um rascunho pode ser editado; por isso esta vaga é somente leitura.",
+      "readOnlyNoPermission": "Sua função permite ver esta vaga, mas não alterá-la.",
+      "save": "Salvar rascunho",
+      "saving": "Salvando",
+      "saved": "Todas as alterações foram salvas.",
+      "errors": {
+        "failed": "Não foi possível salvar a vaga. Tente novamente.",
+        "invalid": "Alguns campos precisam de atenção. Nada foi salvo ainda.",
+        "conflict": "Esta vaga não é mais um rascunho e não pode ser alterada. Recarregue a página para vê-la."
+      },
+      "sections": {
+        "basics": "Informações básicas",
+        "location": "Local de trabalho",
+        "locationHint": "O país de contratação define o Country Pack da vaga: seus tipos de contrato e regras.",
+        "salary": "Remuneração",
+        "salaryHint": "Informe a faixa na unidade principal da moeda ou deixe os dois valores em branco.",
+        "description": "Descrição",
+        "openings": "Posições",
+        "openingsHint": "Uma posição por pessoa a contratar, cada uma com uma data de início prevista opcional.",
+        "criteria": "Critérios",
+        "criteriaHint": "Requisitos com pesos. Os pesos devem somar 100.",
+        "knockout": "Perguntas eliminatórias",
+        "knockoutHint": "Perguntas de sim ou não sobre requisitos obrigatórios, com a resposta que não os atende.",
+        "scorecard": "Scorecard de avaliação",
+        "scorecardHint": "Os atributos que os entrevistadores avaliam, cada um opcionalmente ligado a um critério."
+      },
+      "fields": {
+        "title": "Título da vaga",
+        "language": "Idioma do conteúdo",
+        "languageHint": "O idioma em que os candidatos leem a vaga.",
+        "contractType": "Tipo de contrato",
+        "contractTypeNone": "Ainda não escolhido",
+        "workplaceType": "Modelo de trabalho",
+        "country": "País",
+        "subdivision": "Estado ou região",
+        "subdivisionNone": "Nenhum",
+        "city": "Cidade",
+        "salaryMin": "Mínimo",
+        "salaryMax": "Máximo",
+        "amountHint": "Em {{currency}}, como 8000 ou 8000,50",
+        "currency": "Moeda",
+        "period": "Período",
+        "periodNone": "Escolha um período",
+        "description": "Descrição da vaga",
+        "descriptionHint": "Texto simples. Deixe uma linha em branco entre parágrafos e comece uma linha com hífen e espaço para um item de lista."
+      },
+      "openings": {
+        "targetStartDate": "Posição {{number}}: data de início prevista",
+        "add": "Adicionar posição",
+        "remove": "Remover posição {{number}}"
+      },
+      "criteria": {
+        "name": "Critério {{number}}",
+        "description": "O que significa",
+        "weight": "Peso",
+        "mustHave": "Obrigatório",
+        "add": "Adicionar critério",
+        "remove": "Remover critério {{number}}",
+        "empty": "Nenhum critério ainda.",
+        "total": "Peso total",
+        "normalize": "Ajustar para 100"
+      },
+      "knockout": {
+        "question": "Pergunta {{number}}",
+        "disqualifyingAnswer": "Resposta que desclassifica",
+        "add": "Adicionar pergunta",
+        "remove": "Remover pergunta {{number}}",
+        "empty": "Nenhuma pergunta eliminatória."
+      },
+      "attributes": {
+        "name": "Atributo {{number}}",
+        "description": "O que os entrevistadores observam",
+        "criterion": "Critério avaliado",
+        "noCriterion": "Nenhum critério",
+        "unnamedCriterion": "Critério {{number}} (ainda sem nome)",
+        "add": "Adicionar atributo",
+        "remove": "Remover atributo {{number}}",
+        "empty": "Nenhum atributo no scorecard."
+      },
+      "validation": {
+        "titleRequired": "Informe um título.",
+        "titleTooLong": "Use no máximo 200 caracteres.",
+        "countryRequired": "Escolha um país.",
+        "cityTooLong": "Use no máximo 120 caracteres.",
+        "currencyRequired": "Escolha uma moeda.",
+        "descriptionTooLong": "Use no máximo 20.000 caracteres.",
+        "openingsRequired": "Mantenha pelo menos uma posição.",
+        "openingsTooMany": "Uma vaga tem no máximo 100 posições.",
+        "criterionNameRequired": "Dê um nome ao critério.",
+        "criterionNameTooLong": "Use no máximo 120 caracteres.",
+        "itemDescriptionTooLong": "Use no máximo 500 caracteres.",
+        "weightRange": "Informe um número inteiro de 1 a 100.",
+        "weightsSum": "Os pesos devem somar exatamente 100. Ajuste-os ou use Ajustar para 100.",
+        "criteriaTooMany": "Uma vaga tem no máximo 20 critérios.",
+        "questionRequired": "Escreva a pergunta.",
+        "questionTooLong": "Use no máximo 300 caracteres.",
+        "questionsTooMany": "Uma vaga tem no máximo 10 perguntas eliminatórias.",
+        "attributeNameRequired": "Dê um nome ao atributo.",
+        "attributeNameTooLong": "Use no máximo 120 caracteres.",
+        "attributesTooMany": "Um scorecard tem no máximo 20 atributos.",
+        "salaryBothBounds": "Informe o mínimo e o máximo, ou nenhum dos dois.",
+        "amountFormat": "Informe um valor como 8000 ou 8000,50, sem símbolo de moeda nem separador de milhar.",
+        "amountDecimals": "Esta moeda não tem tantas casas decimais. Digite o valor sem separador de milhar, como 8000.",
+        "salaryMinAboveMax": "O máximo deve ser pelo menos igual ao mínimo.",
+        "salaryPeriodRequired": "Escolha o período a que o salário se refere.",
+        "salaryWithoutAmounts": "Informe os valores ou volte o período para nenhum."
+      }
     }
   },
   "candidates": {
     "empty": {
       "title": "Nenhum candidato ainda",
       "description": "As pessoas que se candidatarem ou forem adicionadas às suas vagas vão aparecer aqui."
+    },
+    "description": "Os candidatos da unidade de negócio ativa, com o consentimento e a data em que os dados serão anonimizados.",
+    "addCandidate": "Adicionar candidato",
+    "loading": "Carregando candidatos…",
+    "loadFailed": "Não foi possível carregar os candidatos.",
+    "retry": "Tentar novamente",
+    "masked": "Oculto",
+    "notGiven": "Não informado",
+    "anonymized": "Apagado",
+    "columns": {
+      "name": "Nome",
+      "email": "E-mail",
+      "consent": "Consentimento",
+      "retentionUntil": "Mantido até",
+      "added": "Adicionado em"
+    },
+    "create": {
+      "title": "Adicionar candidato",
+      "description": "O candidato recebe um e-mail com o aviso de privacidade e um link para o portal de privacidade, onde só ele pode dar ou retirar o consentimento.",
+      "fields": {
+        "fullName": "Nome completo",
+        "email": "E-mail",
+        "phone": "Telefone (opcional)",
+        "phoneHint": "Formato internacional, como +5511912345678.",
+        "locale": "Idioma dos e-mails e avisos",
+        "localeHint": "O candidato lê o aviso de privacidade neste idioma."
+      },
+      "submit": "Adicionar candidato",
+      "creating": "Adicionando…",
+      "cancel": "Cancelar",
+      "failed": "Não foi possível adicionar o candidato. Tente novamente.",
+      "emailTaken": "Um candidato desta unidade de negócio já tem este e-mail.",
+      "validation": {
+        "fullNameRequired": "Informe o nome do candidato.",
+        "fullNameTooLong": "Use no máximo 200 caracteres.",
+        "emailInvalid": "Informe um endereço de e-mail válido.",
+        "phoneInvalid": "Informe o número no formato internacional, como +5511912345678."
+      }
+    },
+    "detail": {
+      "pageTitle": "Candidato",
+      "back": "Voltar para candidatos",
+      "loading": "Carregando o candidato…",
+      "loadFailed": "Não foi possível carregar o candidato.",
+      "description": "Dados, consentimento, solicitações de privacidade e avaliações por IA deste candidato.",
+      "maskedNote": "Alguns dados deste candidato ficam ocultos para o seu papel.",
+      "detailsTitle": "Dados",
+      "fields": {
+        "email": "E-mail",
+        "phone": "Telefone",
+        "locale": "Idioma",
+        "country": "País de residência",
+        "added": "Adicionado em",
+        "lastActivity": "Última atividade",
+        "retentionUntil": "Mantido até",
+        "id": "ID do candidato"
+      },
+      "consentTitle": "Consentimento",
+      "consentDescription": "Só o candidato dá ou retira o consentimento, no portal de privacidade.",
+      "since": "Desde",
+      "expires": "Expira em",
+      "requestsTitle": "Solicitações de privacidade",
+      "requestsDescription": "Solicitações feitas por este candidato, as mais urgentes primeiro. Uma solicitação de revisão não muda nada até que uma pessoa a resolva.",
+      "requestsLoading": "Carregando as solicitações de privacidade…",
+      "requestsLoadFailed": "Não foi possível carregar as solicitações de privacidade.",
+      "requestsEmpty": "Este candidato não fez nenhuma solicitação de privacidade.",
+      "requestsRestricted": "Só quem gerencia candidatos nesta unidade de negócio pode ver as solicitações de privacidade.",
+      "aiTitle": "Avaliações por IA",
+      "aiDescription": "Todas as avaliações por IA deste candidato, do registro de auditoria de IA à prova de adulteração.",
+      "aiLoading": "Carregando as avaliações por IA…",
+      "aiLoadFailed": "Não foi possível carregar as avaliações por IA.",
+      "aiEmpty": "Nenhuma avaliação por IA deste candidato foi feita.",
+      "aiRestricted": "Só administradores de privacidade podem ver o registro de auditoria de IA.",
+      "aiColumns": {
+        "occurred": "Quando",
+        "feature": "Recurso",
+        "model": "Provedor e modelo",
+        "purpose": "Finalidade do consentimento",
+        "evaluation": "Avaliação"
+      },
+      "aiPayloadKept": "Mantida",
+      "aiPayloadErased": "Apagada"
+    },
+    "requests": {
+      "kinds": {
+        "export": "Exportação de dados",
+        "erasure": "Exclusão",
+        "human_review": "Revisão humana",
+        "dispute": "Contestação de dados"
+      },
+      "statuses": {
+        "open": "Aberta",
+        "scheduled": "Agendada",
+        "completed": "Concluída",
+        "rejected": "Recusada"
+      },
+      "resolutions": {
+        "confirmed": "Decisão confirmada",
+        "changed": "Decisão alterada",
+        "not_applicable": "Não se aplica"
+      },
+      "overdue": "Atrasada",
+      "noMessage": "Sem mensagem",
+      "resolve": "Resolver",
+      "columns": {
+        "kind": "Solicitação",
+        "status": "Situação",
+        "message": "Mensagem do candidato",
+        "received": "Recebida em",
+        "due": "Prazo",
+        "actions": "Ações"
+      },
+      "completedOn": "Concluída em"
+    },
+    "review": {
+      "title": "Resolver: {{kind}}",
+      "description": "A decisão é sua: nada muda automaticamente. O candidato recebe um e-mail avisando que há uma resposta e a lê no portal de privacidade.",
+      "candidateMessage": "O candidato escreveu",
+      "resolutionLabel": "Resultado",
+      "resolutionPlaceholder": "Escolha um resultado",
+      "responseLabel": "Resposta ao candidato",
+      "responseHint": "Explique o resultado em palavras simples. Até 4.000 caracteres.",
+      "submit": "Enviar resposta",
+      "submitting": "Enviando…",
+      "cancel": "Cancelar",
+      "failed": "Não foi possível enviar a resposta. Tente novamente.",
+      "conflict": "Esta solicitação já foi resolvida. Feche este formulário para vê-la.",
+      "validation": {
+        "resolutionRequired": "Escolha um resultado.",
+        "responseRequired": "Escreva uma resposta ao candidato.",
+        "responseTooLong": "Use no máximo 4.000 caracteres."
+      }
     }
   },
   "pipeline": {
@@ -697,6 +1043,25 @@
         "forbidden": "O seu papel não permite esta alteração.",
         "encryptionNotConfigured": "Este servidor ainda não pode armazenar chaves de API: o administrador precisa configurar a criptografia de segredos primeiro. Nada foi salvo."
       }
+    },
+    "privacy": {
+      "description": "Todas as solicitações de privacidade da organização, as atrasadas primeiro. Resolva uma revisão em uma unidade de negócio onde você gerencia candidatos.",
+      "loading": "Carregando as solicitações de privacidade…",
+      "loadFailed": "Não foi possível carregar as solicitações de privacidade.",
+      "retry": "Tentar novamente",
+      "empty": {
+        "title": "Nenhuma solicitação de privacidade",
+        "description": "As solicitações que os candidatos fizerem no portal de privacidade aparecerão aqui."
+      },
+      "columns": {
+        "status": "Situação",
+        "unit": "Unidade de negócio",
+        "due": "Prazo",
+        "actions": "Ações",
+        "request": "Solicitação e candidato"
+      },
+      "openCandidate": "Abrir candidato",
+      "unknownUnit": "Outra unidade de negócio"
     }
   },
   "auth": {
@@ -832,6 +1197,93 @@
       },
       "provider": {
         "unknown": "Escolha um dos provedores compatíveis."
+      },
+      "title": {
+        "invalid_length": "Use de 1 a 200 caracteres.",
+        "control_characters": "Remova os caracteres especiais."
+      },
+      "location_city": {
+        "invalid_length": "Use de 1 a 120 caracteres.",
+        "control_characters": "Remova os caracteres especiais."
+      },
+      "location_country_code": {
+        "unknown": "Escolha um país da lista."
+      },
+      "location_subdivision_code": {
+        "unknown": "Escolha um estado ou região da lista.",
+        "not_in_country": "Escolha um estado ou região do país da vaga."
+      },
+      "contract_type": {
+        "not_in_pack": "Escolha um tipo de contrato do país da vaga."
+      },
+      "currency": {
+        "unknown": "Escolha uma moeda da lista."
+      },
+      "salary": {
+        "incomplete": "Informe o mínimo e o máximo, ou nenhum dos dois.",
+        "min_above_max": "O máximo deve ser pelo menos igual ao mínimo.",
+        "out_of_range": "Este valor é alto demais."
+      },
+      "salary_period": {
+        "required": "Escolha o período a que o salário se refere.",
+        "without_salary": "Informe os valores ou volte o período para nenhum."
+      },
+      "description": {
+        "too_long": "Use no máximo 20.000 caracteres.",
+        "control_characters": "Remova os caracteres especiais."
+      },
+      "requirements": {
+        "weights_sum": "Os pesos devem somar exatamente 100.",
+        "too_many": "Uma vaga tem no máximo 20 critérios."
+      },
+      "criterion": {
+        "name_invalid_length": "Use de 1 a 120 caracteres.",
+        "name_control_characters": "Remova os caracteres especiais.",
+        "description_too_long": "Use no máximo 500 caracteres.",
+        "description_control_characters": "Remova os caracteres especiais.",
+        "weight_out_of_range": "Informe um número inteiro de 1 a 100.",
+        "duplicate_id": "Este critério aparece duas vezes. Recarregue a página e tente novamente."
+      },
+      "knockout_questions": {
+        "too_many": "Uma vaga tem no máximo 10 perguntas eliminatórias."
+      },
+      "knockout_question": {
+        "invalid_length": "Use de 1 a 300 caracteres.",
+        "control_characters": "Remova os caracteres especiais.",
+        "duplicate_id": "Esta pergunta aparece duas vezes. Recarregue a página e tente novamente."
+      },
+      "scorecard": {
+        "too_many": "Um scorecard tem no máximo 20 atributos."
+      },
+      "scorecard_attribute": {
+        "name_invalid_length": "Use de 1 a 120 caracteres.",
+        "name_control_characters": "Remova os caracteres especiais.",
+        "description_too_long": "Use no máximo 500 caracteres.",
+        "description_control_characters": "Remova os caracteres especiais.",
+        "unknown_criterion": "Escolha um dos critérios desta vaga.",
+        "duplicate_id": "Este atributo aparece duas vezes. Recarregue a página e tente novamente."
+      },
+      "openings": {
+        "count": "Uma vaga tem de 1 a 100 posições.",
+        "filled_removed": "Uma posição preenchida não pode ser removida."
+      },
+      "opening": {
+        "target_start_date_invalid": "Informe uma data válida.",
+        "unknown_id": "Esta posição não existe mais. Recarregue a página e tente novamente.",
+        "duplicate_id": "Esta posição aparece duas vezes. Recarregue a página e tente novamente."
+      },
+      "full_name": {
+        "invalid_length": "Use de 1 a 200 caracteres.",
+        "control_characters": "Remova os caracteres especiais do nome."
+      },
+      "phone": {
+        "invalid_format": "Informe o número no formato internacional, como +5511912345678."
+      },
+      "locale": {
+        "unsupported": "Escolha um dos idiomas listados."
+      },
+      "response": {
+        "invalid": "Escreva uma resposta de 1 a 4.000 caracteres."
       }
     }
   },

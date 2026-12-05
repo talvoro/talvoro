@@ -697,6 +697,32 @@
         ],
         "type": "string"
       },
+      "ComplianceBody": {
+        "description": "The legal guardrail's findings on the job's current content, computed on every read with the\nrules of the running build.",
+        "properties": {
+          "blocking": {
+            "description": "Whether any finding is `block`.",
+            "type": "boolean"
+          },
+          "findings": {
+            "description": "In field order (title, description, criteria, knockout questions, city, then location\nand pay), then by `start`, then by rule ID.",
+            "items": {
+              "$ref": "#/components/schemas/FindingBody"
+            },
+            "type": "array"
+          },
+          "rules_version": {
+            "description": "The guardrail rule set the findings come from, such as `jr1-0123456789abcdef`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rules_version",
+          "blocking",
+          "findings"
+        ],
+        "type": "object"
+      },
       "ConsentActionBody": {
         "description": "What the candidate did, as the ledger recorded it.",
         "enum": [
@@ -960,12 +986,22 @@
           "pack": {
             "description": "The country pack that holds the country's rules: `us`, `eu`, `br`, or `generic`.",
             "type": "string"
+          },
+          "pay_transparency": {
+            "$ref": "#/components/schemas/PayTransparencyBody",
+            "description": "When a job in the country must state a salary range."
+          },
+          "rules_version": {
+            "description": "The legal guardrail's rule set of this build, such as `jr1-0123456789abcdef`. It changes\nwhenever a rule, a phrase, or the matching changes.",
+            "type": "string"
           }
         },
         "required": [
           "pack",
           "contract_types",
-          "languages"
+          "languages",
+          "pay_transparency",
+          "rules_version"
         ],
         "type": "object"
       },
@@ -1807,6 +1843,58 @@
         "format": "binary",
         "type": "string"
       },
+      "FindingBody": {
+        "description": "One rule of the legal guardrail that the job breaks.",
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/RuleCategoryName"
+          },
+          "code": {
+            "description": "`compliance.<rule_id>`: the code a `job-not-ready` problem names for this finding.",
+            "type": "string"
+          },
+          "end": {
+            "description": "UTF-16 code unit offset just past the match. Absent for pay and location findings.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "excerpt": {
+            "description": "The matched text of the field. Absent for pay and location findings.",
+            "type": "string"
+          },
+          "legal_reference": {
+            "description": "The law the rule follows, such as `ADEA, 29 U.S.C. § 623(e)`.",
+            "type": "string"
+          },
+          "pointer": {
+            "description": "The JSON pointer of the field, such as `/requirements_json/criteria/2/name`. Pay findings\nname `/salary_min_cents`, location findings `/location_subdivision_code`.",
+            "type": "string"
+          },
+          "rule_id": {
+            "description": "Stable, such as `us.citizenship.requirement`.",
+            "type": "string"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/SeverityName"
+          },
+          "start": {
+            "description": "UTF-16 code unit offset of the match in the field. Absent for pay and location findings.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rule_id",
+          "severity",
+          "category",
+          "code",
+          "legal_reference",
+          "pointer"
+        ],
+        "type": "object"
+      },
       "HeadcountBody": {
         "description": "How many openings the job has, by status.",
         "properties": {
@@ -1963,6 +2051,10 @@
               "null"
             ]
           },
+          "compliance": {
+            "$ref": "#/components/schemas/ComplianceBody",
+            "description": "The legal guardrail's findings on the current content (`GET\n/v1/countries/{country_code}/job-profile` names the rule set)."
+          },
           "contract_type": {
             "description": "A contract type ID of the location country's pack (`GET\n/v1/countries/{country_code}/job-profile`).",
             "type": [
@@ -2081,7 +2173,8 @@
           "headcount",
           "created_by",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "compliance"
         ],
         "type": "object"
       },
@@ -2781,6 +2874,31 @@
         ],
         "type": "object"
       },
+      "PayTransparencyBody": {
+        "description": "A country's pay transparency rule.",
+        "properties": {
+          "range_required": {
+            "$ref": "#/components/schemas/RangeRequiredName"
+          },
+          "remote_requires_range": {
+            "description": "With `by_subdivision`: whether a remote job needs a range wherever it is located.",
+            "type": "boolean"
+          },
+          "subdivisions": {
+            "description": "With `by_subdivision`: the ISO 3166-2 codes whose law requires a range, in alphabetical\norder. Empty otherwise.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "range_required",
+          "subdivisions",
+          "remote_requires_range"
+        ],
+        "type": "object"
+      },
       "PendingApprovalBody": {
         "description": "The approval the job waits for.",
         "properties": {
@@ -3287,6 +3405,15 @@
         ],
         "type": "object"
       },
+      "RangeRequiredName": {
+        "description": "When a salary range is required.",
+        "enum": [
+          "always",
+          "never",
+          "by_subdivision"
+        ],
+        "type": "string"
+      },
       "Readiness": {
         "description": "The `/readyz` body when every check passes.",
         "properties": {
@@ -3630,6 +3757,24 @@
         ],
         "type": "object"
       },
+      "RuleCategoryName": {
+        "description": "What a guardrail rule protects.",
+        "enum": [
+          "age",
+          "sex_or_gender",
+          "pregnancy_or_family",
+          "marital_status",
+          "race_or_color",
+          "national_origin_or_citizenship",
+          "religion",
+          "disability",
+          "sexual_orientation",
+          "appearance",
+          "pay",
+          "location"
+        ],
+        "type": "string"
+      },
       "SalaryBody": {
         "description": "A salary range in minor units of `currency` (cents for USD, EUR, and BRL; whole yen for\nJPY).",
         "properties": {
@@ -3756,6 +3901,14 @@
           }
         },
         "type": "object"
+      },
+      "SeverityName": {
+        "description": "How serious a finding is: `block` stops submission and approval; `warn` is shown to the\napprover.",
+        "enum": [
+          "block",
+          "warn"
+        ],
+        "type": "string"
       },
       "SignInRequest": {
         "description": "Sign-in credentials.",
@@ -6788,7 +6941,7 @@
     },
     "/v1/countries/{country_code}/job-profile": {
       "get": {
-        "description": "The contract types of the country's pack and the languages a job may be written in. Needs no\ncredential.",
+        "description": "The contract types of the country's pack, the languages a job may be written in, the pay\ntransparency rule, and the legal guardrail's rule set version. Needs no credential.",
         "operationId": "getCountryJobProfile",
         "parameters": [
           {

@@ -2,7 +2,7 @@ import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 
 import tailwindcss from "@tailwindcss/vite";
 import viteReact from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, searchForWorkspaceRoot } from "vite";
 
 import { apiProxyTarget, viteApiProxy } from "./scripts/api-proxy.ts";
 
@@ -18,7 +18,14 @@ export default defineConfig({
   publicDir: "../assets/brand",
   resolve: { tsconfigPaths: true },
   // `cors: false`: with one origin nothing needs CORS, and Vite would otherwise add it for loopback origins.
-  server: { strictPort: true, cors: false, proxy: apiProxy },
+  server: {
+    strictPort: true,
+    cors: false,
+    proxy: apiProxy,
+    // The job editor imports the Country Packs' committed currency and subdivision tables
+    // (`src/lib/jobs/reference-data.ts`), the same files the API validates against.
+    fs: { allow: [searchForWorkspaceRoot(import.meta.dirname), "../crates/ats-core/src/country_packs"] },
+  },
   preview: { strictPort: true, cors: false, proxy: apiProxy },
   environments: {
     client: {

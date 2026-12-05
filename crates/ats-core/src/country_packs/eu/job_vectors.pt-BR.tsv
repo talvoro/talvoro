@@ -1,0 +1,10 @@
+# The eu pack's test vectors in pt-BR (job requisitions spec §6.3). Source: the spec's minimum list, as of 2026-12-04.
+# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+eu.origin.nationality	Ser cidadão europeu.
+eu.origin.nationality	Ser cidadao europeu.
+eu.age.preference	Candidatos com 30 anos ou menos de idade.
+none	Ser maior de 18 anos.
+none	Atendimento a gestantes.
+none	Cinco anos ou menos de experiência.
+generic.age.range	Creche para crianças com 5 anos ou menos de idade.
+generic.age.range	Creche para crianças de \u{665} anos ou menos de idade.

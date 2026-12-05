@@ -6,7 +6,7 @@ status: proposed
 
 A job reaches the public, and can later accept applications, only after a person with the right to approve it has approved it. The rest of the product must not be able to skip that gate by mistake: not a handler, not a public page, not the application intake of a later epic. The same epic adds the first unauthenticated reads of tenant data, a deterministic legal guardrail whose rules live in the Country Packs, and the first API route that calls the LLM gateway.
 
-This ADR decides where the approval gate is enforced (A1), how public job reads reach tenant data (A2), how the AI Job Architect is audited (A3), the format and matching of the guardrail's rules (A4), and how the API builds the LLM gateway and serves a deterministic AI answer in end-to-end tests (A5). `docs/specs/job-requisitions.md` owns product behaviour and follows this ADR on these contracts. ADR 0003 (tenant isolation, `TenantTx`, `SystemTx`, `BusinessUnitScope`, the error contract) and ADR 0004 (the consent guard, `audit_logs`) apply unchanged.
+This ADR decides where the approval gate is enforced (A1), how public job reads reach tenant data (A2), how the AI Job Architect is audited (A3), the format and matching of the guardrail's rules (A4), how the API builds the LLM gateway and serves a deterministic AI answer in end-to-end tests (A5), and how a guardrail rule is scoped to knockout questions (A6, added after the spec's revision 4). `docs/specs/job-requisitions.md` owns product behaviour and follows this ADR on these contracts. ADR 0003 (tenant isolation, `TenantTx`, `SystemTx`, `BusinessUnitScope`, the error contract) and ADR 0004 (the consent guard, `audit_logs`) apply unchanged.
 
 ## Decision
 
@@ -77,6 +77,23 @@ The spec's assumption is confirmed.
 - **The end-to-end server** runs with `LLM_PROVIDER=fake` and `LLM_CREDENTIALS_FALLBACK=env`, so an organization without stored credentials uses the fake. The "not configured" scenario of S7 uses an organization whose stored configuration is removed while the fallback is `none`, or a second API server configured that way, whichever the S7 ticket finds simpler; neither needs a real key.
 - **Tests (S4):** a server configured with a real provider kind and no key returns `409 ai-not-configured` and never the fixture; a server with `LLM_PROVIDER=fake` returns the fixture of the job's language for each supported language; a brief that contains the other language's marker line still gets the job language's fixture.
 
+### 6. Knockout rules: a scope on the rule and a field on the vector (A6)
+
+A phrase rule finds a statement ("no pregnant women"). A knockout question asks ("Are you pregnant?"), so it needs its own phrases, and those phrases must not run on a job description, where "are you pregnant" is not a statement of anything. Spec section 6.3 (S2b) therefore adds rules that check only knockout questions. This section decides how the rule files of section 4 say so.
+
+- **`job_rules.tsv` gets an optional fifth column, `scope`:** `all` or `knockout_question`. An absent or empty column means `all`, so every rule written before S2b keeps its meaning and no existing line changes. A rule with scope `knockout_question` is a **knockout rule**. The header comment of the file names the columns.
+- **A phrase takes the scope of its rule.** `job_phrases.<language>.tsv` does not change: a phrase belongs to a rule by `rule_id`, and the rule says where it applies.
+- **The engine filters by field.** Each checked field carries its pointer and a kind. The only field of the kind "knockout question" is `/knockout_questions/<i>/question`; every other field (title, description, criteria, city) is plain text. A rule of scope `all` runs on every field, as today. A rule of scope `knockout_question` runs only on a knockout question. Scope selects which rules run on a field, not how a phrase matches, so the matcher of section 4 is unchanged and its version constant does not change with S2b. `rules_version` still changes, because the rule and phrase files it hashes gain the new rules, and the scope column is part of the bytes it hashes.
+- **`disqualifying_answer` is never an input.** The engine takes the question text only. Both answers sort candidates by the characteristic (spec decision P9), so the report cannot depend on the answer, and a proptest flips it to prove it.
+- **`job_vectors.<language>.tsv` gets an optional third column, `field`:** `text` or `knockout_question`. An absent or empty column means `text`: the vector is checked as free text, as today. A vector with `knockout_question` is checked as the `question` of a knockout question of an otherwise empty job. `expected` keeps its meaning: a `rule_id` that must be among the findings, or `none` for no finding at all.
+- **The loader test grows these checks:**
+  1. an unknown `scope` or `field` value fails;
+  2. a knockout rule that has phrases in a language but no vector with `field` `knockout_question` in that language fails (the section 4 rule "a language that has phrases but no vectors", now per scope);
+  3. a vector with `field` `knockout_question` whose `expected` is a rule of scope `all` is allowed (for example a citizenship question that gets `us.citizenship.requirement`);
+  4. every vector whose `expected` is a knockout rule, run again with `field` `text`, produces no finding of any knockout rule. That test, over the committed vectors, is what keeps the knockout phrases from running on a description.
+- **Findings** have the shape of every finding (spec section 6.3): `pointer` `/knockout_questions/<i>/question`, `code` `compliance.<rule_id>`, offsets in UTF-16 code units of the question. Overlapping findings of different rules are all reported, so a US question about a disability gets the baseline `warn` and the `us` `block`. Ordering and the same-rule-same-place rule are those of section 4.
+- **The AI Job Architect** needs no change. Its proposal goes through the same check as job content, so a proposed knockout question gets the same findings (spec section 7.7).
+
 ## Considered options
 
 - **Triggers that enforce status transitions.** They would hold even for SQL written outside the module. Rejected: they duplicate the state machine in PL/pgSQL, the two copies would drift, and the property test checks one model. The constraints of section 1 catch the corruptions a trigger would, row by row, and the private writer catches the rest in review.
@@ -87,6 +104,9 @@ The spec's assumption is confirmed.
 - **Regular expressions for phrase rules.** More expressive. Rejected: patterns are harder to review for over-matching, need a new direct dependency, and the `{number}` token covers the one case the spec's vectors need.
 - **Diacritic folding for `pt-BR` only.** Rejected: one normalization path for every language is simpler, and folding never hides a match in `en-US`.
 - **A hand-maintained `rules_version` string.** Rejected: someone forgets to raise it. A content hash cannot be forgotten.
+- **A separate `knockout_rules.tsv` per pack.** Rejected: it duplicates the loader, the rule ID uniqueness check, and the pack inclusion rules for one attribute. A column on the same file keeps one list of rule IDs per pack.
+- **Reading `disqualifying_answer` to decide the severity.** Rejected (spec decision P9): both answers sort candidates by the characteristic, so the answer carries no information about lawfulness, and a rule that read it would pass the question written the other way round.
+- **Running every rule on knockout questions and adding question phrases to the same rules.** Rejected: a question phrase such as "are you pregnant" would then also run on descriptions, where it is not a statement of preference, and the false `block` has no override (spec decision P3).
 - **Per-language gateway purposes** (`job.architect.pt-BR`) to pick a fixture. Rejected: purposes are metering labels, and the fixture choice is a test concern.
 
 ## Consequences
@@ -95,5 +115,6 @@ The spec's assumption is confirmed.
 - A public read costs a system-scope slug lookup and a short read-only transaction. There is no throttling of public reads in this epic; responses are cheap, uniform and `no-store`.
 - Adding a language to the guardrail is adding files to the packs; the loader test refuses a language without vectors.
 - A guardrail rule change changes `rules_version`, and the approval of a job submitted under the old rules runs the new ones (spec §7.4).
+- Adding a knockout rule is adding a line to `job_rules.tsv` with scope `knockout_question`, its phrases, and a knockout vector in each language it has phrases in. No code changes. A rule file written before S2b still loads and keeps its meaning.
 - The fake provider grows one selection method; production behaviour is unchanged.
 - ATS-003 S4 does not depend on ATS-002 S5.

@@ -106,7 +106,9 @@ async function signInToPortal(app: AppDriver, account: E2eAccount): Promise<Port
   const { page } = app;
   const slug = account.organizationSlug;
   const owner = await OwnerApi.signIn(app.monitor.appOrigin, account);
-  const unitId = await owner.anyUnitId();
+  // A unit of its own, named to sort after the organization's own unit, so the candidates pages of
+  // the owner's default unit stay empty for the route shell scenarios.
+  const unitId = await owner.createUnit(`Workforce Privacy ${randomUUID().slice(0, 8)}`);
   const email = uniqueEmail(account, "candidate");
   await owner.createCandidate(unitId, {
     fullName: `Ada Candidate ${randomUUID().slice(0, 8)}`,
@@ -160,7 +162,8 @@ test.describe("Privacy portal consent", () => {
     // Test data through the staff API: a candidate in the app's locale, so the notices and the
     // app speak the same language. Creating them emails the privacy notice (the first email).
     const owner = await OwnerApi.signIn(app.monitor.appOrigin, account);
-    const unitId = await owner.anyUnitId();
+    // A unit of its own: the owner's default unit keeps no candidates (see `signInToPortal`).
+    const unitId = await owner.createUnit(`Workforce Privacy ${randomUUID().slice(0, 8)}`);
     const email = uniqueEmail(account, "candidate");
     const fullName = `Grace Candidate ${randomUUID().slice(0, 8)}`;
     await owner.createCandidate(unitId, { fullName, email, locale: app.locale });

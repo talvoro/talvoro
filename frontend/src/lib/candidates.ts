@@ -1,0 +1,204 @@
+/**
+ * Candidates, their privacy requests, and their AI evaluations through the generated client
+ * (consent, privacy, and AI audit spec §7.1, §7.5, §7.7, §9 S9). Candidates belong to one business
+ * unit and live under its path; React Query keeps them per unit.
+ *
+ * - The list follows `next_cursor` until the last page, newest first.
+ * - A candidate's privacy requests come from the unit's list (`candidates.manage`), which has no
+ *   candidate filter: the page keeps the candidate's own, in the API's order (overdue first).
+ * - A candidate's AI evaluations come from the AI audit log (`privacy.read`).
+ * - Resolving a review request refreshes the unit's requests and the organization's register.
+ * - Consent and privacy requests change on the candidate's side, in the portal, so these queries
+ *   are never fresh: every visit to a page asks the API again (`ALWAYS_STALE`), instead of showing
+ *   a consent or a request list up to 30 seconds old.
+ */
+import { type QueryClient, queryOptions } from "@tanstack/react-query";
+
+import { type ApiClient, type ApiError, apiClient } from "./api-client";
+import type { components } from "./api-types.gen";
+import { VALIDATION_FAILED_TYPE } from "./business-units";
+
+export type Candidate = components["schemas"]["CandidateBody"];
+export type CandidateLocale = components["schemas"]["CandidateLocale"];
+export type CreateCandidate = components["schemas"]["CreateCandidate"];
+export type ConsentState = components["schemas"]["ConsentStateBody"];
+export type PrivacyRequest = components["schemas"]["RequestEntry"];
+export type ReviewResolution = components["schemas"]["ReviewResolution"];
+export type AiAuditEntry = components["schemas"]["AiAuditLogEntry"];
+
+export const CANDIDATE_LOCALES: readonly CandidateLocale[] = ["en-US", "pt-BR"];
+export const REVIEW_RESOLUTIONS = [
+  "confirmed",
+  "changed",
+  "not_applicable",
+] as const satisfies readonly ReviewResolution[];
+
+/** The request kinds (spec §5.6), in the order the pages name them. */
+export const PRIVACY_REQUEST_KINDS = ["export", "erasure", "human_review", "dispute"] as const;
+export type PrivacyRequestKind = (typeof PRIVACY_REQUEST_KINDS)[number];
+
+/** The request statuses (spec §5.6). */
+export const PRIVACY_REQUEST_STATUSES = ["open", "scheduled", "completed", "rejected"] as const;
+export type PrivacyRequestStatus = (typeof PRIVACY_REQUEST_STATUSES)[number];
+
+/** The longest answer to a review request (spec §5.6). */
+export const RESPONSE_MAX_LENGTH = 4000;
+
+/** Overrides the app's 30-second freshness: see the module comment. */
+const ALWAYS_STALE = { staleTime: 0 } as const;
+
+export const CANDIDATES_QUERY_KEY = ["candidates"] as const;
+export const PRIVACY_REQUESTS_QUERY_KEY = ["privacy-requests"] as const;
+export const AI_AUDIT_QUERY_KEY = ["ai-audit-logs"] as const;
+
+/** One page of a list: the API's maximum (spec §7.1). */
+export const CANDIDATES_PAGE_SIZE = 100;
+
+/** Every page of a cursor-paginated list, following `next_cursor` until the last. */
+async function allPages<Item>(
+  fetchPage: (cursor: string | undefined) => Promise<{ items: Item[]; next_cursor?: string | null }>,
+): Promise<Item[]> {
+  const items: Item[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await fetchPage(cursor);
+    items.push(...page.items);
+    cursor = page.next_cursor ?? undefined;
+  } while (cursor);
+  return items;
+}
+
+/** `GET /v1/business-units/{bu}/candidates`: every page, newest first. */
+export function candidatesQueryOptions(businessUnitId: string, client: ApiClient = apiClient) {
+  return queryOptions({
+    queryKey: [...CANDIDATES_QUERY_KEY, businessUnitId, "list"],
+    ...ALWAYS_STALE,
+    queryFn: async ({ signal }) => ({
+      items: await allPages((cursor) =>
+        client.GET("/v1/business-units/{business_unit_id}/candidates", {
+          params: {
+            path: { business_unit_id: businessUnitId },
+            query: { limit: CANDIDATES_PAGE_SIZE, ...(cursor ? { cursor } : {}) },
+          },
+          signal,
+        }),
+      ),
+    }),
+  });
+}
+
+/** `GET /v1/business-units/{bu}/candidates/{candidate_id}`. */
+export function candidateQueryOptions(businessUnitId: string, candidateId: string, client: ApiClient = apiClient) {
+  return queryOptions({
+    queryKey: [...CANDIDATES_QUERY_KEY, businessUnitId, "candidate", candidateId],
+    ...ALWAYS_STALE,
+    queryFn: ({ signal }) =>
+      client.GET("/v1/business-units/{business_unit_id}/candidates/{candidate_id}", {
+        params: { path: { business_unit_id: businessUnitId, candidate_id: candidateId } },
+        signal,
+      }),
+  });
+}
+
+/** `POST /v1/business-units/{bu}/candidates`, then the unit's list is loaded again. */
+export async function createCandidate(
+  queryClient: QueryClient,
+  businessUnitId: string,
+  body: CreateCandidate,
+  client: ApiClient = apiClient,
+): Promise<Candidate> {
+  const candidate = await client.POST("/v1/business-units/{business_unit_id}/candidates", {
+    params: { path: { business_unit_id: businessUnitId } },
+    body,
+  });
+  queryClient.setQueryData(candidateQueryOptions(businessUnitId, candidate.id).queryKey, candidate);
+  await queryClient.invalidateQueries({ queryKey: [...CANDIDATES_QUERY_KEY, businessUnitId, "list"] });
+  return candidate;
+}
+
+/** `GET /v1/business-units/{bu}/privacy-requests`: the unit's requests, overdue first. */
+export function unitPrivacyRequestsQueryOptions(businessUnitId: string, client: ApiClient = apiClient) {
+  return queryOptions({
+    queryKey: [...PRIVACY_REQUESTS_QUERY_KEY, "unit", businessUnitId],
+    ...ALWAYS_STALE,
+    queryFn: ({ signal }) =>
+      client.GET("/v1/business-units/{business_unit_id}/privacy-requests", {
+        params: { path: { business_unit_id: businessUnitId } },
+        signal,
+      }),
+  });
+}
+
+/** `GET /v1/privacy-requests`: the organization's register, overdue first (`privacy.read`). */
+export function privacyRegisterQueryOptions(client: ApiClient = apiClient) {
+  return queryOptions({
+    queryKey: [...PRIVACY_REQUESTS_QUERY_KEY, "register"],
+    ...ALWAYS_STALE,
+    queryFn: ({ signal }) => client.GET("/v1/privacy-requests", { signal }),
+  });
+}
+
+/** `GET /v1/ai-audit-logs?candidate_id`: every page of one candidate's AI evaluations, newest first. */
+export function candidateAiAuditQueryOptions(
+  businessUnitId: string,
+  candidateId: string,
+  client: ApiClient = apiClient,
+) {
+  return queryOptions({
+    queryKey: [...AI_AUDIT_QUERY_KEY, businessUnitId, candidateId],
+    ...ALWAYS_STALE,
+    queryFn: async ({ signal }) => ({
+      items: await allPages((cursor) =>
+        client.GET("/v1/ai-audit-logs", {
+          params: {
+            query: {
+              candidate_id: candidateId,
+              business_unit_id: businessUnitId,
+              limit: CANDIDATES_PAGE_SIZE,
+              ...(cursor ? { cursor } : {}),
+            },
+          },
+          signal,
+        }),
+      ),
+    }),
+  });
+}
+
+/** Whether staff can resolve this request: an open human review or dispute (spec §7.5). */
+export function isResolvable(request: PrivacyRequest): boolean {
+  return request.status === "open" && (request.kind === "human_review" || request.kind === "dispute");
+}
+
+/**
+ * `POST /v1/business-units/{bu}/privacy-requests/{id}/resolve` (`candidates.manage` in the unit),
+ * then every list of requests is loaded again.
+ */
+export async function resolveReview(
+  queryClient: QueryClient,
+  request: Pick<PrivacyRequest, "id" | "business_unit_id">,
+  body: { resolution: ReviewResolution; response: string },
+  client: ApiClient = apiClient,
+): Promise<PrivacyRequest> {
+  const resolved = await client.POST("/v1/business-units/{business_unit_id}/privacy-requests/{id}/resolve", {
+    params: { path: { business_unit_id: request.business_unit_id, id: request.id } },
+    body,
+  });
+  await queryClient.invalidateQueries({ queryKey: PRIVACY_REQUESTS_QUERY_KEY });
+  return resolved;
+}
+
+/** The fields of the create form that a `422` can point at. */
+export const CANDIDATE_FIELDS = ["full_name", "email", "phone", "locale"] as const;
+export type CandidateField = (typeof CANDIDATE_FIELDS)[number];
+
+/** The form field and the code of each error of a `422 validation-failed` answer to a create. */
+export function candidateFieldErrors(error: ApiError): { field: CandidateField; code: string | undefined }[] {
+  if (error.type !== VALIDATION_FAILED_TYPE) {
+    return [];
+  }
+  return (error.errors ?? []).flatMap(({ pointer, code }) => {
+    const field = CANDIDATE_FIELDS.find((name) => pointer === `/${name}`);
+    return field ? [{ field, code }] : [];
+  });
+}

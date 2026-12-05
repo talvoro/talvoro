@@ -21,6 +21,7 @@ mod br;
 mod currencies;
 mod eu;
 mod generic;
+pub mod job_rules;
 pub mod privacy;
 mod tax_id;
 #[cfg(test)]
@@ -28,6 +29,9 @@ mod test_support;
 mod us;
 
 pub use currencies::Currency;
+pub use job_rules::{
+    JobRule, JobRuleFiles, PackJobRules, PayTransparencyRule, RangeRequired, RuleCategory, Severity,
+};
 pub use privacy::{
     Notice, NoticeKind, NoticeLocale, NoticeValues, Notices, PrivacyProfile, Purpose,
     RetentionRule, RightsDeadlines,
@@ -177,6 +181,18 @@ pub trait CountryPack: Send + Sync {
         &[]
     }
 
+    /// The legal guardrail's committed files of the pack (job requisitions spec §6.3, ADR 0005
+    /// §4).
+    fn job_rule_files(&self) -> &'static JobRuleFiles;
+
+    /// The pack's own guardrail rules and phrases, parsed once. The generic pack's are the
+    /// baseline every job is also checked against ([`CountryPackRegistry::baseline_job_rules`]).
+    fn job_rules(&self) -> &'static PackJobRules;
+
+    /// The pay transparency rule of a job in `country` (job requisitions spec §6.2). A rule that
+    /// asks for nothing for a country this pack does not cover.
+    fn pay_transparency(&self, country: CountryCode) -> PayTransparencyRule;
+
     /// The kind of tax ID an organization (a business unit) has in `country`, if any.
     fn organization_tax_id_kind(&self, country: CountryCode) -> Option<TaxIdKind> {
         self.tax_id_kinds(country)
@@ -231,6 +247,25 @@ impl CountryPackRegistry {
             .binary_search(&code)
             .is_ok()
             .then_some(country)
+    }
+
+    /// The baseline guardrail rules every job is checked against: the generic pack's.
+    pub fn baseline_job_rules() -> &'static PackJobRules {
+        generic::baseline_job_rules()
+    }
+
+    /// The pay transparency rule of `country`, from its pack.
+    pub fn pay_transparency(country: CountryCode) -> PayTransparencyRule {
+        Self::for_country(country).pay_transparency(country)
+    }
+
+    /// The version of the guardrail rule set of this build (ADR 0005 §4): `jr1-` and 16
+    /// hexadecimal characters of a hash over the matcher's version and every pack's rule,
+    /// phrase, and data files. Computed once per process.
+    pub fn rules_version() -> &'static str {
+        static VERSION: LazyLock<String> =
+            LazyLock::new(|| job_rules::rules_version(CountryPackRegistry::packs()));
+        &VERSION
     }
 
     /// Validates a tax ID with the pack of `country`.
