@@ -180,3 +180,18 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Keyset cursor**: a page position given by the last row's sort key (`stage_entered_at`, `id`), so a page at any depth reads only its own rows.
 - **Live board event**: an IDs-only notice that a committed change touched a job's board, after which each open board refetches what it shows.
 - **Volume run**: the shared scheduled and on-demand load test (`ats-load`) that runs each epic's scenarios on a seeded dataset and compares them with their p95 budgets; for the pipeline board, 120,000 applications on one job. A green run is a release criterion.
+
+## Messaging and screening
+
+- **Messaging channel**: a way to exchange messages with a candidate outside Talvoro: WhatsApp, SMS, or email with an answer page.
+- **Channel account**: an organization's account at a messaging provider, with its sender and encrypted secrets.
+- **Screening session**: one asynchronous screening of one application over one channel, from the opening message to `completed`, `opted_out`, or `expired`.
+- **Screening question**: a question the hiring team wrote for a job's screening, with the criteria a good answer meets and an optional follow-up.
+- **Turn**: one prompt of a screening session and the candidate's reply to it.
+- **AI review choice**: the candidate's reply, in the session, that lets AI transcribe and score their answers, or keeps the session to human review.
+- **Follow-up**: the one extra prompt sent when an answer is too vague; at most one per question.
+- **Answer score**: the share of a question's criteria an answer meets, with the quotes that show it.
+- **Service window**: the 24 hours after a candidate's last WhatsApp message during which a business may send free-form messages; outside it, only an approved template.
+- **Message template (HSM)**: a WhatsApp message whose text Meta approved in advance, the only kind a business may send outside the service window.
+- **Suppression**: the record that an address opted out of a channel; nothing is sent to it again.
+- **Channel inspector**: the local stand-in for the messaging providers used by tests.
