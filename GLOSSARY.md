@@ -188,7 +188,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Screening session**: one asynchronous screening of one application over one channel, from the opening message to `completed`, `opted_out`, or `expired`.
 - **Screening question**: a question the hiring team wrote for a job's screening, with the criteria a good answer meets and an optional follow-up.
 - **Turn**: one prompt of a screening session and the candidate's reply to it.
-- **AI review choice**: the candidate's choice, in the session, that lets AI transcribe and score their answers or keeps the session to human review: the digit `1` or `2` in a WhatsApp chat, or the choice on the session's page (email and SMS). No other reply is a choice, and an SMS reply never grants AI review.
+- **AI review choice**: the candidate's choice, in the session, that lets AI transcribe and score their answers or keeps the session to human review: the digit `1` or `2` in a WhatsApp chat, as a button of the opening or a reply to it, or the choice on the session's page (email and SMS). No other reply is a choice, and an SMS reply never grants AI review.
 - **Follow-up**: the one extra prompt sent when an answer is too vague; at most one per question.
 - **Answer score**: the share of a question's criteria an answer meets, with the quotes that show it.
 - **Service window**: the 24 hours after a candidate's last WhatsApp message during which a business may send free-form messages; outside it, only an approved template.
