@@ -2,6 +2,7 @@
 
 use ats_core::auth::permissions::OrgPermission;
 use ats_core::ids::CandidateId;
+use ats_core::portal::PortalAccess;
 use ats_core::privacy::audit::TraceId;
 use ats_core::privacy::erasure::{ErasureReceipt, Requester};
 use ats_core::privacy::registry::{CandidateRef, PrivacyError};
@@ -117,6 +118,7 @@ pub async fn portal_erasure(
     ApiJson(request): ApiJson<ErasureRequest>,
 ) -> Result<Json<ErasureBody>, ApiError> {
     confirmed(&request)?;
+    let mut tx = ctx.tenant_tx(PortalAccess::Write).await?;
     let now = state.clock.now();
     let principal = &ctx.principal;
     if principal
@@ -126,7 +128,6 @@ pub async fn portal_erasure(
     {
         return Err(ApiError::RecentSignInRequired);
     }
-    let mut tx = ctx.tenant_tx().await?;
     let receipt = state
         .erasure
         .erase(

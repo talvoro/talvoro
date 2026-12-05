@@ -91,13 +91,15 @@ FROM business_units
 WHERE /*tenant*/organization_id = $1 AND id = $2"
 );
 
+// Retention updates hold this lock while waiting for candidates. Key-share locks for
+// references to the unit (such as portal audit rows) must be able to proceed.
 const GET_FOR_UPDATE: &str = concat!(
     "SELECT ",
     columns!(),
     "
 FROM business_units
 WHERE /*tenant*/organization_id = $1 AND id = $2
-FOR UPDATE"
+FOR NO KEY UPDATE"
 );
 
 const INSERT: &str = "\

@@ -7,7 +7,7 @@
 //! reaches a portal handler, whatever cookies the browser holds.
 
 use ats_core::auth::sessions::SessionToken;
-use ats_core::portal::{self, PortalPrincipal};
+use ats_core::portal::{self, PortalAccess, PortalPrincipal};
 use ats_core::tenancy::TenantTx;
 use axum::extract::FromRequestParts;
 use axum::http::header::{AUTHORIZATION, COOKIE};
@@ -61,9 +61,12 @@ pub struct PortalContext {
 }
 
 impl PortalContext {
-    /// A transaction bound to the session's organization.
-    pub async fn tenant_tx(&self) -> Result<TenantTx, ApiError> {
-        Ok(TenantTx::begin(&self.pool, self.principal.scope()).await?)
+    /// A tenant transaction that revalidates the session and holds the candidate lock.
+    pub async fn tenant_tx(&self, access: PortalAccess) -> Result<TenantTx, ApiError> {
+        self.principal
+            .begin(&self.pool, access)
+            .await?
+            .ok_or(ApiError::Unauthenticated)
     }
 }
 
@@ -93,7 +96,8 @@ pub async fn optional_portal_session(
     let Some(token) = portal_token(headers) else {
         return Ok(None);
     };
-    let principal = portal::sessions::authenticate(&state.pool, &token, state.clock.now()).await?;
+    let principal =
+        portal::sessions::authenticate(&state.pool, &token, state.clock.as_ref()).await?;
     Ok(principal.map(|principal| PortalContext {
         principal,
         pool: state.pool.clone(),

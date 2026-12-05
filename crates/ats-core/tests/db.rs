@@ -2,6 +2,7 @@
 //!
 //! Every test gets its own empty database from `TEST_DATABASE_URL` (or `DATABASE_URL`).
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use ats_core::config::{ConfigError, DatabaseSettings};
@@ -82,6 +83,93 @@ async fn migrate_applies_every_migration_and_enables_vector() {
         again.applied.is_empty(),
         "a migrated database has nothing to apply"
     );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn migrating_existing_portal_credentials_binds_them_to_the_current_email() {
+    use ats_core::ai::clock::ManualClock;
+    use ats_core::auth::{link_token::LinkToken, sessions::SessionToken};
+    use ats_core::ids::UserId;
+    use ats_core::portal;
+    use ats_core::testing;
+    use sqlx::migrate::Migrator;
+
+    let test_db = TestDatabase::create().await;
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    let previous = Migrator {
+        migrations: Cow::Owned(
+            db::MIGRATOR
+                .iter()
+                .filter(|migration| migration.version <= 20261211000000)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    previous.run(&pool).await.unwrap();
+
+    let now = "2026-12-12T10:00:00Z".parse().unwrap();
+    let (org, unit) = testing::create_organization(&pool, "portal-migration").await;
+    let candidate = testing::insert_candidate(
+        &pool,
+        org,
+        unit,
+        UserId::new(),
+        "Ana Example",
+        "ana@example.com",
+        now,
+    )
+    .await;
+    let link = LinkToken::generate();
+    let session = SessionToken::generate();
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL talvoro.system_access = 'on'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO portal_links (id, organization_id, business_unit_id, candidate_id,
+             token_sha256, message_id, created_at, expires_at)
+         VALUES (gen_random_uuid(), $1, $2, $3, $4, 'link@example.com',
+             '2026-12-12T09:59:00Z', '2026-12-13T09:59:00Z')",
+    )
+    .bind(org.as_uuid())
+    .bind(unit.as_uuid())
+    .bind(candidate.as_uuid())
+    .bind(&link.hash()[..])
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO portal_sessions (id, organization_id, business_unit_id, candidate_id,
+             token_sha256, evidence_message_id, created_at, last_seen_at, idle_expires_at,
+             absolute_expires_at)
+         VALUES (gen_random_uuid(), $1, $2, $3, $4, 'session@example.com',
+             '2026-12-12T09:59:00Z', '2026-12-12T09:59:00Z', '2026-12-12T10:29:00Z',
+             '2026-12-12T11:59:00Z')",
+    )
+    .bind(org.as_uuid())
+    .bind(unit.as_uuid())
+    .bind(candidate.as_uuid())
+    .bind(&session.hash()[..])
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    db::migrate(&pool).await.unwrap();
+    let clock = ManualClock::new(now);
+    let principal = portal::sessions::authenticate(&pool, &session, &clock)
+        .await
+        .unwrap()
+        .expect("the existing session remains valid");
+    assert_eq!(principal.candidate_id, candidate);
+    let opened = portal::links::redeem(&pool, &link, &clock, None)
+        .await
+        .unwrap();
+    assert_eq!(opened.principal.candidate_id, candidate);
     pool.close().await;
 }
 

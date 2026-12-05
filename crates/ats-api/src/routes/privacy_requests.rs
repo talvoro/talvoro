@@ -3,6 +3,7 @@
 use ats_core::auth::permissions::{OrgPermission, UnitPermission};
 use ats_core::email::OutboundEmail;
 use ats_core::ids::{AiAuditEntryId, BusinessUnitId};
+use ats_core::portal::PortalAccess;
 use ats_core::portal::emails::{self, ReviewNotification};
 use ats_core::privacy::audit::{Actor, AuditEvent, TraceId};
 use ats_core::privacy::requests::{
@@ -270,7 +271,7 @@ pub async fn create_portal_request(
     let unit = ctx.principal.business_unit_id;
     let candidate_id = ctx.principal.candidate_id;
     let evaluation = input.ai_audit_entry_id.map(AiAuditEntryId::from_uuid);
-    let mut tx = ctx.tenant_tx().await?;
+    let mut tx = ctx.tenant_tx(PortalAccess::Write).await?;
     let candidate = repo::candidates::get_for_update(&mut tx, unit, candidate_id)
         .await?
         .filter(|candidate| !candidate.is_anonymized())
@@ -355,7 +356,7 @@ pub async fn get_portal_request(
     ctx: PortalContext,
     Path(raw_id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let mut tx = ctx.tenant_tx().await?;
+    let mut tx = ctx.tenant_tx(PortalAccess::Read).await?;
     let mut request = store::find(
         &mut tx,
         ctx.principal.business_unit_id,

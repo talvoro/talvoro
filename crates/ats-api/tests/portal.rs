@@ -131,7 +131,7 @@ async fn a_link_arrives_by_its_message_id_and_opens_one_session_once() {
 
     // Single use.
     let again = redeem(&app.router, &token).await;
-    common::team::assert_problem(&again, 400, "invalid-token");
+    common::team::assert_problem(&again, 401, "invalid-token");
 
     // `portal.signed_in` names the candidate and the session only.
     let trail = testing::snapshot(&app.pool, "audit_logs").await;
@@ -254,7 +254,7 @@ async fn links_last_24_hours_and_sessions_follow_the_clock() {
     request_link(&app, "acme", &email, &next_peer()).await;
     let expired = last_token(&sender, "acme");
     app.clock.advance(Duration::from_secs(24 * 3600));
-    common::team::assert_problem(&redeem(&app.router, &expired).await, 400, "invalid-token");
+    common::team::assert_problem(&redeem(&app.router, &expired).await, 401, "invalid-token");
 
     // 30 minutes without use end a session; use extends it.
     request_link(&app, "acme", &email, &next_peer()).await;
@@ -287,6 +287,96 @@ async fn links_last_24_hours_and_sessions_follow_the_clock() {
     }
     app.clock.advance(Duration::from_secs(5 * 60));
     assert_eq!(me(cookie.clone()).await, 401);
+}
+
+#[test]
+fn correcting_the_email_revokes_both_credentials_even_if_the_address_returns() {
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestRunner};
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (sender, app, acme) = runtime.block_on(async {
+        let sender = Arc::new(RecordingEmailSender::new());
+        let app = AuthApp::with_email(sender.clone()).await;
+        let acme = org(&app, "acme").await;
+        (sender, app, acme)
+    });
+    let mut runner = TestRunner::new(Config {
+        cases: 8,
+        failure_persistence: None,
+        ..Default::default()
+    });
+    runner
+        .run(
+            &proptest::collection::vec(any::<u16>(), 1..=3),
+            |suffixes| {
+                runtime.block_on(assert_email_corrections(&app, &acme, &sender, &suffixes));
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
+async fn assert_email_corrections(
+    app: &AuthApp,
+    acme: &Org,
+    sender: &RecordingEmailSender,
+    suffixes: &[u16],
+) {
+    let original = unique_email("original");
+    let id = candidate(app, acme, acme.unit, &original).await;
+    let notice = last_token(sender, "acme");
+    let opened = redeem(&app.router, &notice).await;
+    assert_eq!(opened.status, 200, "{}", opened.text);
+    let cookie = opened.portal_cookie();
+    assert_eq!(
+        request_link(app, "acme", &original, &next_peer())
+            .await
+            .status,
+        202
+    );
+    let unused = last_token(sender, "acme");
+
+    let path = format!("/v1/business-units/{}/candidates/{id}", acme.unit);
+    let unchanged = common::call(
+        &app.router,
+        "PATCH",
+        &path,
+        &acme.owner_token,
+        Some(json!({ "email": original.to_uppercase(), "full_name": "Ana Example" })),
+    )
+    .await;
+    assert_eq!(unchanged.status, 200, "{}", unchanged.text);
+    let me = portal_call(&app.router, "GET", "/v1/portal/me", &cookie, None).await;
+    assert_eq!(me.status, 200, "{}", me.text);
+
+    let corrected = suffixes
+        .iter()
+        .enumerate()
+        .map(|(i, suffix)| unique_email(&format!("corrected-{i}-{suffix}")));
+    for email in corrected.chain([original]) {
+        let changed = common::call(
+            &app.router,
+            "PATCH",
+            &path,
+            &acme.owner_token,
+            Some(json!({ "email": email })),
+        )
+        .await;
+        assert_eq!(changed.status, 200, "{}", changed.text);
+        let me = portal_call(&app.router, "GET", "/v1/portal/me", &cookie, None).await;
+        common::team::assert_problem(&me, 401, "unauthenticated");
+        let refused = redeem(&app.router, &unused).await;
+        common::team::assert_problem(&refused, 401, "invalid-token");
+
+        assert_eq!(
+            request_link(app, "acme", &email, &next_peer()).await.status,
+            202
+        );
+        let fresh = redeem(&app.router, &last_token(sender, "acme")).await;
+        assert_eq!(fresh.status, 200, "{}", fresh.text);
+        assert_eq!(fresh.json()["candidate"]["email"], email.as_str());
+    }
 }
 
 #[tokio::test]
@@ -326,7 +416,7 @@ async fn two_concurrent_redemptions_of_one_token_open_exactly_one_session() {
         statuses.push(racer.await.unwrap());
     }
     statuses.sort_unstable();
-    assert_eq!(statuses, [200, 400]);
+    assert_eq!(statuses, [200, 401]);
     let sessions = testing::snapshot(&app.pool, "portal_sessions").await;
     assert_eq!(
         sessions.iter().filter(|row| row.contains(&id)).count(),

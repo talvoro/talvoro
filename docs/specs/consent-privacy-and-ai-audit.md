@@ -68,7 +68,7 @@ Everything in §4 of the shared core spec and §4 of the multi-tenant spec appli
 | `recent-sign-in-required` | 403 | A portal erasure request comes from a portal session created more than 15 minutes ago. |
 | `candidate-anonymized` | 410 | A write or a portal sign-in targets an anonymized candidate. |
 
-- **Existing types reused:** `unauthenticated` (portal session missing or expired), `invalid-token` (magic link unknown, expired, or used), `csrf-rejected` (every unsafe portal request without a matching `Origin`), `rate-limited`, `conflict`, `forbidden`, `not-found`, `enterprise-feature`.
+- **Existing types reused:** `unauthenticated` (portal session missing or expired), `invalid-token` (magic link unknown, expired, used, or revoked by an email correction), `csrf-rejected` (every unsafe portal request without a matching `Origin`), `rate-limited`, `conflict`, `forbidden`, `not-found`, `enterprise-feature`.
 
 ## 5. Data model
 
@@ -197,8 +197,8 @@ Erasure deletes the candidate's payloads. The chained rows stay unchanged and st
 
 Tokens are stored as ADR 0003 stores invitation and session tokens (32 random bytes, SHA-256 only, looked up by indexed equality). Both tables are under row-level security; expired rows are deleted by the existing purge job (ADR 0004 §6). Product rules are in §7.3.
 
-- **`portal_links`**: `id`, `organization_id`, `business_unit_id`, `candidate_id`, `token_sha256` (unique), `message_id` (the Message-ID Talvoro generated for the email), `created_at`, `expires_at` (24 hours), `used_at`.
-- **`portal_sessions`**: `id`, `organization_id`, `business_unit_id`, `candidate_id`, `token_sha256` (unique), `evidence_message_id` (copied from the link), `created_at`, `idle_expires_at`, `absolute_expires_at`. The idle expiry is extended at most once per minute, as for staff sessions.
+- **`portal_links`**: `id`, `organization_id`, `business_unit_id`, `candidate_id`, `token_sha256` (unique), `email_sha256`, `message_id` (the Message-ID Talvoro generated for the email), `created_at`, `expires_at` (24 hours), `used_at`.
+- **`portal_sessions`**: `id`, `organization_id`, `business_unit_id`, `candidate_id`, `token_sha256` (unique), `email_sha256`, `evidence_message_id` (copied from the link), `created_at`, `idle_expires_at`, `absolute_expires_at`. The idle expiry is extended at most once per minute, as for staff sessions.
 
 ### 5.7.1 `object_deletions` (CE, S7)
 
@@ -317,7 +317,7 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
 | Operation | Request | Success | Errors |
 | :--- | :--- | :--- | :--- |
 | `POST /v1/portal/links` | `{ organization_slug, email }` | `202`, always the same body | `403 csrf-rejected`, `422`, `429 rate-limited` (per IP) |
-| `POST /v1/portal/sessions` | `{ token }` | `200 PortalMe`, `Set-Cookie: __Host-talvoro_portal` | `400 invalid-token`, `403 csrf-rejected`, `410 candidate-anonymized` |
+| `POST /v1/portal/sessions` | `{ token }` | `200 PortalMe`, `Set-Cookie: __Host-talvoro_portal` | `401 invalid-token`, `403 csrf-rejected`, `410 candidate-anonymized` |
 | `DELETE /v1/portal/sessions/current` | — | `204`, cookie cleared | `403 csrf-rejected` |
 | `GET /v1/portal/me` | — | `200 PortalMe` | `401 unauthenticated` |
 
@@ -328,6 +328,7 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
   - only the per-IP limit (`429`), `Origin` (`403`), and a malformed body (`422`) answer differently, and none depends on the account;
   - no log line, metric label, or `audit_logs` row written on this path names the email; a `portal.link_sent` row is written per candidate actually emailed, with the candidate ID only.
 - **Privacy notice email.** Creating a candidate sends the privacy notice with a link, the same way.
+- **Email binding.** A link and its session store the SHA-256 digest of the email at issue. Correcting that email ends all of the candidate's links and sessions in the same transaction. Returning to an earlier address does not restore those credentials.
 - **Single use.** Redeeming a link marks it used in one statement, so two requests with the same token at the same moment open at most one session (ADR 0004 §6).
 - **Principal.** A portal request is authenticated by `PortalContext`, which reads only the `__Host-talvoro_portal` cookie and refuses a request that carries a Bearer key; `ats-core` mints its tenant scope from the session, as for staff. Every `/v1/portal/*` route takes `PortalContext`, and no other route does. Portal repository functions filter on the organization, the business unit, and the candidate.
 - **Evidence.** Each link email has a Message-ID that Talvoro generates and stores on the link; the session copies it, and each consent the session writes stores it as `evidence_message_id`.

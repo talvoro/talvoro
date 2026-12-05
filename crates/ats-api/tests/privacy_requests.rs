@@ -12,7 +12,7 @@ use ats_core::privacy::audit::Actor;
 use ats_core::privacy::consents::ConsentAction;
 use ats_core::testing;
 use ats_core::testing::ai_feature::{self, ScoreOutcome, ScoringFeature, append_consent};
-use common::portal::{PORTAL_COOKIE, create_candidate, portal_call};
+use common::portal::{PORTAL_COOKIE, correct_email_during, create_candidate, portal_call};
 use common::team::{MailpitSender, Org, assert_problem, org};
 use common::{AuthApp, ORIGIN, PEER, call, from_peer, send, start_time};
 use proptest::prelude::*;
@@ -381,6 +381,34 @@ async fn both_exports_include_every_section_and_record_a_completed_request() {
             .count(),
         2
     );
+}
+
+#[tokio::test]
+async fn an_export_waiting_on_a_candidate_cannot_outlast_an_email_correction() {
+    let app = AuthApp::new().await;
+    let org = org(&app, "export-corrected").await;
+    let id = candidate(&app, &org, "BR", "previous@example.com").await;
+    let cookie = portal_session(&app, &org, id).await;
+    let rejected = correct_email_during(
+        &app,
+        &org,
+        id,
+        "corrected@example.com",
+        portal_call(&app.router, "GET", "/v1/portal/export", &cookie, None),
+    )
+    .await;
+    assert_problem(&rejected, 401, "unauthenticated");
+
+    let register = call(
+        &app.router,
+        "GET",
+        "/v1/privacy-requests?kind=export",
+        &org.owner_token,
+        None,
+    )
+    .await;
+    assert_eq!(register.status, 200, "{}", register.text);
+    assert_eq!(register.json()["items"], json!([]));
 }
 
 /// `GET /v1/portal/export` writes a register row and an audit row, so a browser request from

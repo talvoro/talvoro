@@ -334,8 +334,8 @@ test.describe("Privacy portal consent", () => {
 
     // AC 1: the link works once. Opened again, it is refused and the page says so, with the
     // request form.
-    app.monitor.expectErrorResponse({ url: sessionsUrl, status: 400 });
-    expect(await answerTo(page, "POST", sessionsUrl, () => page.goto(link.toString()).then(() => undefined))).toBe(400);
+    app.monitor.expectErrorResponse({ url: sessionsUrl, status: 401 });
+    expect(await answerTo(page, "POST", sessionsUrl, () => page.goto(link.toString()).then(() => undefined))).toBe(401);
     const invalid = page.getByTestId("privacy-invalid-link");
     await expect(invalid).toContainText(app.t("privacy.request.invalidLinkTitle"));
     await expect(invalid).toContainText(app.t("privacy.request.invalidLinkDescription"));

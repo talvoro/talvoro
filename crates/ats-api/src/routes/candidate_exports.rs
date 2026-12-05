@@ -2,6 +2,7 @@
 
 use ats_core::auth::permissions::OrgPermission;
 use ats_core::ids::CandidateId;
+use ats_core::portal::PortalAccess;
 use ats_core::privacy::audit::{Actor, TraceId};
 use ats_core::privacy::registry::{self, CandidateRef, PrivacyError};
 use ats_core::privacy::requests::RequestedBy;
@@ -171,7 +172,7 @@ pub async fn portal_export(
     if cross_site_read(&headers, state.auth.public_origin.as_deref()) {
         return Err(ApiError::CsrfRejected);
     }
-    let mut tx = ctx.tenant_tx().await?;
+    let mut tx = ctx.tenant_tx(PortalAccess::Write).await?;
     let document = registry::export(
         &mut tx,
         &CandidateRef {
