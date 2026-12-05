@@ -1,0 +1,596 @@
+# Bidirectional Self-Scheduling with Google Calendar and Microsoft 365, and Round-Robin Interviewer Pools
+
+- **Status:** Draft (revision 1). Slices S1 to S6 are ready to file once this spec is merged. S1 builds on the guarded `TenantTx` of ADR 0007 §1 (ATS-001 S8a1), not on `main` yet. S3 builds on ATS-004 S1 (`applications`) and S2 (the transactional enqueue and the claim pattern of ADR 0008 §2); S4 builds on ATS-008 S1a and S1b (the `MessagingChannel` trait, channel accounts, suppressions); S5 builds on ATS-004 S4 (the application drawer). None of them is on `main` yet (§11.4). The slices build on the architecture decisions A1 to A6 (§11.2), which the CTO answers in an ADR before S1's own code starts; S2's solver waits only for A3.
+- **Edition:** Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`) for every requirement (§8). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
+- **Epic:** ATS-012. Depends on ATS-004 (`docs/specs/pipeline-and-scorecards.md`, ADR 0008: applications, the application drawer, the claim pattern of queued sends), ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADR 0004: candidates, erasure, export, `audit_logs`), ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003: tenancy, roles, encrypted third-party secrets, Country Packs), and ATS-000 (`docs/specs/shared-core-infrastructure.md`: email, the Underway worker). S4 uses ATS-008's messaging channels (`docs/specs/async-messaging-screening.md`).
+
+## 1. Why
+
+Scheduling an interview is the slowest step of most hiring processes. A recruiter emails a candidate three times, asks two interviewers when they are free, finds that one of them took the slot in the meantime, and starts again. Every round costs a day, and good candidates accept other offers in the meantime.
+
+Talvoro removes the ping-pong:
+
+- each interviewer connects their **Google Calendar or Microsoft 365** calendar once and sets their **working hours**, a **buffer** between interviews (15 minutes by default), and a **daily cap** (3 interviews a day by default);
+- the recruiter sends the candidate a **scheduling link**; the candidate picks a time from slots that Talvoro computes **at that moment** from the interviewers' real free/busy times, in the candidate's own time zone;
+- when the link names a **pool** of interviewers, Talvoro chooses one fairly, by **round robin** or by **least busy**;
+- the booking writes the event to the interviewer's calendar with a **native video meeting** (Google Meet or Microsoft Teams) and the candidate as an attendee;
+- **no interviewer is ever double-booked** by Talvoro, even when two candidates click the same slot in the same millisecond: one gets the slot, the other gets a clear "this time was just taken" and fresh slots;
+- the candidate gets **reminders 24 hours and 1 hour before** the interview on the channel they chose: email, or WhatsApp or SMS where the Country Pack and the organization's channels allow it.
+
+## 2. Scope
+
+The epic's acceptance criteria (the epics pack) and nothing more. Anything beyond them is in §12, Phase 2.
+
+1. **Tables (CE).** `calendar_connections` with encrypted refresh tokens (§5.2), `scheduling_links` (§5.5), and `scheduled_events` (§5.6), plus the tables these need: `scheduling_preferences` (working hours, buffer, cap, §5.1), `interviewer_pools` and `interviewer_pool_members` (§5.3, §5.4), and `scheduled_event_reminders` (§5.7).
+2. **Google Calendar and Microsoft 365 (CE).** A pluggable `CalendarProvider` trait with a Google Calendar adapter and a Microsoft 365 (Microsoft Graph) adapter: OAuth 2.0 connection, free/busy read at the moment of use, and event creation, update, and deletion with a Google Meet or Microsoft Teams meeting; a deterministic in-repo fake and a local mock server of both providers for tests (§7.2).
+3. **The availability solver (CE).** A pure function that honours each interviewer's working hours in their own time zone, the buffer (default 15 minutes), the daily cap (default 3 a day), and their busy intervals, across the candidate's and interviewers' time zones and daylight saving time transitions (§6).
+4. **Interviewer allocation and zero double-booking (CE).** `round_robin` and `least_busy` allocation over a pool, and a booking transaction serialized per interviewer by `pg_advisory_xact_lock`, so that of two concurrent bookings of the same slot exactly one succeeds (`200`) and the other gets `409` (§7.6).
+5. **Reminders (CE).** Automated reminders 24 hours and 1 hour before the interview, to the candidate on their preferred channel and to the interviewer by email (§7.8).
+6. **Frontend (CE).** The calendar and availability settings, interviewer pools, scheduling from the application drawer, and the public booking page, in `en-US` and `pt-BR`, Light and Dark.
+7. **Verification (CE).** A `proptest` proving zero overlap with busy intervals plus buffers and the daily cap; a sweep-line versus brute-force differential test across daylight saving time transitions; Playwright E2E proving that two concurrent bookings of one slot return one `200 OK` and one `409 Conflict` (§10).
+
+## 3. Out of scope
+
+- **Panel interviews** (several interviewers in one meeting at a time when all are free): one booking has one interviewer in v1 (§12).
+- **Changes made in the provider's calendar to a booked event** (the interviewer moves or deletes it in Google Calendar): Talvoro is the source of truth for its bookings and reads free/busy live, so a change there is seen as busy time for later bookings, but it does not change the booking (§12, push notifications).
+- **Moving the application.** Booking, cancelling, or holding an interview never moves an application (pipeline spec P3).
+- **Scorecard panels.** An interviewer chosen by a pool is not added to the stage's scorecard panel automatically; a person sets panels (§12).
+- **In-person and phone interviews**, other video providers (Zoom), and other calendar providers (CalDAV, iCloud).
+- **ICS attachments** in Talvoro's emails: the candidate receives the provider's own invitation as an attendee (P7).
+- Everything listed in §12 (Phase 2).
+
+## 4. Conventions for every slice
+
+Everything in §4 of the shared core spec, the multi-tenant spec, the consent and privacy spec, and the pipeline spec applies: typed configuration, no PII in logs, the injectable clock, no `sleep`, tenant-owned tables under forced row-level security with the schema test, `TenantTx` only through `AuthContext`, the cross-tenant proptest extended in every slice that adds a tenant table or an operation, `404` for another organization's IDs, `403` inside the caller's organization, the lock order of ADR 0008 §3 with the candidate row first for every write of a candidate's data, and the guarded `TenantTx` of ADR 0007 §1 for every write. In addition:
+
+- **Typed IDs.** `CalendarConnectionId`, `InterviewerPoolId`, `SchedulingLinkId`, `ScheduledEventId`, and `ScheduledEventReminderId` are distinct newtypes over UUID.
+- **Who owns what.** Scheduling preferences and calendar connections belong to a **user** (organization-scoped, under `/v1/me/…`). Pools, scheduling links, and scheduled events belong to a **business unit** and live under `/v1/business-units/{business_unit_id}/…` (`…` below). A link and its events belong to the unit of their application.
+- **Instants and time zones.** Every stored time is a `timestamptz` instant. Wall-clock times (working hours) are stored with an IANA time zone name and converted by `ats_core::scheduling::tz` only, through `jiff` with the time zone database pinned by A3, never by a fixed UTC offset. The API sends instants in RFC 3339 with `Z`; pages format them with `Intl` in the viewer's zone.
+- **Provider calls are never made under a lock or inside a transaction.** Free/busy reads happen before the booking transaction; event writes and reminders are queued and sent by jobs with the guard, claim, send, and fenced result write of ADR 0008 §2.
+- **Secrets.** OAuth refresh tokens are encrypted with AES-256-GCM under `SECRETS_ENCRYPTION_KEYS`, bound to the organization, table, and column (ADR 0003 §6, `ats_core::secrets`); access tokens are never stored (A1). No token, authorization code, or PKCE verifier appears in a log, a response, an export, an `audit_logs` row, or a job payload.
+- **Candidate-facing text lives in the Country Packs.** The invitation, confirmation, change, cancellation, and reminder messages, and the text of the reminder channel choice, are templates in `crates/ats-core/src/country_packs/<pack>/scheduling/`, in `en-US` and `pt-BR` (`CLAUDE.md` §1), with the placeholders of §7.9 only. The interview title written by staff is sent as written.
+- **Staff free text** (pool names, interview titles) and **candidate data** (names, addresses, time zones) never appear in logs, metric labels, Problem Details, `audit_logs` details, provider error logs, or job payloads.
+- **JSON columns** (`weekly_hours`, `attendee_snapshot`) are typed in Rust, with `#[serde(default)]` on every optional member (REL-02) and unknown members rejected on write.
+- **Problem types added by this epic** (RFC 7807, as in shared core §5.3):
+
+| Type slug | Status | When |
+| :--- | :--- | :--- |
+| `slot-unavailable` | 409 | The chosen start is no longer free for any eligible interviewer of the link (another booking took it, or the calendar changed). The body carries no interviewer data. |
+| `link-already-booked` | 409 | A booking on a link that already has a `confirmed` event. |
+| `scheduling-change-closed` | 409 | A reschedule or a cancel at or after the event's start, or a reschedule beyond the limit of P9. |
+| `calendar-not-connected` | 409 | A scheduling link for a single interviewer, or a pool, with no eligible interviewer (§7.4). The body lists the user IDs and the reason per user (staff only). |
+| `calendar-unavailable` | 503 | Every eligible interviewer's provider failed to answer within the deadline (§7.6); retryable, `Retry-After: 30`. |
+| `calendar-already-connected` | 409 | Connecting a calendar while one is connected (P1). |
+| `invalid-token` | 401 | The booking page's token is unknown, malformed, of an older link version, of a cancelled or expired link, or of an anonymized candidate; one body for every case (§7.5), as in the assessments spec. |
+
+- **Existing types reused:** `validation-failed`, `forbidden`, `not-found`, `candidate-anonymized`, `csrf-rejected`, `rate-limited`, `encryption-not-configured` (no `SECRETS_ENCRYPTION_KEYS` when connecting, ADR 0003 §6), `application-held` (assessments spec: an unconfirmed public application gets no link).
+
+## 5. Data model
+
+Column lists are the product contract. The ADR may add technical columns.
+
+### 5.1 `scheduling_preferences` (CE, S1)
+
+One row per user who set them. A user without a row is not eligible for any slot (P2).
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `organization_id`, `user_id` | uuid | Primary key `(organization_id, user_id)`; composite foreign key to `users`; row-level security. |
+| `time_zone` | text | An IANA zone name the pinned database knows (`America/Sao_Paulo`), validated on write; never an offset. |
+| `weekly_hours` | jsonb | `{ mon, tue, wed, thu, fri, sat, sun }`, each `[ { start, end } ]` of 0 to 3 intervals in `HH:MM` 24-hour wall-clock time, minutes a multiple of 15, `start < end`, `end` up to `24:00`, non-overlapping and sorted. At least one interval in the week. |
+| `buffer_minutes` | smallint | 0 to 120, a multiple of 5. Default **15**. |
+| `daily_cap` | smallint | 1 to 20. Default **3**. |
+| `updated_at` | timestamptz | |
+
+### 5.2 `calendar_connections` (CE, S1)
+
+At most one per user (P1).
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `user_id` | uuid | Composite foreign key to `users`; unique `(organization_id, user_id)`; row-level security. |
+| `provider` | text | `google` or `microsoft`. The fake provider of tests (§7.2) is `fake` and exists only in builds with the `test-support` feature; a `CHECK` allows it, and the API refuses to start in production mode with a `fake` row present. |
+| `account_email` | text | The calendar account's address as the provider reports it, shown to the user and admins. |
+| `refresh_token` | bytea | The OAuth refresh token, encrypted (§4). Never readable through the API. |
+| `granted_scopes` | text[] | As granted by the provider; checked against the required scopes at the callback (§7.3). |
+| `status` | text | `active` or `needs_reconnect` (the provider refused the refresh token, or a required scope was removed). |
+| `status_reason` | text, nullable | `token_revoked`, `scope_missing`, `account_mismatch`; set exactly when `status = 'needs_reconnect'`. Never a provider's error text. |
+| `last_used_at` | timestamptz, nullable | The last successful provider call, at most once a minute. |
+| `created_at`, `updated_at` | timestamptz | |
+
+### 5.3 `interviewer_pools` (CE, S1)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id` | uuid | Foreign keys; row-level security. |
+| `name` | text | 1 to 80 characters after trimming; unique per unit among pools that are not archived. |
+| `allocation` | text | `round_robin` or `least_busy` (§7.7). |
+| `round_robin_cursor` | uuid, nullable | The member last assigned by this pool; null until the first booking. Changed only by a booking (§7.6). |
+| `archived_at` | timestamptz, nullable | An archived pool cannot be named by a new link; existing links keep it. |
+| `created_by` | jsonb | The principal, `{ kind: "user" \| "api_key", id }`. |
+| `created_at`, `updated_at` | timestamptz | |
+
+### 5.4 `interviewer_pool_members` (CE, S1)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `organization_id`, `business_unit_id`, `pool_id` | uuid | Composite foreign key to `interviewer_pools`; row-level security. |
+| `user_id` | uuid | Composite foreign key to `users`. Primary key `(pool_id, user_id)`. |
+| `position` | smallint | 0-based order of the pool, unique per pool; the round robin's rotation order. |
+
+A pool has 1 to 20 members. A member must, when the pool is saved, be an active user who holds `interviews.feedback.write` in the pool's unit (`422 pool.member_without_access`); eligibility at booking time is checked again (§7.4).
+
+### 5.5 `scheduling_links` (CE, S3)
+
+One link sent to one application. It is the invitation and the candidate's credential to book, reschedule, and cancel.
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `job_id`, `application_id` | uuid | Foreign keys; row-level security. Composite foreign key to `applications`. |
+| `candidate_id` | uuid | Composite foreign key to `candidates`; the application's candidate. Never cascades a delete. |
+| `stage_id` | uuid | The application's stage when the link was created; composite foreign key to `pipeline_stages`. Informational: a later move does not end the link. |
+| `pool_id` | uuid, nullable | Composite foreign key to `interviewer_pools` of the same unit. |
+| `interviewer_user_id` | uuid, nullable | A single interviewer, composite foreign key to `users`. Exactly one of `pool_id` and `interviewer_user_id` is set (a `CHECK`). |
+| `title` | text | 1 to 120 characters after trimming, shown to the candidate and used as the event's title. |
+| `duration_minutes` | smallint | 15 to 240, a multiple of 15. |
+| `min_notice_minutes` | integer | 0 to 10,080 (7 days). Default 720 (12 hours). No slot starts earlier than the moment of the request plus this. |
+| `horizon_days` | smallint | 1 to 60. Default 14. No slot starts later than the moment of the request plus this. |
+| `status` | text | `open`, `booked`, `cancelled`, or `expired` (§7.5). |
+| `cancel_reason` | text, nullable | `staff` or `candidate_erased`, set exactly when `status = 'cancelled'`. |
+| `link_version` | integer | Starts at 1; a resend adds 1, which ends every older link. |
+| `expires_at` | timestamptz | Creation plus `expires_in_days` (1 to 30, default 7). A link that is `booked` does not expire; it stays the candidate's way to change the booking. |
+| `reschedule_count` | smallint | 0 to 3 (P9). |
+| `invitation_email` | text | `pending`, `sending`, `sent`, `failed`, with the claim columns of ADR 0008 §2 (`claimed_until`, `claim_token`, `attempts`). |
+| `created_by` | jsonb | The principal. |
+| `created_at`, `updated_at` | timestamptz | |
+
+**One open link per application and stage:** a unique partial index on `(application_id, stage_id)` where `status` is `open` or `booked`; a second gets `409 validation-failed` with the code `scheduling.link_exists` and the existing link's ID.
+
+### 5.6 `scheduled_events` (CE, S3)
+
+One row per booking. A reschedule cancels the row and the new booking writes another, so each row is one meeting at one time.
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. Also the idempotency key of the provider event write (A6). |
+| `organization_id`, `business_unit_id`, `job_id`, `application_id`, `link_id` | uuid | Foreign keys; row-level security. Composite foreign keys to `applications` and `scheduling_links`. |
+| `candidate_id` | uuid | Composite foreign key to `candidates`. Never cascades a delete. |
+| `interviewer_user_id` | uuid | Composite foreign key to `users`. |
+| `pool_id` | uuid, nullable | The pool that chose the interviewer, when the link names one. |
+| `connection_id` | uuid, nullable | The interviewer's calendar connection at booking; set to null if it is removed. |
+| `provider` | text | `google`, `microsoft` (or `fake` in tests), copied at booking. |
+| `starts_at`, `ends_at` | timestamptz | `ends_at = starts_at + duration`. Starts on a multiple of 15 minutes of UTC (§6.1). |
+| `blocked_range` | tstzrange | `[starts_at, ends_at + buffer)` with the interviewer's `buffer_minutes` at booking. The backstop exclusion constraint of A4 uses it. |
+| `interviewer_time_zone`, `candidate_time_zone` | text | IANA names at booking; the candidate's is the one they chose on the page and is used for their messages. |
+| `status` | text | `confirmed` or `cancelled`. |
+| `cancel_reason` | text, nullable | `candidate`, `rescheduled`, `staff`, `candidate_erased`. Set exactly when `cancelled`. |
+| `calendar_sync` | text | `pending`, `sending`, `synced`, `failed`, with the claim columns, for the provider write that matches the event's status (create while `confirmed`, delete once `cancelled`). |
+| `provider_event_id` | text, nullable | The provider's event ID once written. |
+| `video_url` | text, nullable | The Meet or Teams join URL the provider returned; `https` only. |
+| `reminder_channel` | text | `email`, `whatsapp`, or `sms` (§7.8), chosen at booking. |
+| `confirmation_email` | text | `pending`, `sending`, `sent`, `failed`, `skipped`, with the claim columns (§7.6). |
+| `booked_at` | timestamptz | |
+| `cancelled_at` | timestamptz, nullable | |
+
+**Indexes:** unique `link_id` where `status = 'confirmed'` (one live booking per link); `(organization_id, interviewer_user_id, starts_at)` where `status = 'confirmed'`, which serves the overlap check and the daily cap (§6.3).
+
+### 5.7 `scheduled_event_reminders` (CE, S4)
+
+Written in the booking transaction (S4 adds the writes), one row per message a reminder will send.
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. Also the message's idempotency key. |
+| `organization_id`, `business_unit_id`, `event_id` | uuid | Composite foreign key to `scheduled_events`; row-level security. |
+| `recipient` | text | `candidate` or `interviewer`. |
+| `offset_kind` | text | `24h` or `1h`. Unique `(event_id, recipient, offset_kind)`. |
+| `channel` | text | `email`, `whatsapp`, or `sms`; always `email` for the interviewer. |
+| `due_at` | timestamptz | `starts_at − 24 h` or `starts_at − 1 h`. |
+| `status` | text | `pending`, `sending`, `sent`, `skipped`, `failed`, with the claim columns. |
+| `outcome_code` | text, nullable | `event_cancelled`, `too_late`, `candidate_erased`, `no_address`, `suppressed_fallback_email` (sent by email instead, §7.8), `channel_unavailable_fallback_email`, `send_failed`. Never a provider's error text. |
+| `sent_at` | timestamptz, nullable | |
+
+## 6. The availability solver (CE, S2)
+
+`ats_core::scheduling::availability` is pure: no clock, no database, no provider. Callers gather its input.
+
+### 6.1 Input and output
+
+- **Input** `AvailabilityQuery`: the window `[from, to)` (instants), the slot `duration` (15 to 240 minutes), the earliest start `not_before` (the request time plus `min_notice_minutes`), and for each candidate interviewer an `InterviewerCalendar`: `time_zone`, `weekly_hours`, `buffer`, `daily_cap`, `busy` (the provider's busy intervals, any instants), and `booked` (the interviewer's `confirmed` Talvoro events: start, end, and their own `blocked_range`).
+- **Slot grid.** A slot start is an instant that is a multiple of 15 minutes of UTC. Every time zone offset in use is a multiple of 15 minutes, so a grid start is also on a quarter hour of every interviewer's and candidate's wall clock.
+- **Output** for each interviewer: the sorted, deduplicated list of slot starts `s` in `[max(from, not_before), to)` that are **free** for that interviewer (§6.2). The union over interviewers is what the candidate sees; the booking re-checks one start (§7.6).
+
+### 6.2 When a slot is free for an interviewer
+
+A start `s` with end `e = s + duration` is free for interviewer `I` when all of these hold:
+
+1. **Working hours.** Every instant of `[s, e)` has a wall-clock time in `I.time_zone` that lies inside one interval of `weekly_hours` for that wall-clock date's weekday. An interval ending `24:00` is contiguous with an interval starting `00:00` the next day. Defined on instants, this is exact across daylight saving time: on a spring-forward day the skipped wall-clock hour contains no instant, and on a fall-back day the repeated hour contains twice as many instants, all inside or outside the interval by their wall-clock time.
+2. **Busy intervals plus buffer.** `[s, e)` does not intersect `[b.start − buffer, b.end + buffer)` for any provider busy interval `b`.
+3. **Talvoro bookings plus buffer.** `[s, e + buffer)` does not intersect the `blocked_range` of any `booked` event, and `[s, e)` does not intersect `[x.start − buffer, x.end)` for any booked event `x`. So between any two of the interviewer's interviews there are at least `buffer` minutes, whichever was booked first.
+4. **Daily cap.** The number of `booked` events whose start falls on the same wall-clock date in `I.time_zone` as `s` is less than `daily_cap`. Only Talvoro interviews count (P4).
+5. **Notice and window.** `s ≥ not_before` and `s ≥ from` and `s < to`.
+
+### 6.3 Two implementations, one answer
+
+- **`solve`** is a sweep line: for each interviewer it builds the working intervals of each local date in the window as instants (through `tz`), subtracts the merged busy and booked intervals widened by the buffer, drops the dates already at the cap, and walks each free interval on the 15-minute grid. It is the production path, linear in the number of intervals.
+- **`solve_brute_force`** (test only, in `ats-core`'s test support) checks every grid start of the window against §6.2 rule by rule, minute by minute for rule 1, with no shared helper other than the time zone conversion of one instant to a wall-clock time.
+- **Proptest (S2),** over arbitrary inputs (windows up to 21 days, durations, buffers 0 to 120, caps 1 to 20, 0 to 40 busy intervals and 0 to 20 booked events per interviewer at arbitrary minutes, weekly hours with 0 to 3 intervals a day, zones drawn from the list below): every slot of `solve` satisfies each rule of §6.2 (zero overlap with any busy interval widened by the buffer, zero overlap with any booked event's range, at most `daily_cap − 1` booked events on its local date, inside working hours); the output is sorted, unique, and deterministic; adding a busy interval never adds a slot; removing every busy and booked interval and raising the cap never removes one.
+- **Differential test (S2):** `solve == solve_brute_force` for every generated input above, and for a fixed table of windows around **every daylight saving transition of 2026 and 2027** in `America/New_York`, `America/Sao_Paulo` (no DST since 2019: the test proves nothing shifts), `Europe/Berlin`, `Europe/London`, `Australia/Sydney`, `Australia/Lord_Howe` (a 30-minute shift), `Asia/Kolkata` (a 30-minute offset), `Asia/Kathmandu` (a 45-minute offset), and `Pacific/Chatham` (a 45-minute offset with DST), with working hours that cross the transition (`00:00–04:00`, `01:00–03:00`, `22:00–24:00`), a candidate zone different from the interviewer's, and events booked on both sides of it.
+- **Hand-checked cases (S2):** an interviewer in `America/New_York` with hours `01:00–04:00` on Sunday 2026-03-08 has 2 hours of working instants (01:00 EST to 04:00 EDT), so exactly five 1-hour starts, 06:00Z to 07:00Z, shown as 01:00, 01:15, 01:30, 01:45, and 03:00 local; with hours `01:00–02:00` on Sunday 2026-11-01 the repeated hour gives 2 hours of instants (05:00Z to 07:00Z) and exactly five 1-hour starts, 05:00Z to 06:00Z; a 3-a-day cap with three bookings on a local date leaves no slot on that date and does not touch the next; a busy block 10:00–11:00 with a 15-minute buffer leaves 11:15 as the first 1-hour start after it and 08:45 as the last before it.
+
+## 7. Contracts
+
+### 7.1 Permissions (amends the multi-tenant spec §6.2)
+
+| Permission | Scope | Granted to |
+| :--- | :--- | :--- |
+| `scheduling.read` | unit | **new:** owner, admin, recruiter, hiring_manager. Reads pools, scheduling links, and scheduled interviews of the unit, and the availability preview. |
+| `scheduling.manage` | unit | **new:** owner, admin, recruiter, hiring_manager. Creates, edits, and archives pools; creates, resends, and cancels scheduling links; cancels interviews. |
+| `users.manage` | org | unchanged grants. Now also removes another user's calendar connection (§7.3). |
+
+Every signed-in user manages their own scheduling preferences and calendar connection through `/v1/me/…`, which takes a user session only; an API key gets `403` there. An organization-wide `admin` API key gets `scheduling.read` and `scheduling.manage`. `interviewer` and `client_reviewer` (EE) get neither; an interviewer reads their own interviews through `GET /v1/me/interviews` (§7.6). S1 adds both permissions to the role matrix in `ats-core`, the multi-tenant spec's §6.2 table, `GET /v1/roles`, and its snapshot.
+
+### 7.2 The `CalendarProvider` trait (CE, S1; free/busy and events S2)
+
+`ats_core::scheduling::calendar::CalendarProvider` is the only path to a calendar provider. Its shape is decided by A1; the product contract is:
+
+- **`authorization_url(request) -> Url`** and **`exchange_code(code, verifier) -> Grant`** (S1): the OAuth 2.0 authorization code flow with PKCE (`S256`), returning the refresh token, the granted scopes, and the account's address.
+- **`free_busy(connection, window) -> Result<Vec<Interval>, CalendarError>`** (S2): the account's busy intervals of its primary calendar in the window. Tentative and out-of-office time counts as busy; free and working-elsewhere time does not.
+- **`create_event(connection, event) -> Result<CreatedEvent, CalendarError>`** (S2): an event on the primary calendar with the title, the start and end, the candidate as the only attendee besides the organizer, and a video meeting: Google Meet through `conferenceData.createRequest` (Google), or `isOnlineMeeting` with `teamsForBusiness` (Microsoft). Returns the provider's event ID and the join URL. The event's description holds the interview title and the organization's name only, never a link to Talvoro or candidate data beyond the attendee address. Idempotent on the scheduled event's ID (A1: Google's client-chosen event ID, Microsoft's `transactionId`).
+- **`update_event(connection, provider_event_id, times)`** is not needed in v1: a reschedule deletes and creates (§7.6).
+- **`delete_event(connection, provider_event_id) -> Result<(), CalendarError>`** (S2): cancels the event and lets the provider notify the attendee. A `404` or `410` from the provider counts as done.
+- **`revoke(connection)`** (S1): revokes the refresh token at the provider, best effort.
+- **`CalendarError`** is `Retryable`, `NeedsReconnect { reason }` (sets the connection to `needs_reconnect`), or `Permanent { code }`. No provider error text crosses it.
+- **Deadline.** Every provider call has a deadline of 5 seconds (A1).
+- **Adapters:** `google` (Google Calendar API v3 and Google's OAuth 2.0 endpoints) and `microsoft` (Microsoft Graph v1.0 `getSchedule` and events, and the Microsoft identity platform v2.0 endpoints, multi-tenant `common` authority). Their base URLs are settings (`GOOGLE_OAUTH_BASE_URL`, `GOOGLE_CALENDAR_BASE_URL`, `MICROSOFT_LOGIN_BASE_URL`, `MICROSOFT_GRAPH_BASE_URL`) with the real hosts as defaults, so tests point them at the mock server. Client IDs and secrets are deployment settings (`GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `MICROSOFT_OAUTH_CLIENT_ID`, `MICROSOFT_OAUTH_CLIENT_SECRET`); a provider without both is not offered (§7.3).
+- **Scopes.** Google: `openid`, `email`, `https://www.googleapis.com/auth/calendar.events`, `https://www.googleapis.com/auth/calendar.freebusy`. Microsoft: `openid`, `email`, `offline_access`, `Calendars.ReadWrite`. Nothing broader.
+- **Test doubles.**
+  - **`FakeCalendarProvider`** (`ats-core` test support, deterministic): in-memory accounts with busy intervals and events, answers by rule (fail the next N calls retryable, refuse the refresh token, time out), records every call.
+  - **The calendar mock server** (`crates/ats-calendar-mock`, a workspace binary that never ships in a release image): a loopback HTTP server that speaks the subset of both providers' OAuth and calendar APIs the adapters use, with an authorization page that approves at once and redirects back, and a JSON test side (`GET /inspector/events`, `POST /inspector/accounts/{email}/busy`, `POST /inspector/accounts/{email}/revoke`, `POST /inspector/fail-next`). Contract tests run each adapter against it and against recorded provider fixtures; E2E runs the real adapters against it. S1 delivers its OAuth side; S2 its calendar side.
+
+### 7.3 Calendar connection, preferences, and pools (CE, S1)
+
+**The user's own settings** (user session only):
+
+| Operation | Request | Success | Errors |
+| :--- | :--- | :--- | :--- |
+| `GET /v1/me/scheduling-preferences` | — | `200 { time_zone, weekly_hours, buffer_minutes, daily_cap, updated_at }`, or `200` with `null` values and the defaults when unset | |
+| `PUT /v1/me/scheduling-preferences` | `{ time_zone, weekly_hours, buffer_minutes?, daily_cap? }` | `200` | `422` (`scheduling.time_zone_unknown`, `scheduling.hours_invalid`, …) |
+| `GET /v1/me/calendar-connection` | — | `200 { connection: { id, provider, account_email, status, status_reason, created_at } \| null, available_providers }` | |
+| `POST /v1/me/calendar-connection/authorize` | `{ provider }` | `200 { authorization_url }` and the state cookie | `409 calendar-already-connected`, `422` (provider not configured), `503 encryption-not-configured` |
+| `GET /v1/calendar/oauth/callback` | `?code&state` or `?error&state` (from the provider) | `303` to `/settings/calendar?result=connected` | `303` to `/settings/calendar?result=<code>` (below) |
+| `DELETE /v1/me/calendar-connection` | — | `204` | |
+| `DELETE /v1/users/{user_id}/calendar-connection` | `users.manage` | `204` | `404` |
+
+- **The connect flow** follows the OIDC sign-in flow of the multi-tenant spec (§7.6 there) for its state handling: `authorize` creates a single-use OAuth request that expires in 10 minutes, bound to the user's session and to a `__Host-talvoro_calendar_oauth` cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, `Max-Age=600`, 32 random bytes); the PKCE verifier never leaves the server (A2). The callback, a top-level navigation that carries the session cookie under `SameSite=Lax`, checks the cookie, the state, the session, and the expiry, consumes the request, exchanges the code, checks that every required scope was granted, encrypts and stores the refresh token, and redirects. Every failure redirects with one of `denied` (the user declined), `expired`, `invalid_state`, `scope_missing`, `exchange_failed`, `already_connected`, and stores nothing; the code is never logged.
+- **Reconnect.** A connection in `needs_reconnect` is replaced by a new connect of the same user (the authorize request is allowed for it); the row keeps its ID, so events keep their `connection_id`.
+- **Disconnect** revokes the token at the provider (best effort, after the commit), deletes the row, and sets `connection_id` to null on the user's events. Future bookings skip the user (P2). Booked events stay; their cancellation can no longer delete the provider event, which the staff view says (`calendar_sync = 'failed'`, §7.6).
+- **Pools** (`…` is the unit):
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET …/interviewer-pools` | `scheduling.read` | `?include_archived` | `200 { items }` | |
+| `POST …/interviewer-pools` | `scheduling.manage` | `{ name, allocation, member_user_ids }` | `201` pool | `422` (`pool.member_without_access`, `pool.name_taken`, 1 to 20 members, no duplicates) |
+| `GET …/interviewer-pools/{pool_id}` | `scheduling.read` | — | `200` pool | `404` |
+| `PATCH …/interviewer-pools/{pool_id}` | `scheduling.manage` | `{ name?, allocation?, member_user_ids? }` | `200` pool | `422` |
+| `POST …/interviewer-pools/{pool_id}/archive` | `scheduling.manage` | — | `200` pool | |
+| `GET …/interviewer-pools/{pool_id}/availability` (S2) | `scheduling.read` | `?from&to&duration_minutes` (window at most 14 days) | `200 { members: [ { user, eligibility, slot_count } ], slots: [ { starts_at, user_ids } ] }` | `422` |
+
+- **The pool response** is `{ id, name, allocation, members: [ { user: { id, display_name }, position, eligibility } ], archived_at, created_by, created_at, updated_at }`. `eligibility` is `eligible`, `not_connected`, `needs_reconnect`, `no_preferences`, `no_access` (lost `interviews.feedback.write` or deactivated), so the page shows who cannot be booked and why. Changing the members keeps `round_robin_cursor` when its member stays, else sets it to null.
+- **The availability preview** (S2) runs the solver with live free/busy for every eligible member, as the booking page does, and also returns `provider_unavailable` as a member's eligibility when its provider failed. It never returns a busy interval or an event title: only slot starts and which members are free for each.
+- `audit_logs`: `scheduling.calendar_connected`, `scheduling.calendar_disconnected` (with `by: self | admin`), `scheduling.calendar_needs_reconnect`, `scheduling.preferences_updated`, `scheduling.pool_created`, `scheduling.pool_updated` (names of changed fields, member IDs added and removed), `scheduling.pool_archived`; IDs only.
+
+### 7.4 Scheduling links (CE, S3)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST …/applications/{application_id}/scheduling-links` | `scheduling.manage` | `{ pool_id \| interviewer_user_id, title, duration_minutes, min_notice_minutes?, horizon_days?, expires_in_days? }` | `201` link | `409 calendar-not-connected`, `409 application-held`, `410 candidate-anonymized`, `422` (`scheduling.link_exists`, archived pool, interviewer without `interviews.feedback.write` in the unit, a candidate with no email) |
+| `GET …/applications/{application_id}/scheduling-links` | `scheduling.read` | — | `200 { items }` with each link's events | `404` |
+| `POST …/scheduling-links/{link_id}/resend` | `scheduling.manage` | `{ expires_in_days? }` | `200` link | `409` (`cancelled`, `expired` links cannot be resent; a new link is created instead) |
+| `POST …/scheduling-links/{link_id}/cancel` | `scheduling.manage` | — | `200` link | |
+
+- **Creating** locks the candidate `FOR UPDATE` (checks `anonymized_at`) and the application `FOR SHARE`, refuses a held application, requires at least one **eligible** interviewer (P2) at that moment (`409 calendar-not-connected` with the reason per user otherwise), and in one transaction writes the link with `invitation_email = 'pending'`, the `audit_logs` row, and enqueues the invitation email job with the transactional enqueue of ADR 0008 §2.
+- **The link response** is `{ id, application_id, stage_id, pool: { id, name } | null, interviewer: { id, display_name } | null, title, duration_minutes, min_notice_minutes, horizon_days, status, expires_at, link_version, reschedule_count, invitation_email, created_by, created_at, events: [ ScheduledInterview ] }`. The token and the link are never in any staff response, export, log, or row (§7.5).
+- **Resend** adds 1 to `link_version` (older links stop at once), may extend `expires_at` of an `open` link, and queues the email again; allowed while `open` or `booked`.
+- **Cancel** ends an `open` or `booked` link as `cancelled` (`staff`) and, when it has a `confirmed` event, cancels it as `POST …/interviews/{event_id}/cancel` does (§7.6).
+- **The invitation email** is one email per creation or resend, in the candidate's locale, from the pack template `scheduling/invitation.<locale>.txt` with `{organization_name}`, `{job_title}`, `{interview_title}`, `{duration}`, `{expires_at}`, and `{link}`, through the shared `EmailSender`, delivered by the job `scheduling.invitation_email` (`{ organization_id, link_id }`) with the guard, claim, send, and fenced result write of ADR 0008 §2 on the link's claim columns; it skips when the link is not `open` or `booked` or the candidate is erased; at most 5 attempts. The delivery guarantee of the pipeline spec §7.5 applies.
+- **Expiry.** A sweep, scoped to one organization at a time like the retention sweeper, sets `open` links past `expires_at` to `expired` at least every 15 minutes.
+- `audit_logs`: `scheduling.link_created`, `scheduling.link_resent`, `scheduling.link_cancelled`, `scheduling.invitation_email_sent`, with `subject: { kind: "candidate", id }` and IDs only.
+
+### 7.5 The booking page API (CE, S3)
+
+The candidate has no account: the link in the invitation email is the only credential, as for the assessment runner.
+
+- **The link** is `/schedule/open#token=…`. **The token is derived, never stored:** `base64url(link_id ‖ link_version ‖ HMAC-SHA256(SCHEDULING_LINK_KEY, "scheduling-link" ‖ link_id ‖ link_version))`. The delivery job computes it when it builds an email and puts it only in that email. `SCHEDULING_LINK_KEY` is a required setting (32 bytes, the same on every API instance, checked at startup); rotating it ends every open link, which `docs/deployment` states (A5).
+- **The page** reads the token from the fragment, removes it from the address bar and history at once, keeps it in the tab's `sessionStorage`, and sends it only in the `Authorization: Scheduling <token>` header.
+- **Verification** recomputes the MAC in constant time. The token is accepted only when its `link_version` is the link's current one, the link is `open` or `booked`, and the candidate is not anonymized. Every other case gets the same `401 invalid-token` with the same body.
+- **Operations** (public, no `AuthContext`; `SchedulingContext` (A5) scopes each request to one link; `Origin` checked on unsafe methods; 120 requests per IP per minute and 300 per link per hour, `429 rate-limited`; slot reads at most 30 per link per minute, because each reads the providers):
+
+| Operation | Request | Success | Errors |
+| :--- | :--- | :--- | :--- |
+| `GET /v1/scheduling/current` | — | `200 SchedulingState` | `401` |
+| `GET /v1/scheduling/current/slots` | `?from&to` (at most 14 days, inside the link's horizon) | `200 { duration_minutes, slots: [ { starts_at } ], server_now }` | `401`, `409 link-already-booked`, `422`, `503 calendar-unavailable` |
+| `POST /v1/scheduling/current/book` | `{ starts_at, time_zone, reminder_channel }` | **`200 SchedulingState`** with the booking | `409 slot-unavailable`, `409 link-already-booked`, `422`, `401`, `503 calendar-unavailable` |
+| `POST /v1/scheduling/current/reschedule` | — | `200 SchedulingState` (status `open` again) | `409 scheduling-change-closed`, `401` |
+| `POST /v1/scheduling/current/cancel` | — | `200 SchedulingState` (status `cancelled`) | `409 scheduling-change-closed`, `401` |
+
+- **`SchedulingState`** = `{ organization_name, job_title, locale, status, interview: { title, duration_minutes }, horizon_end, reminder_channels, booking: { starts_at, ends_at, interviewer_display_name, time_zone, video_url, reminder_channel } | null, reschedules_left, notice: { privacy_portal_url } }`. `reminder_channels` lists the channels the candidate may choose (§7.8). The state never carries an interviewer's email, calendar, busy times, or other candidates' data.
+- **Slots** are the union of the eligible interviewers' free slots (§6) between `max(from, now + min_notice)` and `min(to, now + horizon)`, computed with free/busy read during the request (§7.6). Interviewers whose provider fails are left out; when every one fails, `503 calendar-unavailable`.
+- **Reschedule** cancels the `confirmed` event (`cancel_reason = 'rescheduled'`, the provider event deleted by the sync job, its reminders skipped), sets the link back to `open`, and adds 1 to `reschedule_count`; refused at or after the event's start and after 3 reschedules (P9). **Cancel** cancels the event the same way with `candidate` and sets the link to `cancelled`; refused at or after the start. Each sends the candidate a pack message (`scheduling/rescheduled` and `scheduling/cancelled`) and the interviewer the provider's own cancellation.
+
+### 7.6 Booking without double-booking (CE, S3)
+
+The booking is the epic's core rule. Of any set of concurrent bookings that would put one interviewer in overlapping or under-buffered interviews, or over their daily cap, exactly one commits.
+
+1. **Before the transaction** (no lock held): verify the token; read the link, the eligible interviewers (P2), and their preferences; refuse a `starts_at` off the grid, outside the window, or before the notice (`422`); read each eligible interviewer's free/busy for the start's local date plus and minus one day, **during this request** (the provider calls of §7.2, concurrently, each with its 5-second deadline); drop interviewers whose provider failed (all failed: `503`). Order the interviewers free at `starts_at` (by the solver with the Talvoro bookings read now) by the allocation of §7.7.
+2. **The transaction** (guarded `TenantTx`, A4 states the full lock order): lock the candidate `FOR SHARE` (checks `anonymized_at`), the link `FOR UPDATE` (checks `open` and the version: `409 link-already-booked` when `booked`), the pool `FOR UPDATE` when there is one (its cursor), then take **`pg_advisory_xact_lock`** for every interviewer of the ordered list, in ascending order of the lock key (A4), so two bookings that share an interviewer serialize. Under those locks, for each interviewer in allocation order, re-read their `confirmed` events and re-run §6.2 rules 3 and 4 for `starts_at` (rules 1, 2, and 5 were decided in step 1); the first interviewer who passes is chosen. None passes: `409 slot-unavailable`, nothing written.
+3. **Writes, in the same transaction:** the `scheduled_events` row (`confirmed`, `calendar_sync = 'pending'`, `confirmation_email = 'pending'`, `blocked_range`), the link set to `booked`, the pool's `round_robin_cursor` set to the chosen member (for `round_robin` and `least_busy` alike, so a tie-break rotates), the candidate's activity (pipeline spec §4), the `audit_logs` row `scheduling.booked`, from S4 the reminder rows (§7.8), and the job `scheduling.calendar_sync` (`{ organization_id, event_id }`) with the transactional enqueue. Commit; answer `200`.
+4. **Backstop.** The exclusion constraint of A4 on `(organization_id, interviewer_user_id, blocked_range)` for `confirmed` rows refuses any overlapping pair the lock would have missed; a violation answers `409 slot-unavailable` (test that removes the advisory lock in a test build and still gets one `200`).
+5. **The calendar sync job** writes the provider event for a `confirmed` row (`create_event`, idempotent on the event ID) and stores `provider_event_id` and `video_url`, or deletes it for a `cancelled` row that has one; with the guard, claim, send, and fenced result write of ADR 0008 §2 and at most 5 attempts. A sweep re-enqueues rows left `pending` or `sending` with an expired claim for more than 15 minutes. After a create succeeds or ends `failed`, the job enqueues the **confirmation email** (`scheduling/confirmation.<locale>.txt`, with the start in the candidate's zone and the video link, or a sentence that the team will send the meeting link when the write failed), and on `failed` emails the link's creator (a user) a fixed `en-US` notice naming the application, so a person fixes it.
+6. **Residual window, stated.** Free/busy is read in step 1, before the transaction. An event the interviewer adds in their own calendar between that read and the provider write is not seen; the provider then holds two events at once. Talvoro never double-books against its own bookings, and reads the provider no more than one request before the booking. `docs/deployment` states this.
+- **Interviews, staff side:**
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET …/applications/{application_id}/interviews` | `scheduling.read` | — | `200 { items }`, newest first | `404` |
+| `POST …/interviews/{event_id}/cancel` | `scheduling.manage` | `{ reopen_link }` | `200` interview | `409 scheduling-change-closed` (already cancelled or started) |
+| `GET /v1/me/interviews` | user session | `?from&to` | `200 { items }`: the caller's own `confirmed` interviews | |
+
+- **`ScheduledInterview`** = `{ id, link_id, application_id, candidate: { id, full_name }, job: { id, title }, title, starts_at, ends_at, interviewer: { id, display_name }, pool: { id, name } | null, status, cancel_reason, calendar_sync, video_url, candidate_time_zone, reminder_channel, reminders: [ { recipient, offset_kind, channel, status, outcome_code } ], booked_at, cancelled_at }`. The candidate's fields pass through `PiiMasker`.
+- **Staff cancel** cancels the event (`staff`), queues the provider delete, skips its reminders, sends the candidate `scheduling/cancelled_by_team`, and sets the link to `open` when `reopen_link` (the candidate may book again, without counting a reschedule) or `cancelled` otherwise.
+- `audit_logs`: `scheduling.booked`, `scheduling.rescheduled`, `scheduling.cancelled` (with `by: candidate | staff | erasure`), `scheduling.calendar_synced`, `scheduling.calendar_sync_failed`, `scheduling.confirmation_email_sent`; IDs only.
+
+### 7.7 Allocation (CE, S3)
+
+Among the interviewers free at the chosen start (step 1) the booking tries them in this order, and takes the first that still passes under the locks (step 2):
+
+- **`round_robin`:** the pool's members in `position` order, starting with the member after `round_robin_cursor` (from the first when null) and wrapping around. Over a run of bookings where every member is always free, members are chosen in strict rotation.
+- **`least_busy`:** by the number of the member's `confirmed` Talvoro interviews whose start falls in the 7 days that start at the chosen slot's local date minus 3 days, in the member's zone, fewest first; ties in round-robin order.
+- **A single interviewer** (`interviewer_user_id`): that interviewer only.
+
+**Properties** (S3 proptest over arbitrary pools of 1 to 6 members, availabilities, and sequences of up to 40 bookings): with `round_robin` and every member always free, the chosen sequence is the rotation; the chosen member was always free and eligible; with `least_busy`, no chosen member had more interviews in the window than another free member at that moment; no interviewer ever has two `confirmed` events whose ranges violate §6.2 rule 3, or more than `daily_cap` on a local date.
+
+### 7.8 Reminders (CE, S4)
+
+- **Rows.** The booking writes, in its transaction, the reminders of §5.7: `24h` and `1h` for the candidate on `reminder_channel`, and `24h` and `1h` for the interviewer by email. A reminder whose `due_at` is already past at booking is written `skipped` with `too_late` (a booking 2 hours ahead gets only the `1h` reminders). Each pending row enqueues the job `scheduling.reminder` (`{ organization_id, reminder_id }`) to run at `due_at` with Underway's scheduled run (A6).
+- **Delivery** follows the guard, claim, send, and fenced result write of ADR 0008 §2: under the candidate lock and the reminder row lock, skip with `event_cancelled` when the event is no longer `confirmed` (a reschedule's new event has its own reminders), `candidate_erased`, or `no_address`; send at most 5 times. A sweep sends rows still `pending` more than 15 minutes past `due_at` only while the event has not started; after the start they end `skipped` `too_late`.
+- **The candidate's channel.** The booking page offers `email` always, and `whatsapp` or `sms` only when all of these hold (ATS-008 §7.2): the channel is in the Country Pack's channel list for the job's country (`CountryPack::screening_channels`), the organization has an `active` account of that kind, the candidate has a phone number, and the number is not in `messaging_suppressions` for that kind. Choosing it is the candidate's own permission to receive these two reminders on that number; the event stores the choice, and the booking's `audit_logs` row records the channel and the identity of the pack text shown (`scheduling/reminder_channel_consent.<locale>.txt`).
+- **Messaging reminders** are sent through ATS-008's `MessagingChannel::send` with the account of that kind, outside any screening session: on WhatsApp as the approved template named `interview_reminder` in the account's `templates` (S4 adds this optional member to the account's template names, ATS-008 §5.1), with the parameters `{job_title}`, `{start_local}`, and `{video_link}`; on SMS as the pack text. When the number is suppressed at send time, or the account is no longer `active` or has no `interview_reminder` template, the reminder goes **by email** instead, with `suppressed_fallback_email` or `channel_unavailable_fallback_email`. A reply to a reminder is not a screening answer: ATS-008's `receive` finds no session for it and stores nothing (ATS-008 §7.6), except that a stop keyword still writes a suppression.
+- **Texts.** `scheduling/reminder_24h.<locale>.txt` and `reminder_1h.<locale>.txt` for the candidate (start in the candidate's zone, the interviewer's display name, the video link, the booking page link to reschedule or cancel with a fresh token of the current `link_version`); the interviewer's reminder is a fixed `en-US` email naming the candidate, the job, the start in the interviewer's zone, and the video link.
+- `audit_logs`: `scheduling.reminder_sent` with the channel and the outcome, IDs only.
+
+### 7.9 Pack texts and placeholders (CE, S3 and S4)
+
+Each pack's `scheduling/` directory holds `invitation`, `confirmation`, `rescheduled`, `cancelled`, `cancelled_by_team` (S3), `reminder_24h`, `reminder_1h`, and `reminder_channel_consent` (S4), in `en-US` and `pt-BR`. Allowed placeholders: `{organization_name}`, `{job_title}`, `{interview_title}`, `{duration}`, `{expires_at}`, `{start_local}`, `{time_zone}`, `{interviewer_name}`, `{video_link}`, `{link}`. A test over every pack checks that each file exists in both locales and uses only these. `{start_local}` is formatted for the message's locale in the candidate's zone with the zone's name, for example `Tuesday, March 10, 2026, 2:00 PM (America/Sao_Paulo)`.
+
+### 7.10 Candidate data (CE, S3 and S4)
+
+- **Provider.** S3 registers a `CandidateDataProvider` (consent spec §7.6, ADR 0004 §7) claiming `scheduling_links` and `scheduled_events`; S4 adds `scheduled_event_reminders`. The schema test of unclaimed `candidate_id` tables passes.
+- **Export.** An `interviews` section: for each link and event, the interview title, the job, the times, the interviewer's display name, the status and who cancelled, the time zone, the reminder channel, and the reminders sent.
+- **Erasure** takes the candidate lock first (ADR 0004 §1), sets `open` and `booked` links to `cancelled` (`candidate_erased`), cancels every `confirmed` event that has not ended with `candidate_erased` and queues its provider delete (the provider event holds the candidate's address as attendee), skips pending reminders (`candidate_erased`), and sets `candidate_time_zone` to null on every event. Past events keep their times, interviewer, and status (funnel reports count interviews, consent spec §5.8). An erased candidate's link gets `401`. A booking that holds the candidate lock first either commits before erasure and is then cancelled by it, or sees the candidate anonymized and writes nothing (test).
+
+## 8. Edition split
+
+| Requirement | Edition | Crate |
+| :--- | :--- | :--- |
+| Calendar connections and adapters, preferences, pools, the solver, links, booking, reminders, and every page of this epic | CE | `ats-core`, `ats-api`, `ats-workers`, `frontend/` |
+| The calendar mock server | test only | `crates/ats-calendar-mock` (never in a release image) |
+
+No requirement needs the Enterprise Edition. `client_reviewer` (EE) holds neither scheduling permission (§7.1), so it gets `403` on every staff operation of this epic, and the drawer shows it no interview. The edition parity transcript gains a pool created and a link created (S3).
+
+## 9. Slices and acceptance criteria
+
+Each slice is one ticket and one pull request. Order: **S1 → S2 → S3 → (S4, S5, S6)**. Backend engineers take S1 to S4; the frontend engineer takes S5 and S6 as soon as S3 is merged, in parallel with S4. Neither frontend slice waits for S4, the last backend slice.
+
+"Backend" below means the slice adds no page. Every slice that adds or changes an API operation regenerates `openapi/openapi.json` and `frontend/src/lib/api-types.gen.ts`, so it changes `frontend/` and passes the full gate, existing E2E suite included (§10).
+
+| Slice | Depends on | Waits for |
+| :--- | :--- | :--- |
+| S1 Calendar connections, scheduling preferences, and interviewer pools (the settings contract) | ATS-001 S8a1 (the guarded `TenantTx`) | the ADR's A1, A2 |
+| S2 The availability solver, free/busy, and calendar events with video | S1 | the ADR's A1, A3 |
+| S3 Scheduling links, booking without double-booking, and allocation (the booking contract) | S2; ATS-004 S1 (applications); ATS-004 S2 (the transactional enqueue and the claim pattern) | the ADR's A4, A5, A6 |
+| S4 Reminders 24 hours and 1 hour before, on the preferred channel | S3; ATS-008 S1a (the `MessagingChannel` trait, accounts, `FakeChannel`); ATS-008 S1b (`messaging_suppressions`) | the ADR's A6 |
+| S5 Calendar and availability settings, pools, and scheduling from the drawer (frontend) | S1, S2, S3; ATS-004 S4 (the application drawer) | — |
+| S6 The public booking page (frontend) | S3 | — |
+
+**Security-sensitive.** S1 adds an OAuth flow and stores third-party refresh tokens; S3 adds a public, token-authenticated surface and the concurrency rule; S4 sends messages to candidates' phones. This spec gets its adversarial pass on the spec pull request, and the pull requests of S1, S3, and S4 are reviewed as `high` risk or above.
+
+### Files and tables shared with epics in flight
+
+Engineers on other epics change these at the same time; each slice rebases on `main` before its gate and keeps its edits to these files additive.
+
+| Slice | Shared with ATS-004 S1 to S8, ATS-005, ATS-006, ATS-007, ATS-008, ATS-011, ATS-020, ATS-001 S8a and S11, ATS-002 S8 and S10, ATS-003 S3 to S7 |
+| :--- | :--- |
+| S1 | Tables: `users` (composite keys only), `audit_logs` (new actions). Files: the role matrix and its snapshot (`crates/ats-core/src/auth/permissions.rs`; ATS-004 S1 and S3, ATS-008 S1a, ATS-011 S1 add permissions), the `AuditEvent` enum (`crates/ats-core/src/privacy/audit.rs`), `crates/ats-core/src/secrets.rs` (use only), the `/v1/me` routes (`crates/ats-api/src/routes/`; ATS-001 S11 adds SSO routes beside the callback), the configuration (new settings of §7.2), the workspace `Cargo.toml` and `Cargo.lock` (the new `ats-calendar-mock` crate; a `CODEOWNERS` path), the cross-tenant proptest harness (`crates/ats-api/tests/isolation/`), the route coverage test, the edition parity transcript (`crates/ats-diff-oracle/`, a `CODEOWNERS` path), `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, `docs/deployment/`, a new file in `migrations/`. |
+| S2 | Files: `crates/ats-core/Cargo.toml` (the `jiff` time zone feature of A3), the adapters and `ats-calendar-mock` (this epic only), `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`. No shared table. |
+| S3 | Tables: `applications`, `candidates` (locks only), `audit_logs`. Files: the provider list (`crates/ats-core/src/privacy/registry.rs`; ATS-004, ATS-005 S2, ATS-008 S1b, ATS-011 S2), `crates/ats-workers/src/lib.rs` (ATS-004 S2 and S6, ATS-005, ATS-008, ATS-011 add jobs), the public route allowlist and `Origin` checks (ATS-005 S2, ATS-008 S4, ATS-011 S2 add public routes), the per-IP rate limit counters (ADR 0003 §2), the country pack directories (`crates/ats-core/src/country_packs/<pack>/scheduling/`; ATS-008 adds `messaging/`, ATS-011 `assessments/`), the configuration (`SCHEDULING_LINK_KEY`), `docs/deployment/`, the cross-tenant proptest harness, the route coverage test, the edition parity transcript, `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/` (the `btree_gist` extension of A4). |
+| S4 | Tables: `messaging_channel_accounts` (the optional `interview_reminder` template name; ATS-008 S1a, S2), `messaging_suppressions` (read only). Files: the `MessagingChannel` trait and account types (`crates/ats-core/src/messaging/`; ATS-008, ATS-009), the pack directories, `crates/ats-workers/src/lib.rs`, `docs/deployment/messaging.md` (the template body to register, ATS-008 S1a), a new file in `migrations/`. |
+| S5 | Files: the router tree (`frontend/src/routes/_app/settings/`), the settings sub-nav, the application drawer (ATS-004 S4 and S5, ATS-005 S5, ATS-006 S5, ATS-008 S5, ATS-011 S6 change the drawer), the locale bundles, `frontend/e2e/` fixtures that start the mock servers (ATS-008 adds the channel inspector). |
+| S6 | Files: a new public route tree `frontend/src/routes/schedule/`, the public layout (ATS-005 S4 and S5, ATS-008 S4, ATS-011 S5 add public pages), the locale bundles. |
+
+### S1. Calendar connections, scheduling preferences, and interviewer pools (backend; full gate)
+
+Depends on: ATS-001 S8a1 (§11.4). Waits for: the ADR's A1, A2. OAuth and stored refresh tokens: its pull request gets the adversarial review. Its pull request carries no spec change; this spec's PR added the `FEATURE_MAP.md` rows and the `GLOSSARY.md` entries.
+
+1. Migration adds `scheduling_preferences`, `calendar_connections`, `interviewer_pools`, and `interviewer_pool_members` (§5.1 to §5.4) under forced row-level security with the `tenant_isolation` policy, composite foreign keys, and `CHECK` constraints on every closed set; the schema test passes.
+2. The preference operations of §7.3 with every rule of §5.1, each refused case a `422` with its `scheduling.*` code (tests per rule: an offset instead of a zone, an unknown zone, minutes off the quarter hour, overlapping intervals, an empty week, a buffer of 7, a cap of 0).
+3. The `CalendarProvider` trait (§7.2) with every method's signature, `FakeCalendarProvider`, and the OAuth side of the `google` and `microsoft` adapters and of `ats-calendar-mock`.
+4. **The connect flow** (§7.3): authorize and callback against the mock for both providers; tests for each failure code (declined, expired after 10 minutes on the injectable clock, a replayed state, a state of another user's session, a missing cookie, a missing scope, an exchange error), each storing nothing; a second connect gets `409 calendar-already-connected`; a reconnect of a `needs_reconnect` connection keeps its ID.
+5. **Secrets:** the refresh token is stored encrypted and bound to the organization, table, and column (a ciphertext copied to another organization's row does not decrypt, test); `503 encryption-not-configured` without keys, storing nothing; a canary test finds no token, authorization code, or verifier in any response, log line, `audit_logs` row, or other column.
+6. A refresh token the provider refuses sets `needs_reconnect` with `token_revoked` (test with the fake and with the mock's revoke); disconnect revokes at the provider after the commit and deletes the row; `DELETE /v1/users/{user_id}/calendar-connection` needs `users.manage`.
+7. The pool operations of §7.3 with eligibility per member (`not_connected`, `needs_reconnect`, `no_preferences`, `no_access`), the member rules, and the cursor kept or cleared on a member change.
+8. `scheduling.read` and `scheduling.manage` join the role matrix per §7.1; an interviewer and an EE `client_reviewer` get `403` on the pool operations; an API key gets `403` on every `/v1/me/…` operation of this epic.
+9. `audit_logs` rows of §7.3 with IDs only (canary over pool names).
+10. **Proptest, zero cross-tenant access:** the harness covers the four tables and every new operation, with foreign organization, unit, pool, and user IDs in the path and the body. The edition parity transcript gains a pool created.
+
+### S2. The availability solver, free/busy, and calendar events with video (backend; full gate)
+
+Depends on: S1. Waits for: the ADR's A1, A3.
+
+1. `ats_core::scheduling::tz` and the pinned time zone database (A3): a test fails when the database version differs from the pinned one, and converts the hand-checked instants of §6.3.
+2. **The solver** (§6): `solve` and `solve_brute_force`. **Proptest** with every property of §6.3 (zero overlap with busy intervals plus buffers, zero overlap with booked ranges, the daily cap, working hours, sorted, unique, deterministic, monotone in busy time).
+3. **Differential test across DST:** `solve == solve_brute_force` over the generated inputs and over the fixed table of every 2026 and 2027 transition of the nine zones of §6.3, with the hand-checked cases.
+4. **Free/busy and events in both adapters** (§7.2): `free_busy`, `create_event` with Meet (Google) and Teams (Microsoft) and the candidate as attendee, `delete_event` (provider `404` and `410` count as done); request snapshots per provider; error mapping to `Retryable`, `NeedsReconnect`, and `Permanent` from recorded fixtures; the 5-second deadline (test with the mock's delay); the access token never in a log line or an error; `create_event` repeated with the same scheduled event ID creates one event in the mock.
+5. The calendar side of `ats-calendar-mock` and its inspector (§7.2); an integration test connects a Google and a Microsoft account through the mock, adds busy blocks through the inspector, and reads them back through each adapter.
+6. **The availability preview** (`GET …/interviewer-pools/{pool_id}/availability`): live free/busy, eligibility per member including `provider_unavailable` when the mock fails for one member, no busy interval or event title in the response (test), the 14-day window limit.
+
+### S3. Scheduling links, booking without double-booking, and allocation (backend; full gate)
+
+Depends on: S2, ATS-004 S1, ATS-004 S2 (§11.4). Waits for: the ADR's A4, A5, A6. A public token-authenticated surface and the concurrency rule: its pull request gets the adversarial review.
+
+1. Migration adds `scheduling_links` and `scheduled_events` (§5.5, §5.6) under forced row-level security with composite foreign keys, the unique partial indexes, `CHECK` constraints on every closed set, and the exclusion constraint of A4; the provider of §7.10 claims both; the schema test passes.
+2. The link operations of §7.4 with their errors (`calendar-not-connected` with reasons, `application-held`, `410`, `scheduling.link_exists`, an archived pool, a candidate without email); resend and cancel; the invitation email through `EmailSender` with the claim and at most 5 attempts (Mailpit integration test: the link opens the booking page API; a resend's link works and the old one gets `401`); the expiry sweep.
+3. **The link is never stored or shown:** a test creates a link, delivers its email, and searches every row of every table, every staff response, the export, and the captured logs for the token; none contains it. The API refuses to start without `SCHEDULING_LINK_KEY`.
+4. **The booking page operations** of §7.5: the same `401 invalid-token` body for an unknown, malformed, older-version, cancelled, expired, and erased-candidate token (one test over all six); constant-time MAC comparison (a source test fails on `==` or `!=` between MAC values in the module); `Origin` on unsafe methods; the rate limits; the cross-tenant harness gains a scheduling token principal.
+5. **Slots** are the union of the eligible interviewers' solver output with live free/busy, inside notice and horizon; an interviewer whose provider fails is left out; all failing gives `503 calendar-unavailable`; the state never carries an interviewer's email or busy times (test).
+6. **Booking** (§7.6): `200` with the booking; the event, the link's `booked` status, the cursor, the activity, the audit row, and the queued sync job in one transaction (a rollback hook leaves none of them).
+7. **Concurrency (tests with real concurrent connections, no `sleep`):** 20 concurrent bookings of the same start on 20 links of one single-interviewer setup give exactly one `200` and nineteen `409 slot-unavailable`; two concurrent bookings on the same link give one `200` and one `409 link-already-booked`; two concurrent bookings 30 minutes apart with a 1-hour duration and a 15-minute buffer give one `200`; with a cap of 3 and two booked, two concurrent bookings on the same local date give one `200`; with a pool of two, two concurrent bookings of the same start both succeed, with different interviewers. The backstop: in a test build without the advisory lock, the exclusion constraint still lets exactly one of two overlapping bookings commit.
+8. **Allocation** (§7.7): the rotation, `least_busy`, and the single interviewer, with the proptest of §7.7.
+9. **The calendar sync job:** creates the provider event with the video URL in the mock and stores it; retries a retryable failure; ends `failed` after 5 attempts and emails the creator; deletes the provider event after a cancel; the confirmation email in the candidate's locale and zone with the video link, through Mailpit; the sweep re-enqueues a lost job.
+10. **Reschedule and cancel** (§7.5, §7.6): by the candidate, with the limit of 3 and the refusal at the start (injectable clock); by staff with and without `reopen_link`; each queues the provider delete and its pack message.
+11. **Candidate data** (§7.10): the export section; erasure cancels open links and future events, queues the provider delete, clears the time zone, and makes the link `401`; the erasure race with a booking (both orders forced).
+12. `audit_logs` rows of §7.4 and §7.6 with IDs only (canary over the interview title and the candidate's name). The edition parity transcript gains a link created. **Proptest, zero cross-tenant access** covers both tables and every new staff operation; `docs/deployment` states `SCHEDULING_LINK_KEY` and its rotation, the provider settings and the redirect URI to register with Google and Microsoft, the email delivery guarantee, and the residual window of §7.6 step 6.
+
+### S4. Reminders 24 hours and 1 hour before, on the preferred channel (backend; full gate)
+
+Depends on: S3, ATS-008 S1a, ATS-008 S1b (§11.4). Waits for: the ADR's A6. Messages to candidates' phones: its pull request gets the adversarial review.
+
+1. Migration adds `scheduled_event_reminders` (§5.7) under forced row-level security; the provider of §7.10 claims it; the schema test passes.
+2. The booking writes the four reminders and enqueues each at its `due_at`; a booking 2 hours ahead writes the `24h` rows `skipped` `too_late`; a reschedule skips the old event's reminders (`event_cancelled`) and the new event writes its own (tests with the injectable clock).
+3. **`reminder_channels`** in `SchedulingState` follows §7.8 (one test per condition: pack list, account status, phone present, suppression); a booking that names a channel not offered gets `422`.
+4. **Delivery** with the guard, claim, send, and fenced result write: email through `EmailSender` (Mailpit); WhatsApp as the `interview_reminder` template and SMS as the pack text through `FakeChannel` (request snapshots); the fallbacks to email with their outcome codes (suppressed at send time, account disabled, no template); at most 5 attempts; a cancelled event, an erased candidate, and a lost job (the sweep, and `too_late` after the start) behave per §7.8.
+5. **Exactly two reminders per recipient, never after the start (proptest):** over arbitrary sequences of bookings, reschedules, cancels, erasures, and clock advances, each `confirmed` event that is still `confirmed` at its start got at most one `24h` and one `1h` reminder per recipient, none for a cancelled event after its cancellation committed, and none sent at or after `starts_at`.
+6. The pack texts of §7.9 for S4 in every pack and both locales (the pack test); `docs/deployment/messaging.md` gains the `interview_reminder` template body to register per locale; the canary test finds no phone number or reminder text in logs or `audit_logs`.
+
+### S5. Calendar and availability settings, pools, and scheduling from the drawer (frontend)
+
+Depends on: S1, S2, S3, ATS-004 S4.
+
+1. `/settings/calendar` (every signed-in user): the connection with its provider, account, and status; "Connect Google Calendar" and "Connect Microsoft 365" for the configured providers, which navigate to `authorization_url`; the `result` codes after the redirect as translated messages; reconnect for `needs_reconnect`; disconnect with confirmation. The **working hours** editor: time zone (prefilled from the browser), up to 3 intervals per weekday with copy-to-all-weekdays, buffer (default 15), daily cap (default 3), the server's `scheduling.*` codes on their fields.
+2. `/settings/interviewer-pools` (`scheduling.read`; edit with `scheduling.manage`): list, create, edit (name, allocation with a one-line explanation of each, members from the unit's users who hold `interviews.feedback.write`, reorderable by buttons and keyboard), archive; each member's eligibility as a badge with its reason.
+3. **Availability preview** on the pool page: a duration and a week, slots per day with which members are free, members with `provider_unavailable` flagged.
+4. **The application drawer** gains an **Interviews** section (`scheduling.read`): links and interviews with status, time in the viewer's zone, interviewer, video link, calendar sync state, and reminders; **"Schedule interview"** (`scheduling.manage`): pool or single interviewer, title, duration, notice, horizon, expiry; `calendar-not-connected` shows each user's reason; resend and cancel the link; cancel an interview with "let the candidate book again" as a choice.
+5. `/interviews` for every signed-in user: their own upcoming interviews (`GET /v1/me/interviews`).
+6. Deterministic `data-testid`s (REL-07), semantic tokens only, keyboard reachable.
+7. Playwright E2E (`frontend/e2e/scheduling-settings.spec.ts`), with `ats-calendar-mock`: an interviewer connects a Google calendar and another a Microsoft 365 calendar through the mock's approval page, sets working hours in two different zones, and sees `connected`; a recruiter creates a round-robin pool of both, sees both eligible, sees the preview's slots, and sees a busy block added through the inspector disappear from the preview; the recruiter schedules an interview from the drawer and the link email arrives in Mailpit; the mock's revoke makes the next preview show `needs_reconnect`. In `en-US` and `pt-BR`, Light and Dark.
+
+### S6. The public booking page (frontend)
+
+Depends on: S3.
+
+1. `/schedule/open#token=…` (public, outside the app shell, in the candidate's locale): the token from the fragment, removed from the address bar at once, kept in `sessionStorage`, sent only in the `Authorization: Scheduling` header; one translated message for every invalid link.
+2. **Picking a time:** the organization, job, interview title, and duration; a time zone selector prefilled with the browser's zone; days with free slots and each day's slots in the chosen zone (`Intl`), the next 14 days first and the rest of the horizon on demand; a change of zone re-renders the same instants, never re-requests a different set.
+3. **Booking:** the chosen slot with its local time and zone, the reminder channel choice from `reminder_channels` with the pack's consent sentence for a messaging channel, and "Confirm"; `409 slot-unavailable` shows "This time was just taken" and reloads the slots; `409 link-already-booked` shows the existing booking; `503` shows a retry.
+4. **After booking:** the interview's time in the candidate's zone, the interviewer's name, the video link when synced (otherwise "the link will be in your confirmation email"), and reschedule and cancel actions with confirmation and the remaining reschedules; `scheduling-change-closed` translated.
+5. Deterministic `data-testid`s (REL-07), semantic tokens only, keyboard reachable, usable on a mobile viewport.
+6. Playwright E2E (`frontend/e2e/scheduling-booking.spec.ts`), with `ats-calendar-mock`, Mailpit, and Playwright's clock control, no `sleep`:
+   - a candidate opens the link from Mailpit, picks `America/Sao_Paulo` while the interviewer works in `Europe/Berlin` hours, sees slots only inside the Berlin hours rendered in São Paulo time, books, and sees the confirmation; the mock's inspector holds one event with a video URL and the candidate as attendee;
+   - **concurrent booking:** two candidates with links to the same single interviewer open their pages in two browser contexts on the same slot and confirm at the same moment; the test collects both `POST /v1/scheduling/current/book` responses and asserts exactly one `200 OK` and one `409 Conflict`; the losing page shows "This time was just taken" and no longer lists that slot; the mock holds exactly one event at that time;
+   - a reschedule frees the old slot and books a new one; a cancel shows the cancelled state and the old link then shows the invalid-link message after a resend;
+   - in `en-US` and `pt-BR`, Light and Dark.
+
+## 10. Verification gate
+
+Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its final commit, plus `cargo deny check licenses bans sources`. S1 adds the `ats-calendar-mock` workspace crate with dependencies already in the tree (`axum`, `tokio`, `serde`); S2 turns on a time zone database feature of `jiff` (A3); any other new dependency goes to the CTO before it lands.
+
+Gate mode: every slice runs the full gate. A slice without pages still changes `frontend/` through the regenerated API types.
+
+- `proptest`: zero overlap with busy intervals plus buffers and the daily cap invariants of the solver (S2); allocation and no double-booking over booking sequences (S3); reminders at most once and never after the start (S4); zero cross-tenant access (S1, S3).
+- Differential: the sweep line equals the brute force across every 2026 and 2027 DST transition of nine zones (S2).
+- Integration tests: the OAuth flow against the mock (S1); adapters against the mock and recorded fixtures (S2); concurrent bookings with one `200` and the rest `409`, and the exclusion backstop (S3); reminders through Mailpit and `FakeChannel` (S4).
+- Playwright E2E, each in `en-US` and `pt-BR`, Light and Dark: connecting calendars, pools, and scheduling from the drawer (S5); time zones, booking, and two concurrent bookings answered `200 OK` and `409 Conflict` (S6).
+
+| Slice | `FEATURE_MAP.md` row (Feature) | E2E spec or test command | Gate mode |
+| :--- | :--- | :--- | :--- |
+| ATS-012 S1 | Calendar connections for Google Calendar and Microsoft 365 over OAuth 2.0 with PKCE and encrypted refresh tokens, the `CalendarProvider` trait with its fake and the calendar mock server, scheduling preferences (working hours, buffer, daily cap), interviewer pools, `scheduling.read` and `scheduling.manage` | `cargo test -p ats-core -p ats-api -p ats-calendar-mock` (OAuth flow and failures, encrypted tokens and canary, pools and eligibility, cross-tenant proptest, parity transcript) | Full (existing E2E suite) |
+| ATS-012 S2 | The availability solver (working hours across time zones, buffers, daily caps), its sweep-line versus brute-force differential across DST, free/busy and video events (Google Meet, Microsoft Teams) in both adapters, and the pool availability preview | `cargo test -p ats-core -p ats-api -p ats-calendar-mock` (solver proptest, DST differential, adapter fixtures and mock) | Full (existing E2E suite) |
+| ATS-012 S3 | Scheduling links, the token-authenticated booking API, round-robin and least-busy allocation, booking serialized by `pg_advisory_xact_lock` with one `200` and `409` for the rest, provider event sync, reschedule and cancel, candidate data export and erasure | `cargo test -p ats-core -p ats-api -p ats-workers` (concurrent booking, exclusion backstop, allocation proptest, sync job, Mailpit, token never stored, cross-tenant proptest) | Full (existing E2E suite) |
+| ATS-012 S4 | Reminders 24 hours and 1 hour before the interview, to the candidate on email, WhatsApp, or SMS as they chose and to the interviewer by email, with fallbacks and no reminder after a cancel or the start | `cargo test -p ats-core -p ats-api -p ats-workers` (reminder proptest, Mailpit, `FakeChannel`, fallbacks) | Full (existing E2E suite) |
+| ATS-012 S5 | Calendar and working hours settings, interviewer pools with eligibility and the availability preview, the Interviews section and "Schedule interview" in the application drawer, and the interviewer's own interviews page | `frontend/e2e/scheduling-settings.spec.ts` | Full (UI) |
+| ATS-012 S6 | Public booking page: time zone choice, slots, booking with the reminder channel, concurrent booking answered `200 OK` and `409 Conflict`, reschedule and cancel | `frontend/e2e/scheduling-booking.spec.ts` | Full (UI) |
+
+## 11. Decisions
+
+### 11.1 Board questions
+
+None open. Two readings of the acceptance criteria are reported to the CEO with this spec, not decided silently:
+
+- **"Bidirectional"** is read as: Talvoro reads each interviewer's free/busy from the provider at the moment it offers or books a slot, and writes, and on cancel deletes, the interview event in the provider calendar. Notifications of changes the interviewer makes to that event inside the provider (push channels and subscriptions) are Phase 2 (§12), because they need a public webhook endpoint per deployment and are not needed for zero double-booking.
+- **"Via preferred channel"** is read as the channel the candidate chooses on the booking page, among email and the messaging channels of ATS-008 that the Country Pack and the organization allow; interviewers get email.
+
+### 11.2 Architecture decisions for the CTO (ADR)
+
+| ID | Decision needed | What this spec assumes | Tickets it changes |
+| :--- | :--- | :--- | :--- |
+| A1 | The `CalendarProvider` trait: methods and types, where the adapters live, the HTTP client, timeouts, how access tokens are obtained and cached (never stored), idempotent event creation per provider, and the mock server crate. | §7.2: `ats_core::scheduling::calendar`, adapters in `ats_core::scheduling::calendar::adapters`, the shared `reqwest` client with a 5-second deadline, access tokens refreshed per use and cached in memory per connection until 60 seconds before expiry, Google's client-chosen event ID and Microsoft's `transactionId` from the scheduled event ID, `crates/ats-calendar-mock` as a test-only binary. | S1, S2 |
+| A2 | The OAuth connect flow: where the single-use request, the state, and the PKCE verifier live, the cookie, the callback route outside `/v1/me`, the redirect URI setting, and the scope check. | §7.3: as the OIDC sign-in of ADR 0003 and the multi-tenant spec, with a 10-minute single-use request bound to the session and the cookie, the verifier encrypted or kept server-side only, one fixed redirect URI per deployment derived from `PUBLIC_ORIGIN`. | S1 |
+| A3 | The time zone database: which `jiff` source (bundled and pinned, so every host computes the same slots), how it is updated, and how a zone name is validated. | A bundled, pinned database (`jiff`'s bundled tzdb feature), updated by a dependency bump with the differential test re-run; validation through it only. | S2 |
+| A4 | Booking concurrency: the advisory lock key (a hash of organization and user into the two-`int4` form, or another stable mapping), its place in the lock order of ADR 0008 §3, the exclusion constraint (`btree_gist` extension) as a backstop, and how a violation maps to `409`. | Candidate `FOR SHARE`, link `FOR UPDATE`, pool `FOR UPDATE`, then `pg_advisory_xact_lock` per interviewer in ascending key order, never a row lock of this epic after them; an exclusion constraint on `(organization_id, interviewer_user_id, blocked_range)` for `confirmed` rows; provider calls only before the transaction. | S3 |
+| A5 | The booking page's principal: token format, key, and rotation; `SchedulingContext` and which functions accept it. | As ATS-011's runner principal: an HMAC-derived token over the link ID and `link_version` under `SCHEDULING_LINK_KEY`, never stored; a `SchedulingContext` with a `pub(crate)` constructor accepted only by `ats_core::scheduling::booking` functions, which filter on organization, unit, and link; one `401` body. | S3, S6 |
+| A6 | The queued work of this epic: `scheduling.invitation_email`, `scheduling.calendar_sync`, `scheduling.reminder` (scheduled at `due_at`), their sweeps, and the claim pattern of ADR 0008 §2 applied to provider event writes. | The claim columns on each row, Underway's scheduled run for reminders, sweeps per organization every 15 minutes, idempotency keys from the row IDs. | S3, S4 |
+
+### 11.3 Made in this spec (product)
+
+| ID | Decision |
+| :--- | :--- |
+| P1 | One calendar connection per user, the account's primary calendar, Google or Microsoft. More calendars per user are Phase 2. |
+| P2 | An interviewer is **eligible** only while they are an active user with `interviews.feedback.write` in the unit, have an `active` calendar connection, and have saved scheduling preferences. Time Talvoro cannot read is never offered as free: a provider that fails leaves its interviewer out of that request. |
+| P3 | The buffer keeps at least `buffer_minutes` between an interview and any busy time or other interview of the interviewer, on both sides, using the interviewer's own buffer. |
+| P4 | The daily cap counts Talvoro interviews only, per wall-clock date in the interviewer's zone. Other meetings block their own time but do not count toward the cap. |
+| P5 | `least_busy` compares Talvoro interviews in the 7 days centred on the slot's date; ties rotate like `round_robin`. |
+| P6 | One booking has one interviewer. A pool picks one; panel interviews are Phase 2. |
+| P7 | The candidate is an attendee of the provider event, so they receive the provider's own invitation and video link; Talvoro sends its own confirmation, changes, and reminders, with no ICS attachment. |
+| P8 | Talvoro's booking is the source of truth; a staff member changes or cancels an interview in Talvoro, which updates the provider. |
+| P9 | A candidate may reschedule up to 3 times per link and cancel, both until the interview starts, from the same link. Staff may cancel at any time before the start and choose whether the candidate may book again. |
+| P10 | Scheduling never moves an application, and nothing in this epic rejects anyone. |
+| P11 | A messaging reminder needs the candidate's own choice on the booking page, recorded with the text shown; an address on the suppression list, or a channel no longer available, falls back to email. |
+| P12 | Booking answers `200 OK` (the acceptance criterion's own status), not `201`: the resource is the link's state, which the booking changes. |
+
+### 11.4 Assumptions on unmerged contracts
+
+| Contract | Delivered by | Used by |
+| :--- | :--- | :--- |
+| The guarded `TenantTx` constructor and the retryable `503` of ADR 0007 §1 | ATS-001 S8a1 | every write of S1 to S4 |
+| `applications`, `pipeline_stages`, `automations_held` (the `application-held` rule), the candidate activity update, and the application's lock order | ATS-004 S1 | S3 |
+| The transactional enqueue on a `TenantTx` (`enqueue_using`), the guard, claim, send, and fenced result write, and the per-organization sweep pattern (ADR 0008 §2) | ATS-004 S2 | S3, S4 |
+| The application drawer | ATS-004 S4 | S5 |
+| The `MessagingChannel` trait with `send` and typed failures, `messaging_channel_accounts` with `templates`, `CountryPack::screening_channels`, and `FakeChannel` | ATS-008 S1a | S4 |
+| `messaging_suppressions`, and `receive` storing nothing for a sender with no open session | ATS-008 S1b | S4 |
+| `application-held` as a problem type | ATS-011 S2 (assessments spec §4), or this epic's S3 if it lands first | S3 |
+
+Already on `main`: `candidates` with `phone` and `locale`, `PiiMasker`, `audit_logs`, the candidate data provider registry, erasure, and the export (ATS-002); `users`, the role matrix, `BusinessUnitScope`, the rate limit counters, the Country Packs, and encrypted third-party secrets (ATS-001, ADR 0003 §6); the Underway worker, `EmailSender` with `RecordingEmailSender` and Mailpit (ATS-000).
+
+## 12. Phase 2
+
+Beyond the epic's acceptance criteria; none of these is a slice of this epic.
+
+- Push notifications from Google (watch channels) and Microsoft Graph (subscriptions), so a change the interviewer makes to a booked event in their calendar updates or cancels the booking in Talvoro.
+- Panel interviews: several interviewers in one meeting at a time when all are free, and back-to-back interview loops.
+- Adding the chosen interviewer to the stage's scorecard panel automatically.
+- More than one calendar per user, shared resource calendars (rooms), CalDAV and iCloud.
+- Zoom and other video providers, in-person and phone interviews.
+- ICS attachments in Talvoro's own emails.
+- A stage-entry automation that sends a scheduling link when an application enters a stage.
+- Holidays from the Country Packs as non-working days.
+- Interviewer load reports and per-pool weights.
+- WhatsApp and SMS reminders to interviewers.
+
+## 13. Glossary additions
+
+Added to `GLOSSARY.md` by this spec's pull request, in a new "Scheduling" section.
+
+- **Calendar connection**: a user's link to their Google Calendar or Microsoft 365 calendar, through which Talvoro reads free/busy time and writes interview events; its refresh token is stored encrypted.
+- **Scheduling preferences**: a user's time zone, weekly working hours, buffer, and daily cap.
+- **Buffer**: the minimum free time, in minutes, kept between an interview and any other busy time of the interviewer. Default 15.
+- **Daily cap**: the maximum number of Talvoro interviews an interviewer takes on one day of their own time zone. Default 3.
+- **Interviewer pool**: a business unit's ordered list of interviewers among whom Talvoro chooses one for each booking, by round robin or least busy.
+- **Eligible interviewer**: an active pool member with interview feedback permission, an active calendar connection, and saved scheduling preferences.
+- **Availability solver**: the pure function that computes the free slots of interviewers from their working hours, busy times, bookings, buffers, and caps.
+- **Scheduling link**: the link a candidate receives to book, reschedule, or cancel one interview.
+- **Scheduled event**: one booked interview at one time with one interviewer.
+- **Round robin**: allocation that rotates through a pool's members in order.
+- **Least busy**: allocation that picks the free pool member with the fewest interviews around the slot's date.
+- **Double-booking**: two interviews of one interviewer that overlap or leave less than the buffer between them; Talvoro never creates one.
