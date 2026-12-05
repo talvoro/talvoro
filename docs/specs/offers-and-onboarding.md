@@ -459,7 +459,7 @@ While an offer in `pending_approver`, `approved`, or `sent_to_candidate` reserve
 
 ## 9. Slices and acceptance criteria
 
-Each slice is one ticket and one pull request. Order: **S1 → (S2, S5 against S1's contract) → S3 → S4 → S6**. Backend engineers take S1 to S4; the frontend engineer takes S5 as soon as S1 is merged (its E2E needs S2) and S6 after S4.
+Each slice is one ticket and one pull request. Order: **S1 → S2 → (S3, S5) → S4 → S6**. Backend engineers take S1 to S4; the frontend engineer takes S5 as soon as S2 is merged, in parallel with S3 and S4, and S6 after S4. S1 delivers the staff offer contract and S2 the send and candidate page contract, which S5 builds on; S5 does not wait for the onboarding slices.
 
 "Backend" below means the slice adds no page. Every slice that adds or changes an API operation regenerates `openapi/openapi.json` and `frontend/src/lib/api-types.gen.ts`, so it changes `frontend/` and passes the full gate, existing E2E suite included (§10).
 
@@ -469,7 +469,7 @@ Each slice is one ticket and one pull request. Order: **S1 → (S2, S5 against S
 | S2 Sending, the candidate offer page API, e-sign acceptance, and the atomic accept | 2,200 | S1 | ADR: A2, A3 |
 | S3 Onboarding checklists, the room, uploads, and staff review (EE) | 2,500 | S2; ATS-005 S2 (the tax ID digest) | ADR: A4, A6 |
 | S4 `validate_onboarding_docs_job` and the OCR engine (EE) | 1,600 | S3 | ADR: A5, A6 |
-| S5 Offer pages and the candidate offer page | 2,000 | S1 (contract), S2 (E2E); ATS-004 S4 (the application drawer) | — |
+| S5 Offer pages and the candidate offer page | 2,000 | S1, S2 (the contracts it builds on); ATS-004 S4 (the application drawer) | — |
 | S6 Onboarding room and review pages, and the epic's journey (EE) | 1,800 | S3, S4, S5 | — |
 
 ### Files and tables shared with epics in flight
@@ -536,7 +536,7 @@ Depends on: S3.
 
 ### S5. Offer pages and the candidate offer page (frontend)
 
-Depends on: S1 for the contract (it starts as soon as S1 is merged); S2 for its E2E; ATS-004 S4 (the application drawer).
+Depends on: S1 and S2 (the staff offer contract and the send and candidate page contract); ATS-004 S4 (the application drawer). It runs in parallel with S3 and S4.
 
 1. The application drawer gains an **Offer** section (`offers.read`): the live offer with its status, terms, letter, approvers and their decisions, pay findings, and answer; "Create offer" (`offers.manage`) when there is none, with the job's open openings to choose from.
 2. The **offer editor**: opening, contract type (from the job profile), start date, currency, amounts entered in major units and converted to minor units with the currency's exponent (no floating point), period, sign-on bonus, variable pay target, additional terms, the letter with a placeholder list and a live preview, approvers picked from the unit's member directory among users with `offers.approve`, and the answer window; server `422` pointers shown on their fields, translated.
