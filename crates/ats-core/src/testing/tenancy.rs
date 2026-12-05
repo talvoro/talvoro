@@ -396,28 +396,72 @@ pub async fn count_rows(tx: &mut TenantTx, table: &str) -> i64 {
 pub async fn tenant_digest(
     pool: &PgPool,
 ) -> std::collections::BTreeMap<(String, uuid::Uuid), String> {
-    let tables = tenant_tables(pool).await;
-    let mut tx = SystemTx::begin(pool).await.expect("begin");
-    let mut digest = std::collections::BTreeMap::new();
-    for table in tables {
-        let owner = if table == "organizations" {
-            "id"
-        } else {
-            "organization_id"
-        };
-        let rows: Vec<(uuid::Uuid, String)> = sqlx::query_as(&format!(
-            "SELECT {owner}, md5(string_agg(row_to_json(t)::text, ',' ORDER BY row_to_json(t)::text))
-             FROM {table} t GROUP BY {owner}"
-        ))
-        .fetch_all(tx.conn())
-        .await
-        .expect("digest a tenant table");
-        for (organization, md5) in rows {
-            digest.insert((table.clone(), organization), md5);
-        }
+    TenantDigest::new(pool).await.read(pool).await
+}
+
+/// [`tenant_digest`] with the tenant tables listed once: a test that compares digests around
+/// many requests lists the tables with [`TenantDigest::new`], then calls [`TenantDigest::read`]
+/// before and after each request. Each read is one query, in one round trip, and returns what
+/// [`tenant_digest`] returns for the same rows.
+#[derive(Debug, Clone)]
+pub struct TenantDigest {
+    tables: Vec<String>,
+    query: String,
+}
+
+impl TenantDigest {
+    /// Lists the tenant tables of the database behind `pool` ([`tenant_tables`]).
+    pub async fn new(pool: &PgPool) -> Self {
+        Self::for_tables(tenant_tables(pool).await)
     }
-    tx.commit().await.expect("commit");
-    digest
+
+    /// A digest of exactly `tables`, which must hold tenant rows.
+    pub fn for_tables(tables: Vec<String>) -> Self {
+        assert!(!tables.is_empty(), "at least one tenant table");
+        let query = tables
+            .iter()
+            .map(|table| {
+                assert!(
+                    table.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                    "a plain table name"
+                );
+                let owner = if table == "organizations" {
+                    "id"
+                } else {
+                    "organization_id"
+                };
+                format!(
+                    "SELECT '{table}'::text, {owner},
+                         md5(string_agg(row_to_json(t)::text, ',' ORDER BY row_to_json(t)::text))
+                     FROM {table} t GROUP BY {owner}"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\nUNION ALL\n");
+        Self { tables, query }
+    }
+
+    /// The tables this digest covers, sorted as [`tenant_tables`] lists them.
+    pub fn tables(&self) -> &[String] {
+        &self.tables
+    }
+
+    /// The digest now, read in system scope: per table and organization, an MD5 of the
+    /// organization's rows of that table in a fixed order.
+    pub async fn read(
+        &self,
+        pool: &PgPool,
+    ) -> std::collections::BTreeMap<(String, uuid::Uuid), String> {
+        let mut tx = SystemTx::begin(pool).await.expect("begin");
+        let rows: Vec<(String, uuid::Uuid, String)> = sqlx::query_as(&self.query)
+            .fetch_all(tx.conn())
+            .await
+            .expect("digest the tenant tables");
+        tx.commit().await.expect("commit");
+        rows.into_iter()
+            .map(|(table, organization, md5)| ((table, organization), md5))
+            .collect()
+    }
 }
 
 /// Every table of the `public` schema that holds tenant rows: each table with an
