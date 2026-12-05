@@ -41,6 +41,34 @@ async fn rows_of(pool: &PgPool, organization: OrganizationId) -> Vec<String> {
     rows
 }
 
+/// Which of `organizations` another transaction cannot lock `FOR UPDATE` without waiting.
+async fn organizations_locked<const N: usize>(
+    pool: &PgPool,
+    organizations: [OrganizationId; N],
+) -> Vec<OrganizationId> {
+    let mut locked = Vec::new();
+    for organization in organizations {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('talvoro.system_access', 'on', true)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let result = sqlx::query("SELECT id FROM organizations WHERE id = $1 FOR UPDATE NOWAIT")
+            .bind(organization.as_uuid())
+            .fetch_one(&mut *tx)
+            .await;
+        match result {
+            Ok(_) => {}
+            Err(sqlx::Error::Database(err)) if err.code().as_deref() == Some("55P03") => {
+                locked.push(organization);
+            }
+            Err(err) => panic!("lock the organization: {err}"),
+        }
+        tx.rollback().await.unwrap();
+    }
+    locked
+}
+
 #[tokio::test]
 async fn the_team_queries_filter_on_the_organization_and_the_unit() {
     let test_db = TestDatabase::create().await;
@@ -127,6 +155,9 @@ async fn the_team_queries_filter_on_the_organization_and_the_unit() {
             .unwrap()
             .is_none()
     );
+    // organizations: the key share lock takes this organization's row, and only it.
+    assert!(repo::organizations::key_share(&mut tx).await.unwrap());
+    assert_eq!(organizations_locked(&pool, [a, b]).await, [a]);
     assert!(
         !repo::users::set_password_hash(&mut tx, b_owner, "y")
             .await

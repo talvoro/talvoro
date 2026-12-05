@@ -9,7 +9,8 @@
 //! 4. Unknown slug, unknown email, wrong password, deactivated user, and user without a password
 //!    all end in the same [`SignInError::InvalidCredentials`], and keep their reservation as a
 //!    failure.
-//! 5. On success a tenant transaction first locks the user's row and reads it again
+//! 5. On success a tenant transaction locks the organization's row `FOR KEY SHARE`, then the
+//!    user's row, and reads it again
 //!    ([`may_start`]): when the hash is no longer the one just verified (a password reset or
 //!    change committed meanwhile) or the user is no longer active, the sign-in ends in the same
 //!    [`SignInError::InvalidCredentials`] and stores nothing. Otherwise it stores the new session
@@ -243,7 +244,8 @@ pub(crate) fn may_start(verified_hash: &str, locked: Option<&SignInRow>) -> Opti
 }
 
 /// Stores the session of a successful sign-in in the user's own tenant transaction, after
-/// locking the user's row and checking it again ([`may_start`]). `None` when the check refuses
+/// locking the organization's row and then the user's row, and checking the user again
+/// ([`may_start`]). `None` when the check refuses
 /// the session; nothing is written then.
 async fn start_session(
     pool: &PgPool,
@@ -265,6 +267,12 @@ async fn start_session(
         absolute_expires_at,
     };
     let mut tx = TenantTx::begin(pool, &scope).await?;
+    // The organization row before the user row, the order of the team writers (deactivation,
+    // role change), which lock it `FOR UPDATE` and then update the user: holding the user row
+    // first while the session insert waits for the organization row would be a deadlock.
+    if !repo::organizations::key_share(&mut tx).await? {
+        return Ok(None);
+    }
     let locked = repo::users::lock_for_sign_in(&mut tx, user_id).await?;
     let Some(org_role) = may_start(verified_hash, locked.as_ref()) else {
         return Ok(None);

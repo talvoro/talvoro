@@ -8,6 +8,9 @@
 //!   wait for the user row, and then refuses it: no session outlives the reset.
 //! - A deactivation that commits while the sign-in verifies refuses the sign-in.
 //! - A role change that commits while the sign-in verifies is the role of the new session.
+//! - A deactivation or role change that holds the organization row, as the team writers do,
+//!   while the sign-in stores its session commits without a deadlock: the sign-in waits for it,
+//!   and then is refused or gets the new role.
 //! - Every refusal is the wrong-password outcome, and keeps the reset's hash.
 
 use std::sync::mpsc;
@@ -164,6 +167,26 @@ async fn sessions_of(pool: &PgPool, created: &Bootstrapped) -> i64 {
     count
 }
 
+/// Starts a team write as `routes/users.rs` runs one: the organization row `FOR UPDATE` first
+/// (`repo::organizations::lock`), the user's row later. Returns the transaction and its
+/// backend's process ID.
+async fn lock_organization_as_team_writers_do(
+    pool: &PgPool,
+    created: &Bootstrapped,
+) -> (Transaction<'static, Postgres>, i32) {
+    let mut tx = system_tx(pool).await;
+    sqlx::query("SELECT id FROM organizations WHERE id = $1 FOR UPDATE")
+        .bind(created.organization_id.as_uuid())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    (tx, pid)
+}
+
 fn assert_invalid_credentials(result: Result<SignedIn, SignInError>, created: &Bootstrapped) {
     match result {
         Err(SignInError::InvalidCredentials {
@@ -300,6 +323,76 @@ async fn a_sign_in_with_nothing_changed_while_it_verifies_succeeds() {
     let signed_in = held.finish().await.expect("the sign-in succeeds");
 
     assert_eq!(signed_in.principal.org_role, OrgRole::Owner);
+    assert_eq!(sessions_of(&pool, &created).await, 1);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn a_deactivation_holding_the_organization_row_commits_and_refuses_the_sign_in() {
+    let test_db = TestDatabase::create().await;
+    let (pool, created) = setup(&test_db).await;
+    testing::insert_session(&pool, created.organization_id, created.owner_id, now()).await;
+
+    let held = HeldSignIn::start(&pool, PASSWORD).await;
+    let (mut deactivation, deactivation_pid) =
+        lock_organization_as_team_writers_do(&pool, &created).await;
+
+    // The sign-in now stores its session: it waits for the deactivation's organization lock.
+    held.release();
+    testing::until_waiters_on(&pool, deactivation_pid, 1).await;
+
+    // The deactivation goes on to the user row, which the waiting sign-in must not hold.
+    sqlx::query("UPDATE users SET status = 'deactivated' WHERE id = $1")
+        .bind(created.owner_id.as_uuid())
+        .execute(&mut *deactivation)
+        .await
+        .expect("the deactivation updates the user without a deadlock");
+    let ended = sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(created.owner_id.as_uuid())
+        .execute(&mut *deactivation)
+        .await
+        .expect("the deactivation ends the sessions")
+        .rows_affected();
+    deactivation
+        .commit()
+        .await
+        .expect("the deactivation commits");
+
+    assert_eq!(ended, 1, "the deactivation ended the earlier session");
+    assert_invalid_credentials(held.task.await.unwrap(), &created);
+    assert_eq!(
+        sessions_of(&pool, &created).await,
+        0,
+        "no session outlives the deactivation"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn a_role_change_holding_the_organization_row_commits_and_is_the_session_role() {
+    let test_db = TestDatabase::create().await;
+    let (pool, created) = setup(&test_db).await;
+
+    let held = HeldSignIn::start(&pool, PASSWORD).await;
+    let (mut role_change, role_change_pid) =
+        lock_organization_as_team_writers_do(&pool, &created).await;
+
+    held.release();
+    testing::until_waiters_on(&pool, role_change_pid, 1).await;
+
+    sqlx::query("UPDATE users SET org_role = 'admin' WHERE id = $1")
+        .bind(created.owner_id.as_uuid())
+        .execute(&mut *role_change)
+        .await
+        .expect("the role change updates the user without a deadlock");
+    role_change.commit().await.expect("the role change commits");
+
+    let signed_in = held
+        .task
+        .await
+        .unwrap()
+        .expect("the password still matches");
+    assert_eq!(signed_in.principal.org_role, OrgRole::Admin);
     assert_eq!(sessions_of(&pool, &created).await, 1);
     pool.close().await;
 }
