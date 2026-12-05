@@ -160,3 +160,23 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Pay transparency rule**: a Country Pack's rule on when a job must state its pay range.
 - **AI Job Architect**: the AI feature that drafts a job's description, weighted criteria, knockout questions, and scorecard template as a proposal a person reviews.
 - **Public job page**: the unauthenticated page of an `open` job at `/careers/{organization_slug}/jobs/{job_id}`.
+
+## Pipeline and scorecards
+
+- **Pipeline**: the ordered stages of one job that its applications move through.
+- **Pipeline stage**: one column of a pipeline; its category is `active`, `hired`, or `rejected`.
+- **Fractional index**: a string key that orders stages, chosen between its neighbours so that a reorder writes one row.
+- **Application**: one candidate in one job's pipeline, with its current stage.
+- **Stage move**: changing an application's stage, recorded as a stage transition in the same transaction as its automations.
+- **Stage transition**: the append-only record of one stage move: from, to, who, and when.
+- **Bulk move**: one all-or-nothing stage move of up to 100 applications of one job.
+- **Stage-entry automation**: an action a stage runs once for each application that enters it: an email to the candidate or a notification to team members.
+- **Automation run**: one execution of one automation for one stage transition, with its status.
+- **Stage scorecard template**: the attributes interviewers rate at one pipeline stage, often copied from the job's scorecard template. A stage without one collects no scorecards.
+- **Panel**: the people asked to submit a scorecard for one application at one stage.
+- **Scorecard**: one panelist's ratings, recommendation, and notes for one application at one stage; final once submitted.
+- **Blind review**: the rule that a panelist cannot read the other scorecards of a stage until they have submitted their own, enforced by the API.
+- **Held automations**: an application created by a public intake whose stage-entry automations wait until the candidate confirms; while held, no move of it sends anything.
+- **Keyset cursor**: a page position given by the last row's sort key (`stage_entered_at`, `id`), so a page at any depth reads only its own rows.
+- **Live board event**: an IDs-only notice that a committed change touched a job's board, after which each open board refetches what it shows.
+- **Volume run**: the shared scheduled and on-demand load test (`ats-load`) that runs each epic's scenarios on a seeded dataset and compares them with their p95 budgets; for the pipeline board, 120,000 applications on one job. A green run is a release criterion.
