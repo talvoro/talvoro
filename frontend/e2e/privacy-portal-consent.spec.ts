@@ -102,7 +102,11 @@ async function requestLink(app: AppDriver, organizationSlug: string, email: stri
  * the page shows the portal home. The caller gives the page its own client address first
  * (`useOwnClientAddress`). Returns the overview the session answered with.
  */
-async function signInToPortal(app: AppDriver, account: E2eAccount): Promise<PortalMe> {
+async function signInToPortal(
+  app: AppDriver,
+  account: E2eAccount,
+  { countryCode }: { countryCode?: string } = {},
+): Promise<PortalMe> {
   const { page } = app;
   const slug = account.organizationSlug;
   const owner = await OwnerApi.signIn(app.monitor.appOrigin, account);
@@ -114,6 +118,7 @@ async function signInToPortal(app: AppDriver, account: E2eAccount): Promise<Port
     fullName: `Ada Candidate ${randomUUID().slice(0, 8)}`,
     email,
     locale: app.locale,
+    countryCode,
   });
   await owner.dispose();
   // The first email is the privacy notice sent on creation; the second is the requested link.
@@ -457,6 +462,61 @@ test.describe("Privacy portal consent", () => {
     await expect(card.getByTestId("consent-notice-changed-ai_scoring")).toHaveCount(0);
     await app.expectGlobalCriteria("privacy.home.title", {
       apiRequests: [meUrl, apiUrl(app, "v1/portal/links"), apiUrl(app, "v1/portal/sessions"), consentUrl],
+    });
+  });
+
+  test("a grant while the erasure waits for a legal hold shows the message, and a withdrawal still works", async ({
+    app,
+    page,
+    account,
+  }) => {
+    test.setTimeout(120_000);
+    const consentUrl = apiUrl(app, "v1/portal/consents/ai_scoring");
+    const erasureUrl = apiUrl(app, "v1/portal/erasure");
+    await useOwnClientAddress(page);
+    // A US resident: the one-year legal hold schedules the erasure instead of running it.
+    await signInToPortal(app, account, { countryCode: "US" });
+    const card = page.getByTestId("consent-card-ai_scoring");
+    expect(await answerTo(page, "PUT", consentUrl, () => card.getByTestId("consent-grant-ai_scoring").click())).toBe(
+      200,
+    );
+    await expect(card.getByTestId("consent-status-ai_scoring")).toHaveText(app.t("privacy.consents.status.active"));
+
+    // The candidate asks for erasure in the same session (the portal has no erasure page yet).
+    const erased = await page.request.post(erasureUrl, {
+      data: { confirm: true },
+      headers: { Origin: app.monitor.appOrigin },
+    });
+    expect(erased.status()).toBe(200);
+    expect(((await erased.json()) as { status: string }).status).toBe("scheduled");
+
+    // The card still shows the grant it loaded: withdrawing it works, and writes nothing more,
+    // since the erasure already withdrew every consent.
+    expect(await answerTo(page, "PUT", consentUrl, () => card.getByTestId("consent-withdraw-ai_scoring").click())).toBe(
+      200,
+    );
+    await expect(card.getByTestId("consent-status-ai_scoring")).toHaveText(app.t("privacy.consents.status.withdrawn"));
+
+    // A new grant is refused with its own message, and the consent stays withdrawn.
+    app.monitor.expectErrorResponse({ url: consentUrl, status: 409 });
+    expect(await answerTo(page, "PUT", consentUrl, () => card.getByTestId("consent-grant-ai_scoring").click())).toBe(
+      409,
+    );
+    await expect(card.getByTestId("consent-erasure-scheduled-ai_scoring")).toHaveText(
+      app.t("privacy.consents.erasureScheduled"),
+    );
+    await expect(card.getByTestId("consent-status-ai_scoring")).toHaveText(app.t("privacy.consents.status.withdrawn"));
+    await screenshot(page, `privacy-grant-erasure-scheduled-${test.info().project.name}.png`, (name) =>
+      test.info().outputPath(name),
+    );
+    await app.expectGlobalCriteria("privacy.home.title", {
+      apiRequests: [
+        apiUrl(app, "v1/portal/me"),
+        apiUrl(app, "v1/portal/links"),
+        apiUrl(app, "v1/portal/sessions"),
+        consentUrl,
+        erasureUrl,
+      ],
     });
   });
 
