@@ -235,3 +235,4 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **One-click opt-out**: the link and the `List-Unsubscribe-Post` header that stop all outreach of the organization to the person in one action.
 - **Outreach opt-out**: the record, kept after erasure, that an address asked the organization to stop recruiting outreach.
 - **Hard bounce**: a permanent rejection of an email by the recipient's server, at send or in a delivery status notification; it ends the enrollment as `bounced`.
+- **Notice gate**: the one check that says whether a person has had the privacy notice before a WhatsApp step or a candidate-facing stage email goes to them: given, pending, or not given.
