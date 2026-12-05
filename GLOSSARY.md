@@ -224,9 +224,10 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Offer approver**: a user named on an offer who holds `offers.approve` and must approve its current revision before it can be sent.
 - **Dispatch lock**: the rule that an offer reaches the candidate only from `approved`, after every approver of its current revision has approved it, enforced in code and by database constraints.
 - **Offer letter**: the plain-text letter of an offer, rendered from placeholders and frozen at submission; the candidate signs its hash.
+- **Offer snapshot**: the rendered offer letter and every displayed term of an offer (pay and its period, bonus, variable pay, start date, contract type, additional terms), frozen at submission; its canonical digest is what approvers approve and the candidate signs.
 - **Pay finding**: a non-blocking note on an offer's pay against the job's salary range, shown to approvers.
 - **Offer link**: the private link that lets a candidate read and answer one offer; derived from a key, never stored.
-- **E-signature evidence**: what Talvoro records when a candidate accepts: the typed name, the agreement to sign electronically, the letter hash, the version, locale, and hash of the disclosure, the time, the address, and the user agent.
+- **E-signature evidence**: what Talvoro records when a candidate accepts: the typed name, the agreement to sign electronically, the offer snapshot digest, the version, locale, and hash of the disclosure, the time, the address, and the user agent.
 - **Atomic accept**: the one transaction that accepts an offer, fills its opening, moves the application to `hired`, and launches onboarding.
 - **Onboarding checklist**: the documents and questions a new hire completes for the job's Country Pack and contract type (Enterprise).
 - **Onboarding item**: one document of a checklist, with its status from `missing` to `accepted`.
