@@ -160,3 +160,23 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Pay transparency rule**: a Country Pack's rule on when a job must state its pay range.
 - **AI Job Architect**: the AI feature that drafts a job's description, weighted criteria, knockout questions, and scorecard template as a proposal a person reviews.
 - **Public job page**: the unauthenticated page of an `open` job at `/careers/{organization_slug}/jobs/{job_id}`.
+
+## Career site and applications
+
+- **Career site**: a business unit's public site at `/careers/{organization_slug}/{career_site_slug}`, built from a block document.
+- **Career site revision**: one immutable version of a career site's block document, `draft`, `published`, or `archived`; publishing an earlier one is a rollback.
+- **Block document**: the typed JSON of a career site: theme tokens and an ordered list of blocks. It holds no HTML, script, or link.
+- **Block**: one section of a career site, of one of eight types (`hero`, `stats_strip`, `culture_values`, `benefits_grid`, `team_testimonials`, `open_roles_board`, `faq_accordion`, `cta_banner`).
+- **Theme tokens**: a career site's `theme_mode`, `brand_primary_color`, `font_pair`, and `logo_url`.
+- **Contrast resolver**: the function that adjusts a brand color until it meets WCAG AA (4.5:1) against the site's surface.
+- **Open roles board**: the block that lists the unit's open jobs, with country and department filters.
+- **Fast Apply**: the public application form: name, contact, resume, knockout answers, and the consent bar, with no account.
+- **Consent bar**: the part of the form that shows the controller's privacy notice and offers each consent purpose, unticked.
+- **Identity resolution**: matching a public application to an existing candidate of the unit by tax ID, email, or phone, in that order, without overwriting stored fields (`upsert_candidate_identity`).
+- **Identity mismatch**: the fields an application submitted that differ from the matched candidate's stored values, shown to staff.
+- **Candidate document**: a stored file about a candidate, such as a resume, kept per application.
+- **Knockout flag**: the mark on an application with a disqualifying knockout answer; it never moves or rejects the application.
+- **Application source**: how an application arrived: `staff`, `career_site`, `job_board`, or `referral`.
+- **Job feed**: the XML list of an organization's open jobs that job boards read.
+- **`JobPosting` JSON-LD**: the structured data on a public job page that search engines read.
+- **Referral link**: an employee's personal link to an open job that attributes applications to them.

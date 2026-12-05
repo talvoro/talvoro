@@ -1,0 +1,558 @@
+# Career Site Builder, Fast Apply, Job Feeds, and Candidate Deduplication
+
+- **Status:** Draft (revision 1). Slices S1 to S5 are ready to file once this spec is merged. S1 builds on ATS-003 S3 (public job reads, not yet on `main`); S2 builds on ATS-004 S1 (the `applications` table) and ATS-002 S7 (the erasure outbox), neither on `main` yet (§11.4). Every backend slice builds on the architecture decisions A1 to A9 (§11.2), which the CTO answers in an ADR before that slice's own code starts.
+- **Edition:** Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`) for every requirement (§8). The Enterprise items of the epic's license scope (custom white-label domains, multi-locale sync) are not acceptance criteria of the epic and move to Phase 2 (§12), as the Board already decided for custom domains in ATS-001 (Q4). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
+- **Epic:** ATS-005. Depends on ATS-004 (`docs/specs/pipeline-and-scorecards.md`), ATS-003 (`docs/specs/job-requisitions.md`, ADR 0005), ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADR 0004), ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003), and ATS-000 (`docs/specs/shared-core-infrastructure.md`).
+
+## 1. Why
+
+A job that is approved and open still has to be found and applied to. Most companies have a career site that a web agency built once and nobody can change, or none at all, and an application form that asks for an account, a password, and the same work history the resume already holds. Candidates on a phone give up. Recruiters then find the same person three times in their database, once per job, with three different resumes.
+
+Talvoro gives every business unit, including each client of an RPO agency, a career site it describes in plain language ("a warm, modern page for a Lisbon fintech, with our benefits and an FAQ") and refines the same way ("Move open roles right below the hero"). The AI never writes HTML or JavaScript: it writes a typed document of known blocks, which the server validates and Talvoro's own components render, so a prompt cannot inject a script or break the layout. A person previews it on desktop and mobile, publishes it with an explicit click, and can return to any earlier version in one click.
+
+Every open job is published to search engines (Google for Jobs structured data) and to job boards (an XML feed), and applying takes less than a minute: a name, a contact, a resume (a PDF, a Word file, or a photo taken with the phone), the job's knockout questions, and the consent choices of the candidate's Country Pack. Behind the form, Talvoro recognizes a returning candidate by email, phone, or tax ID and adds the new application to the existing record, so the team sees one person with every application and every resume.
+
+This epic delivers:
+
+- the **career site builder**: block documents generated and refined by the LLM gateway, validated theme tokens with an automatic contrast fix, revisions, publish, and rollback;
+- the **public career site** at `/careers/{organization_slug}/{career_site_slug}`, with an open roles board wired to the unit's open jobs;
+- **Fast Apply**: a public application form and endpoint that stores the resume, records the knockout answers and the consent choices, and creates the application in the job's pipeline;
+- **identity resolution**: `upsert_candidate_identity`, which deduplicates candidates of a business unit by tax ID, email, or phone without losing a prior resume;
+- **job distribution**: `JobPosting` JSON-LD on every public job page, an XML job feed, and source attribution;
+- **referral links** for employees.
+
+## 2. Scope
+
+The epic's acceptance criteria (the epics pack) and nothing more. Anything beyond them is in §12, Phase 2.
+
+1. **Career site revisions (CE).** `career_site_revisions` per business unit with `draft`, `published`, and `archived` revisions, the prompt history, and the block document; one published revision per unit.
+2. **Block document (CE).** A strict, typed JSON document of eight block types (`hero`, `stats_strip`, `culture_values`, `benefits_grid`, `team_testimonials`, `open_roles_board`, `faq_accordion`, `cta_banner`) and theme tokens (`theme_mode`, `brand_primary_color`, `font_pair`, `logo_url`), with no HTML, script, or URL field outside the vetted ones, validated on every write.
+3. **Contrast resolver (CE).** A pure function that turns any brand color into colors that meet WCAG AA (at least 4.5:1) against the site's surfaces.
+4. **AI generation and refinement (CE).** The LLM gateway (BYOK, ATS-000 and ATS-001 S9) writes the next block document from a person's prompt and the current revision; the server validates it and stores it as a new draft revision.
+5. **Publish and rollback (CE).** An explicit publish by a person; publishing an earlier revision is the one-click rollback.
+6. **Public career site and open roles board (CE).** The published revision at a public address, and the unit's open jobs with country and department filters.
+7. **Fast Apply (CE).** The public application form contract and the application endpoint: name, email, optional phone, a resume (PDF, DOCX, JPEG, or PNG, checked by magic bytes), knockout answers, the Country Pack consent bar, and an optional tax ID where the pack offers it.
+8. **Identity resolution (CE).** `upsert_candidate_identity` by normalized tax ID, email, or E.164 phone, in a fixed order of precedence; prior resumes kept as candidate documents.
+9. **Job distribution (CE).** `JobPosting` JSON-LD on public job pages and `GET /v1/public/organizations/{organization_slug}/feeds/jobs.xml`, the source of each application (`career_site`, `job_board`, `referral`).
+10. **Referral links (CE).** A personal link per employee and job (`?ref=…`) that attributes the application to the referrer.
+11. **Frontend (CE).** The split-screen builder with chat, live desktop and mobile preview, theme controls, publish, and revision history; the public career site; the themed public job page with JSON-LD; the apply form; the department field in the job editor; the intake details in the application drawer; the referral links page. In `en-US` and `pt-BR`, Light and Dark for the app pages (the public site uses its own `theme_mode`, §5.3).
+
+## 3. Out of scope
+
+- **Resume parsing, OCR of photo resumes, and any AI reading of an application (ATS-006+018+019).** This epic stores the file and never sends candidate data to an LLM. The career site builder sends only staff prompts and the site's own content (§7.4).
+- **Rejecting or ranking on knockout answers.** A disqualifying answer flags the application for a person; it never moves, hides, or rejects it (decision P5; positioning: integrity signals never auto-reject).
+- **Pushing jobs to job board APIs.** Job boards pull the XML feed; posting through a board's own API, with accounts and credentials, is Phase 2 (§12).
+- **Merging or splitting candidates by hand, and deduplication across business units.** Each unit may be a different controller (consent and privacy spec §5.1), so identity resolution works inside one unit only.
+- **Candidate accounts, saved applications, and application status pages.** The candidate gets a confirmation email and the existing privacy portal.
+- **Free HTML, custom CSS, custom scripts, analytics tags, and uploaded fonts on the career site.**
+- **The Enterprise items of the epic's license scope:** custom white-label domains per business unit and automatic multi-locale sync per Country Pack (§12).
+- Everything listed in §12 (Phase 2).
+
+## 4. Conventions for every slice
+
+Everything in §4 of the shared core spec, the multi-tenant spec, the consent and privacy spec, the job requisitions spec, and the pipeline spec applies: typed configuration, no PII in logs, the injectable clock, no `sleep`, tenant-owned tables under forced row-level security with the schema test, `TenantTx` only through `AuthContext`, the cross-tenant proptest extended in every slice that adds a tenant table or an operation, `404` for another organization's IDs, and `403` inside the caller's organization. In addition:
+
+- **Typed IDs.** `CareerSiteRevisionId`, `CandidateDocumentId`, and `ReferralLinkId` are distinct newtypes over UUID.
+- **Business-unit-owned.** Career site revisions, candidate documents, and referral links belong to one business unit and live under `/v1/business-units/{business_unit_id}/…` (`…` below). Repository functions take `(&mut TenantTx, BusinessUnitId, …)` and filter on both columns (REL-01).
+- **Public routes.** Every route under `/v1/public/` takes no `AuthContext`, joins the allowlist and its route coverage test, and calls one `ats-core` function per operation that resolves the organization slug through a named system-scope lookup returning the ID only (ADR 0005 §2). Reads run in the read-only public transaction of ADR 0005 §2. The one public write of this epic, the application intake, runs in its own narrow transaction type (A1). Every unknown slug, unknown site, unpublished site, job that is not `open`, and another organization's ID gets the same `404 not-found` body. Responses carry `Cache-Control: no-store`, except the feed (§7.7).
+- **Staff free text** (prompts, block texts) and **candidate PII** (consent and privacy spec §4, which includes every resume file and its file name) never appear in logs, metric labels, Problem Details, `audit_logs` details, job payloads, or object keys.
+- **JSON columns** (`career_site_schema_json`, `prompt_history_json`, `knockout_answers`, `submitted_contact`) are typed in Rust, with `#[serde(default)]` on every optional member (REL-02) and unknown members rejected on write.
+- **Candidate-facing texts** (the application confirmation email) live with the portal emails in `crates/ats-core/src/country_packs/<id>/emails/`, in `en-US` and `pt-BR` (`CLAUDE.md` §1).
+- **Hiring events are candidate activity** (pipeline spec §4): a public application sets the candidate's `last_activity_at` and recomputes `retention_until`.
+- **Problem types added by this epic** (RFC 7807, as in shared core §5.3):
+
+| Type slug | Status | When |
+| :--- | :--- | :--- |
+| `career-site-conflict` | 409 | A publish names an `expected_published_revision_id` that is no longer the published one (another person published first); a slug change after the first publish; a publish without a slug. `detail` names the rule. |
+| `unsupported-file` | 422 | The resume's magic bytes are not PDF, DOCX, JPEG, or PNG, or it is larger than 10 MiB. `detail` names the rule, never the file name. |
+
+- **Existing types reused:** `validation-failed`, `forbidden`, `not-found`, `notice-changed` (a consent choice names a notice that is no longer current), `rate-limited`, `csrf-rejected`, `payload-too-large`, `enterprise-feature`, and the AI error mapping of the job requisitions spec §7.7 (`ai-not-configured`, budget and provider errors).
+
+## 5. Data model
+
+Column lists are the product contract. The ADR may add technical columns.
+
+### 5.1 `career_site_revisions` (CE, S1)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id` | uuid | Foreign keys; row-level security. |
+| `status` | text | `draft`, `published`, or `archived`. At most one `published` row per unit (a partial unique index). |
+| `parent_revision_id` | uuid, nullable | The revision this one was made from. Composite foreign key to the same unit's revisions. |
+| `language` | text | `en-US` or `pt-BR`: the language of the site's texts. |
+| `career_site_schema_json` | jsonb | The block document (§6). Never changes after insert. |
+| `prompt_history_json` | jsonb | `[ { kind: "generate" \| "refine", prompt, author_user_id, at } ]`: the parent's history plus this revision's prompt, at most the last 50 entries. Empty for a revision saved by hand from an empty base. Never changes after insert. |
+| `created_by` | uuid | The user who made it. Composite foreign key to `users`. |
+| `created_at` | timestamptz | |
+| `published_at` | timestamptz, nullable | The last time this revision became `published`. Null exactly while it has never been published (`draft`). |
+
+- **Immutable content.** Every generation, refinement, and manual save inserts a new `draft` revision. Only `status` and `published_at` ever change, and only through the publish function (§7.5).
+- **Status rule.** `draft` is a revision that has never been published; `published` is the live one; `archived` is a revision that was published and was replaced. Publishing any revision, `draft` or `archived`, makes it `published` and the previous `published` one `archived`, in one transaction.
+
+### 5.2 Business unit and job additions (CE, S1)
+
+- `business_units.career_site_slug` (text, nullable): `[a-z0-9-]`, 3 to 63 characters, not starting or ending with `-`, not `jobs`, unique per organization. Set by `PATCH …/career-site` (§7.3); required before the first publish; fixed after it (`409 career-site-conflict`).
+- `jobs.department` (text, nullable): 1 to 80 characters after trimming. A content field of the job (job requisitions spec §5.1): editable only while the job is `draft`, read by the guardrail like the title, and shown on public job pages and in the open roles board filter.
+
+### 5.3 Block document (CE, S1)
+
+Stored in `career_site_schema_json`; the full contract is §6.
+
+### 5.4 `candidates` additions (CE, S2)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `tax_id_kind` | text, nullable | A person tax ID kind of the Country Packs (for example `cpf`, `ssn`). Set together with `tax_id_digest`. |
+| `tax_id_digest` | bytea, nullable | A keyed digest of the normalized tax ID (A3). The tax ID itself is never stored. Unique per unit among non-anonymized candidates. Null after anonymization. |
+
+- `created_by` also accepts `{ kind: "candidate", id }`, the candidate's own ID, for a candidate created by a public application (the `CHECK` changes).
+- Staff set the tax ID with `POST` and `PATCH …/candidates` (`tax_id: { country_code, value }`, validated by the Country Pack's person tax ID rule; `422 tax_id.*` otherwise). The candidate response gains `tax_id: { kind, on_file: true } | null`, never the value or the digest.
+- The candidate data provider of ATS-002 S2 erases both columns.
+
+### 5.5 `candidate_documents` (CE, S2)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `candidate_id` | uuid | Composite foreign key to `candidates`; row-level security. |
+| `application_id` | uuid, nullable | The application it came with. Composite foreign key to `applications`. |
+| `kind` | text | `resume`. |
+| `object_key` | text | The `ObjectStore` key. No PII (A5). |
+| `content_kind` | text | `pdf`, `docx`, `jpeg`, or `png`, from the magic bytes. |
+| `size_bytes` | bigint | |
+| `sha256` | text | |
+| `file_name` | text, nullable | The name the candidate's browser sent, at most 255 characters, control characters removed. Candidate PII. |
+| `created_at` | timestamptz | |
+
+- A candidate keeps every document. A resume whose `sha256` equals one the candidate already has is not stored again: the new application links to the existing object through a new row with the same `object_key` (P7).
+- A provider of the candidate data registry (ATS-002 S7) claims the table: export lists each document with a one-hour signed URL in `files`; erasure deletes the rows and queues each distinct `object_key` in the `object_deletions` outbox.
+
+### 5.6 `applications` additions (CE, S2 and S3)
+
+ATS-004 S1 creates `applications` with `source = 'staff'`. This epic adds:
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `source` | text | Now `staff`, `career_site`, `job_board`, or `referral`. |
+| `source_detail` | text, nullable | For `job_board`, the `utm_source` value of the job page URL when it matches `[a-z0-9_-]{1,40}`; null otherwise. |
+| `knockout_answers` | jsonb, nullable | `[ { question_id, question, answer: "yes" \| "no", disqualifying } ]`: the job's questions as shown, the answers, and whether each answer was the disqualifying one. Null for staff applications. |
+| `knockout_flagged` | boolean | True when at least one answer was disqualifying. Default false. |
+| `privacy_notice` | jsonb, nullable | `{ pack, version, locale, sha256 }` of the privacy notice the form showed. Null for staff applications. |
+| `submitted_contact` | jsonb, nullable | `{ full_name, email, phone }` as the form sent them (normalized). Candidate PII, erased by the provider. Null for staff applications. |
+| `identity_mismatch` | text[] | The fields of `submitted_contact` that differ from the matched candidate's stored values (`full_name`, `email`, `phone`). Empty when the application created the candidate. |
+| `referral_link_id` | uuid, nullable | S3. Composite foreign key to `referral_links`. Set exactly when `source = 'referral'`. |
+
+`created_by` and the creating `stage_transitions.moved_by` are `{ kind: "candidate", id }` for a public application (the pipeline spec's `CHECK` gains the kind).
+
+### 5.7 `referral_links` (CE, S3)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `job_id` | uuid | Composite foreign key to `jobs`; row-level security. |
+| `referrer_user_id` | uuid | Composite foreign key to `users`. Unique per (job, referrer). |
+| `code` | text | 22 random base-62 characters from the operating system's CSPRNG; unique. |
+| `created_at` | timestamptz | |
+
+## 6. Block document (CE, S1)
+
+### 6.1 Shape
+
+```text
+CareerSiteDocument = {
+  version: 1,
+  theme: { theme_mode, brand_primary_color, font_pair, logo_url },
+  blocks: [ Block ]                      // 2 to 8
+}
+```
+
+- **Block** is one of the eight types below, each `{ type, id, … }`, where `id` is a UUID the server assigns when it is missing. Each type appears at most once; `hero` and `open_roles_board` appear exactly once. Their order is the page order.
+- Every member not listed is rejected, and every list and text has the limits given. Text is plain text: one line unless the table says "paragraphs", where line breaks separate paragraphs.
+
+| `type` | Members (text limits in characters) |
+| :--- | :--- |
+| `hero` | `headline` (1–120), `subheadline` (0–300), `cta_label` (1–40; scrolls to the open roles board) |
+| `stats_strip` | `items`: 2–4 of `{ value` (1–16), `label` (1–60) `}` |
+| `culture_values` | `title` (1–80), `items`: 2–6 of `{ title` (1–60), `description` (1–300), `icon` `}` |
+| `benefits_grid` | `title` (1–80), `items`: 2–12 of `{ title` (1–60), `description` (1–300), `icon` `}` |
+| `team_testimonials` | `title` (1–80), `items`: 1–6 of `{ quote` (1–500, paragraphs), `author_name` (1–80), `author_role` (0–80) `}` |
+| `open_roles_board` | `title` (1–80), `filters`: `{ country: bool, department: bool }` |
+| `faq_accordion` | `title` (1–80), `items`: 1–12 of `{ question` (1–200), `answer` (1–1,000, paragraphs) `}` |
+| `cta_banner` | `headline` (1–120), `button_label` (1–40; scrolls to the open roles board) |
+
+- **`icon`** is one name of a closed set of 24 icons the frontend bundles (the list is in `ats-core` and the frontend's icon map; a test keeps them equal).
+- **No link targets.** No block has a URL or an action other than scrolling to the open roles board or opening a job page of the board. A site can therefore never send a visitor elsewhere.
+
+### 6.2 Theme tokens
+
+| Token | Values |
+| :--- | :--- |
+| `theme_mode` | `light` or `dark`: the site's look for every visitor. |
+| `brand_primary_color` | `#RRGGBB`, as the person or the model chose it. |
+| `font_pair` | `talvoro` (the app's bundled fonts), `system_sans`, or `system_serif` (serif headings on the system sans body). No font is loaded from outside the app. |
+| `logo_url` | Null, or an absolute `https://` URL of at most 2,048 characters, without user information, rendered only as an `<img src>` with `referrerpolicy="no-referrer"`. |
+
+The resolved palette (§6.4) is not stored; every response computes it from the tokens.
+
+### 6.3 Validation (`career_site::document::validate`)
+
+One function validates every document, whoever wrote it (the model, a person, or a test), on every write. It enforces §6.1 and §6.2 and, as defence in depth behind a renderer that only ever writes text:
+
+- no text member contains `<` or `>`, a control character other than a line break where paragraphs are allowed, or, after removing whitespace and control characters and lowercasing, the sequences `javascript:`, `vbscript:`, `data:`, or `on<letters>=`;
+- `logo_url` parses as a URL whose scheme is exactly `https`, and its serialization contains none of the forbidden sequences above.
+
+A failure returns every violation as `validation-failed` with a JSON pointer and a code (`career_site.<rule>`), as other validations do.
+
+**Proptest (S1):** for arbitrary documents and arbitrary insertions of `<script`, `</script>`, `onerror=`, `OnLoad =`, `javascript:` (in any case, with inserted whitespace, tabs, newlines, and NUL characters), `vbscript:`, and `data:` into any text member or `logo_url`, the validator refuses the document; for arbitrary documents built only from allowed characters within the limits, it accepts them, and serializing and parsing an accepted document returns an equal document.
+
+### 6.4 Contrast resolver (`career_site::theme::resolve`)
+
+`resolve(brand_primary_color, theme_mode) -> ResolvedPalette { primary, on_primary, adjusted }` is pure.
+
+- **Surfaces.** Each `theme_mode` has a fixed surface color and body text color, defined once in `ats-core` and served to the frontend; the body text meets at least 7:1 on its surface.
+- **Rule.** `primary` is the brand color when its WCAG 2.x contrast ratio against the surface is at least 4.5:1; otherwise it is the closest color of the same hue (lightness changed in steps of 1% in OKLCH, darker on `light`, lighter on `dark`) that reaches 4.5:1. `on_primary` is the surface color, so a button label on `primary` has the same ratio. `adjusted` says whether `primary` differs from the input.
+- **Ratios** use the exact sRGB relative luminance of WCAG 2.x, computed in `f64` and compared without rounding up.
+
+**Proptest (S1):** for every brand color (arbitrary 24-bit values plus every value whose channels are in `{0, 1, 127, 128, 254, 255}`) and both modes: `contrast(primary, surface) >= 4.5` and `contrast(on_primary, primary) >= 4.5`; `resolve` of a resolved `primary` returns it unchanged (idempotent); a compliant input comes back unchanged with `adjusted: false`.
+
+## 7. Contracts
+
+### 7.1 Permissions (amends the multi-tenant spec §6.2)
+
+| Permission | Scope | Granted to |
+| :--- | :--- | :--- |
+| `career_site.manage` | unit | **new:** owner, admin, recruiter. Users only, never an API key: generation spends the unit's LLM budget and publishing is a person's decision. Reads, generates, edits, and publishes the unit's career site. |
+| `referrals.create` | unit | **new:** owner, admin, recruiter, hiring_manager, interviewer. Users only: a referral link belongs to a person. Creates and lists the caller's own referral links. |
+| `candidates.read` | unit | unchanged grants. Now also lists a candidate's documents and gets their download URLs (masked for `client_reviewer`, §8). |
+| `applications.read` | unit | unchanged grants (pipeline spec §7.1). Now also reads an application's intake details (§7.6). |
+
+S1 adds `career_site.manage`; S3 adds `referrals.create`. Each slice updates the role matrix in `ats-core`, the multi-tenant spec's §6.2 table, `GET /v1/roles`, and its snapshot. A unit permission that no API key ever gets is a rule of the role matrix that ATS-004 S3 also needs (`scorecards.read_all`); whichever slice lands first adds it, and the permission-matrix property test asserts it for every such permission.
+
+### 7.2 Public career site and open roles (CE, S1)
+
+| Operation | Success | Errors |
+| :--- | :--- | :--- |
+| `GET /v1/public/organizations/{organization_slug}/career-sites` | `200 { items: [ { career_site_slug, display_name } ] }`: the units with a published site, by display name | `404` |
+| `GET /v1/public/organizations/{organization_slug}/career-sites/{career_site_slug}` | `200 PublicCareerSite` | `404` |
+| `GET /v1/public/organizations/{organization_slug}/jobs` | ATS-003 §7.6, plus the query `?career_site&country_code&department` and, when `career_site` is given, `facets: { countries: [..], departments: [..] }` of that unit's open jobs | `404` |
+
+- `PublicCareerSite` = `{ career_site_slug, display_name, language, theme: { theme_mode, font_pair, logo_url, palette: ResolvedPalette, surfaces }, blocks, published_at }`. Only the `published` revision is ever served; drafts, archived revisions, and prompt history never are.
+- `display_name` is the unit's `branding_config.display_name`, else the organization's name (ATS-003 §7.6).
+- `PublicJobSummary` and `PublicJob` gain `department` and `career_site_slug` (the job's unit's slug when its site is published, else null), so a job page can take its site's theme.
+- The organization page `/careers/{organization_slug}` (ATS-003 S6) lists the published sites above its jobs.
+
+### 7.3 Career site settings and revisions (CE, S1)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET …/career-site` | `career_site.manage` | — | `200 { career_site_slug, public_url, published_revision_id, latest_revision_id, surfaces }` | |
+| `PATCH …/career-site` | `career_site.manage` | `{ career_site_slug }` | `200` | `409 career-site-conflict` (after the first publish), `409 conflict` (slug taken), `422` |
+| `GET …/career-site/revisions` | `career_site.manage` | `?cursor&limit` (max 100, default 50) | `200 { items, next_cursor }`, newest first, without documents | |
+| `GET …/career-site/revisions/{revision_id}` | `career_site.manage` | — | `200 Revision` | `404` |
+| `POST …/career-site/revisions` | `career_site.manage` | `{ parent_revision_id?, language, document }` | `201 Revision` (a manual save) | `422` |
+
+- `Revision` = `{ id, status, parent_revision_id, language, document, palette, prompt_history, created_by, created_at, published_at }`. List items omit `document` and `prompt_history` and add the prompt of the revision's own entry, so the history panel shows what each step asked for.
+- `audit_logs`: `career_site.revision_created` with `subject: { kind: "business_unit", id }`, the revision ID, and `kind` (`manual`, `generate`, `refine`); never a prompt or a text.
+
+### 7.4 AI generation and refinement (CE, S1)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST …/career-site/revisions/generate` | `career_site.manage` | `{ prompt, language, parent_revision_id? }` | `201 Revision` | `422`, the AI errors of the job requisitions spec §7.7 |
+
+- **No parent: generation.** The model writes a whole document from the prompt, the unit's display name, and the language. **With a parent: refinement.** The model gets the parent's document and the prompt and writes the whole next document. `prompt` is 1 to 2,000 characters.
+- **The call.** `LlmGateway::complete` with purpose `career_site.generate`, the prompt as untrusted input (shared core §5.5), and the block document's JSON Schema as the structured output schema. No candidate data exists in any input, so the consent guard does not apply (ADR 0005 §3). The trusted instructions name the language (`Output language: <language>`) and the mode (`Mode: generate` or `Mode: refine`), tell the model to keep every block and text of the parent that the prompt does not ask to change, and tell it not to invent numbers, names, or quotes it was not given.
+- **Then the server** assigns missing block IDs, keeps the IDs of blocks the parent had, runs §6.3, and stores a new `draft` revision whose parent is `parent_revision_id`. A document that fails §6.3 after the gateway's one repair attempt gets the gateway's schema error mapping and stores nothing. Nothing is ever published by this operation.
+- **No transaction across the call** (ADR 0005 §3): read the parent and commit, call the gateway, then insert the revision and its audit row in a new transaction. `audit_logs`: `career_site.ai_generated` with `{ llm_purpose, provider, model, usage_record_id, outcome }`, written also when the gateway failed after it was reached.
+- **Deterministic answers in E2E** (ADR 0005 §5): fixtures in `crates/ats-core/src/career_site/fixtures/`, one per (mode, language). The `generate` fixture puts `open_roles_board` last; the `refine` fixture is the same document with `open_roles_board` right after `hero`. They are selected by the `Mode:` and `Output language:` markers of the trusted instructions, never by the prompt.
+
+### 7.5 Publish and rollback (CE, S1)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST …/career-site/revisions/{revision_id}/publish` | `career_site.manage` | `{ expected_published_revision_id: uuid \| null }` | `200 Revision` | `409 career-site-conflict`, `404` |
+
+- **One transaction** (A7): lock the unit's career site, check that the published revision is `expected_published_revision_id` (else `409`, with the current one in the body), set the target `published` with `published_at` now and the previous one `archived`. Publishing the revision that is already published is idempotent.
+- **Rollback is publishing an earlier revision.** The history panel offers "Publish this version" on every revision, and "Roll back" on the previous published one. The public site changes at the commit.
+- `audit_logs`: `career_site.published` with the revision ID and the previous published revision ID.
+
+### 7.6 Fast Apply (CE, S2)
+
+| Operation | Success | Errors |
+| :--- | :--- | :--- |
+| `GET /v1/public/organizations/{organization_slug}/jobs/{job_id}/application-form` | `200 ApplicationForm` | `404` |
+| `POST /v1/public/organizations/{organization_slug}/jobs/{job_id}/applications` | `202`, always the same body | `404`, `403 csrf-rejected`, `409 notice-changed`, `413 payload-too-large`, `422 validation-failed`, `422 unsupported-file`, `429 rate-limited` |
+
+- `ApplicationForm` = `{ job: { id, title, language }, knockout_questions: [ { id, question } ], tax_id: { kind, label } | null, privacy: { controller: { display_name, privacy_contact_email }, privacy_notice: { pack, version, sha256, text }, purposes: [ { purpose, notice: { version, sha256, text } } ] }, files: { accepted: ["pdf", "docx", "jpeg", "png"], max_bytes: 10485760 } }`, in the locale of `?locale` (`en-US` default).
+  - **Knockout questions are shown, never their disqualifying answer** (this amends the job requisitions spec §7.6, which kept them out of public responses until an application path existed).
+  - **`privacy`** is the effective profile's notices of the job's unit (consent and privacy spec §6.3), and `purposes` lists `ai_scoring` and `talent_pool`, each unticked by default.
+  - **`tax_id`** is offered only where the job's country's pack marks a person tax ID as customary at application (in this epic: `br`, the CPF); it is always optional.
+- **The request** is `multipart/form-data` with two parts: `application` (JSON) and `resume` (the file). `application` = `{ full_name, email, phone?, phone_country_code?, tax_id?, locale, knockout_answers: [ { question_id, answer } ], consents: [ { purpose, notice_version, notice_sha256 } ], privacy_notice: { version, sha256 }, referral_code?, utm_source?, website }`.
+  - every current knockout question needs exactly one answer;
+  - `privacy_notice` must name the current notice (`409 notice-changed` otherwise), and so must each consent;
+  - `website` is a honeypot the form hides: a non-empty value gets the same `202` and stores nothing;
+  - the resume is checked by magic bytes with the `ObjectStore` validation of ATS-000 S3 (PDF, DOCX, JPEG, PNG), never by name or `Content-Type`, at most 10 MiB; the route's body limit is 11 MiB.
+- **Order of work.** Validate the body and the file, check `Origin`, then the rate limits (10 applications per client IP per hour, 5 per (organization, email) per hour, PostgreSQL fixed windows as in ADR 0003 §2; `429` with `Retry-After`), then write the object, then one transaction (A1, A2):
+  1. resolve the identity (§7.8), locking the candidate row first;
+  2. lock the job `FOR SHARE` and call `jobs::accepts_applications` (ADR 0005 §1); a job that is not `open` gets the same `404` as a public read;
+  3. when the candidate already has an application to this job, add the document to it and write `application.resubmitted`; otherwise create the application through the pipeline's intake function (pipeline spec §7.3) with its source, knockout answers, privacy notice, submitted contact, and identity mismatch, which writes its first `stage_transitions` row and enqueues the first stage's automations;
+  4. insert the `candidate_documents` row (§5.5);
+  5. record each ticked consent with `source = 'application_form'`, **only when this application created the candidate** (P4);
+  6. update the candidate's activity and `retention_until`;
+  7. enqueue the confirmation email.
+  An object written before a transaction that rolls back is deleted by the job of A5; it is never referenced.
+- **No enumeration.** The `202` body is the same whether the candidate was new, matched, already applied to the job, or the honeypot was filled. Only validation (`422`, `413`), `Origin` (`403`), a changed notice (`409`), the rate limits (`429`), and a job that is not public (`404`) answer differently, and none depends on whether a candidate exists.
+- **Confirmation email** to the submitted email, in the form's locale, through `EmailSender` with an idempotency key per application: the job title, the unit's display name, a link to the privacy portal, and, when the candidate already existed and ticked a consent, a sentence that consent choices are made in the portal. Never the knockout answers.
+- **Knockout answers.** Each answer is stored with the question as shown and whether it was the disqualifying one; `knockout_flagged` is true when any was. The application enters the first stage like every other application (P5).
+- `audit_logs`: `application.created` (pipeline spec) with `source`, `application.resubmitted`, `consent.granted` with `source`, `candidate.created` with `created_by.kind = "candidate"`; never a name, email, phone, answer, or file name.
+
+**Intake details for staff (S2).** The application response (pipeline spec §7.3) gains `intake: { source, source_detail, referral: { referrer: { id, display_name } } | null, knockout: { flagged, answers } | null, identity_mismatch, submitted_contact, privacy_notice } | null` (null for staff applications). `submitted_contact` passes through `PiiMasker`.
+
+### 7.7 Job distribution (CE, S3)
+
+**`JobPosting` JSON-LD.** `PublicJob` gains `posting_json_ld`, built by `ats_core::jobs::distribution::job_posting(&PublicJob, public_origin)`:
+
+- `@context` `https://schema.org/`, `@type` `JobPosting`, `title`, `description` (the plain-text description turned into `<p>` paragraphs and `<ul><li>` lists by the same rules as the public job page, every character escaped), `datePosted` (`opened_at`), `employmentType` (from a schema.org mapping each Country Pack contract type gains), `hiringOrganization` (`name`: the display name; `logo`: the site's `logo_url` when published), `jobLocation` (`addressLocality`, `addressRegion`, `addressCountry`) or, for remote jobs, `jobLocationType` `TELECOMMUTE` with `applicantLocationRequirements` the country, `baseSalary` when the job has pay (`currency`, `minValue`, `maxValue` in major units as decimal strings from minor units, `unitText` `HOUR`, `MONTH`, or `YEAR`), `identifier` (`name`: display name, `value`: job ID), `directApply` `true`, `url` the public job page.
+- The frontend writes it into one `<script type="application/ld+json">` of the job page with `<`, `>`, `&`, U+2028, and U+2029 escaped as `\u` sequences, so no value can close the element.
+
+**XML job feed.** `GET /v1/public/organizations/{organization_slug}/feeds/jobs.xml` (`?career_site` limits it to one unit):
+
+- `application/xml; charset=utf-8`, `Cache-Control: public, max-age=300`. Every `open` job of the organization (or unit), newest first, at most 5,000. An unknown slug or an organization without open jobs gets the same `404` as every public read.
+- The format is the widely accepted XML feed format that Indeed, Glassdoor, and Jooble read and LinkedIn's limited listings accept: `<source>` with `<publisher>`, `<publisherurl>`, `<lastBuildDate>`, and one `<job>` per job with `<title>`, `<date>`, `<referencenumber>`, `<url>`, `<company>`, `<city>`, `<state>`, `<country>`, `<postalcode/>`, `<description>`, `<salary>`, `<jobtype>`, `<category>` (the department), and `<remotetype>` for remote jobs. `<url>` is the public job page with `?utm_source=job_feed`.
+- Text is escaped (`&`, `<`, `>`, `"`, `'`), never wrapped in `CDATA`. Characters that XML 1.0 does not allow (most control characters) are removed, and the job page shows the same text without them.
+- **Proptest (S3):** for arbitrary public jobs (any Unicode, `<`, `&`, `]]>`, quotes, control characters, empty optional fields, amounts at the limits of every currency exponent), the XML parses with a conforming parser and each job's fields read back equal to the job's fields after the documented control-character removal; the JSON-LD parses, reads back equal, and, embedded with the escaping above, never contains `</script` or `<!--` in any case.
+
+**Source attribution.** The job page keeps `ref` and `utm_source` from its URL for the apply form. A valid `referral_code` of that job sets `source = referral`; otherwise a `utm_source` sets `job_board` with `source_detail`; otherwise `career_site`. An unknown or mistyped code, another job's code, and a code whose referrer is deactivated are ignored without an error, so a broken link never blocks an application.
+
+### 7.8 Identity resolution (CE, S2)
+
+`ats_core::candidates::identity::upsert_candidate_identity(tx, business_unit, SubmittedIdentity) -> IdentityOutcome { candidate_id, created: bool, mismatch: Vec<IdentityField> }`.
+
+- **Keys,** each normalized before any lookup:
+  - **tax ID:** the Country Pack's person tax ID rule for the given country (checksum included; an invalid one gets `422 tax_id.*`), then the keyed digest (A3);
+  - **email:** trimmed and lowercased (the stored form of `candidates.email`, equivalent to `CITEXT` equality);
+  - **phone:** E.164 by `normalize_phone(input, default_country) -> Result<E164, PhoneError>` (A4), where `default_country` is `phone_country_code`, else the job's country.
+- **Precedence.** Look up the non-anonymized candidates of the unit by tax ID, then email, then phone. The first key that matches exactly one candidate decides; a key that matches more than one candidate (possible for phone) is skipped. No match creates a candidate. A later key never overrides an earlier one, and a candidate that matched is never changed by a key it did not match on.
+- **Never overwrites.** A match adds; it never changes the stored name, email, phone, country, or tax ID. The submitted values go to the application's `submitted_contact`, and the fields that differ go to `identity_mismatch`, which the application drawer shows. A tax ID given for a matched candidate without one is not stored (it is unproven), and is listed in `identity_mismatch` as `tax_id`.
+- **Concurrency** (A2): two applications with the same key at the same moment resolve to one candidate (test).
+- **Pure core.** The decision is a pure function `resolve(keys, matches) -> Decision` that the property test uses: deterministic, independent of the order in which matches are listed, never choosing a candidate that matched no key, and idempotent (applying the same submission twice yields the same candidate and one application).
+- **E.164 proptest (S2):** for arbitrary inputs and default countries, `normalize_phone` of its own output returns the same output (idempotent); formatting variants of one number (spaces, dots, dashes, parentheses, `00` or `+` international prefix, the national trunk prefix) normalize to the same value; every output matches the existing `candidates.phone` `CHECK`.
+
+### 7.9 Candidate documents (CE, S2)
+
+| Operation | Permission | Success | Errors |
+| :--- | :--- | :--- | :--- |
+| `GET …/candidates/{candidate_id}/documents` | `candidates.read` | `200 { items: [ { id, kind, content_kind, size_bytes, file_name, application_id, created_at } ] }`, newest first | `404` |
+| `POST …/candidates/{candidate_id}/documents/{document_id}/download` | `candidates.read` | `200 { url, expires_at }`: a signed URL valid for 5 minutes | `404`, `410 candidate-anonymized` |
+
+`file_name` passes through `PiiMasker`; for a masked viewer (`client_reviewer`, EE) the download answers `403 forbidden`. Each download writes `candidate_document.downloaded` to `audit_logs`.
+
+### 7.10 Referral links (CE, S3)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST …/jobs/{job_id}/referral-links` | `referrals.create` | — | `201 { id, job_id, url, created_at }`, or `200` with the caller's existing link | `409 job-state-conflict` (job not `open`), `404` |
+| `GET …/referral-links` | `referrals.create` | `?cursor&limit` | `200 { items: [ { id, job: { id, title, status }, url, applications } ] }`: the caller's own links | |
+
+- `url` is `<PUBLIC_ORIGIN>/careers/{organization_slug}/jobs/{job_id}?ref={code}`. `applications` is a count; a referrer never reads the applications or candidates their link brought.
+- The application's `intake.referral` names the referrer for staff with `applications.read`.
+
+## 8. Edition split
+
+| Requirement | Edition | Crate |
+| :--- | :--- | :--- |
+| Career site builder, public site, Fast Apply, identity resolution, candidate documents, JSON-LD, the feed, referral links, and every page of this epic | CE | `ats-core`, `ats-api`, `ats-workers`, `frontend/` |
+| Masked `submitted_contact` and document file names, and no document download, for `client_reviewer` | EE (the `PiiMasker` of ATS-001) | `ats-ee` |
+| Custom white-label domains and multi-locale sync | EE, Phase 2 (§12) | — |
+
+The edition parity transcript (multi-tenant spec §9.3) gains the career site, document, and referral operations of non-external-client users in the slices that add them.
+
+## 9. Slices and acceptance criteria
+
+Each slice is one ticket and one pull request. Order: **S1 → (S2, S4)**, **S2 → S3**, **(S3, S4) → S5**. Backend engineers take S1, S2, and S3; the frontend engineer takes S4 as soon as S1 is merged, and S5 after S2, S3, and S4. Every backend slice regenerates `openapi/openapi.json` and `frontend/src/lib/api-types.gen.ts` and passes the full gate, existing E2E suite included.
+
+| Slice | Depends on | Waits for |
+| :--- | :--- | :--- |
+| S1 Career site builder API (the API contract) | ATS-003 S3 (public job reads, `PublicReadTx`) | ADR: A6, A7 |
+| S2 Fast Apply and identity resolution | S1, ATS-004 S1 (`applications`), ATS-002 S7 (erasure outbox) | ADR: A1, A2, A3, A4, A5, A9 |
+| S3 Job distribution and referral links | S2 | ADR: A8 |
+| S4 Career site builder and public site pages | S1, ATS-003 S6 (public job pages) | — |
+| S5 Fast Apply pages, themed job pages, intake details, and referrals | S3, S4, ATS-004 S4 (application drawer) | — |
+
+### Files and tables shared with epics in flight
+
+So engineers on different epics can work at the same time, each slice lists what it shares with ATS-002 S7, S8, S10, ATS-003 S3, S4, S6, S7, and ATS-004 S1 to S5. Rebase before the gate when one of them has merged.
+
+| Slice | Shared |
+| :--- | :--- |
+| S1 | Tables: `business_units` (new column), `jobs` (new `department` column; the guardrail's checked fields), `audit_logs` (new actions). Files: the role matrix and its snapshot (`crates/ats-core/src/auth/permissions.rs`; ATS-003 S3 and ATS-004 S1, S3 edit it), the `AuditEvent` enum (`crates/ats-core/src/privacy/audit.rs`), `crates/ats-core/src/jobs/` (drafts, guardrail fields, `jobs::public` from ATS-003 S3), the public route allowlist and coverage test (`auth_coverage.rs`), the cross-tenant proptest harness, the edition parity transcript (`crates/ats-diff-oracle/`, a `CODEOWNERS` path), the fake provider's marker fixtures (ATS-003 S4), `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/`. |
+| S2 | Tables: `candidates` (new columns, the `created_by` `CHECK`), `applications` and `stage_transitions` (new columns, the principal `CHECK`; ATS-004 S1 creates them), `privacy_consents` (the `source` `CHECK`; append-only), `audit_logs`. Files: `crates/ats-core/src/candidates.rs`, the pipeline intake function (ATS-004 S1), the provider list (`crates/ats-core/src/privacy/registry.rs`; ATS-002 S7, ATS-004 S1, S3), the consent ledger writer (`crates/ats-core/src/privacy/`), `crates/ats-workers/src/lib.rs` (ATS-002 S7, ATS-004 S2 add jobs), the country pack emails, `Cargo.toml` and `Cargo.lock` if A4 adds a dependency, the public route allowlist, the cross-tenant proptest harness, the parity transcript, `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/`. |
+| S3 | Tables: `applications` (`referral_link_id`). Files: the Country Pack contract type files (a schema.org mapping column), `jobs::public` (ATS-003 S3), the role matrix and its snapshot, the public route allowlist, the cross-tenant proptest harness, `Cargo.toml` and `Cargo.lock` if A8 adds a dependency, `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/`. |
+| S4 | Files: the router tree (`frontend/src/routes/careers/` from ATS-003 S6, `frontend/src/routes/_app/settings/`), the job editor (`frontend/src/routes/_app/jobs/$jobId.tsx`; ATS-003 S6, S7 change it), `frontend/src/locales/en-US.json` and `pt-BR.json`, the settings sub-nav. |
+| S5 | Files: the public job page (ATS-003 S6), the application drawer (ATS-004 S4, S5), the candidate page (`frontend/src/routes/_app/candidates/$candidateId.tsx`; ATS-004 S4), the locale bundles. |
+
+### S1. Career site builder API (backend; full gate)
+
+Depends on: ATS-003 S3. Waits for: the ADR answers to A6 and A7. Delivers the API contract S4 builds on. Its pull request carries no spec change; this spec's PR added the `FEATURE_MAP.md` rows and the `GLOSSARY.md` entries.
+
+1. Migration: `career_site_revisions` (§5.1) under forced row-level security with the partial unique index on `published`; `business_units.career_site_slug` and `jobs.department` (§5.2). The schema test passes.
+2. The block document types, `validate` (§6.3), and the JSON Schema the gateway uses, generated from the same Rust types (A6). **Proptest:** the injection and round-trip properties of §6.3.
+3. `resolve` (§6.4). **Proptest:** the contrast properties of §6.4.
+4. The operations of §7.2, §7.3, §7.4, and §7.5 with `career_site.manage` (users only) in the role matrix, its snapshot, and `GET /v1/roles`. `jobs.department` in the job create, update, and read contract and the guardrail's checked fields.
+5. Generation and refinement through `LlmGateway::complete` with the fixtures of §7.4: with `LLM_PROVIDER=fake`, generate returns the `generate` fixture of the language, refine returns the `refine` fixture with `open_roles_board` right after `hero` and the block IDs of the parent kept; a prompt that contains a `Mode:` or `Output language:` line still gets the fixture of the real mode and language; an invalid model answer stores nothing; the audit row is written after a gateway failure and holds no prompt text (canary test).
+6. Publish and rollback: two concurrent publishes with the same `expected_published_revision_id` yield one `200` and one `409` (test); after publishing A, then B, then A again, A is `published`, B `archived`, and the public read returns A's document.
+7. Public reads: the same `404` body for an unknown slug, an unknown site, a unit without a published site, and another organization's site (test asserting status, headers apart from `Date` and the trace ID, and body); a draft is never served; `prompt_history` and `created_by` never appear in a public response. The open roles filters and facets return only `open` jobs of that unit.
+8. **Proptest, zero cross-tenant access** covers `career_site_revisions` and the new operations, and the public operations with one organization's slug and another's site slug.
+
+### S2. Fast Apply and identity resolution (backend; full gate)
+
+Depends on: S1, ATS-004 S1, ATS-002 S7. Waits for: the ADR answers to A1, A2, A3, A4, A5, and A9. Security-sensitive: the first unauthenticated write of tenant data, file upload, consent records, and identity matching.
+
+1. Migration: the `candidates` additions (§5.4), `candidate_documents` (§5.5) under forced row-level security, the `applications` additions of §5.6 except `referral_link_id`, the `created_by` and `moved_by` kind `candidate`, and `privacy_consents.source` `application_form` (the append-only table's `CHECK` only; its triggers and grants unchanged).
+2. `normalize_phone` and `upsert_candidate_identity` (§7.8) with the pure `resolve`. **Proptests:** the E.164 properties and the identity resolution properties of §7.8.
+3. The application form and the application operation of §7.6, in the order of work given there, with the job `FOR SHARE` contract of ADR 0005 §1.
+4. **No enumeration (test):** the `202` response is byte-identical apart from `Date` and the trace ID for a new candidate, a candidate matched by each key, a repeat application to the same job, and a filled honeypot.
+5. **Never overwrites (test):** an application that matches a candidate by phone with another name and email leaves the candidate's stored fields unchanged, sets `identity_mismatch` to `[full_name, email]`, and keeps both resumes; an application to a second job by email adds a second application and a second document to one candidate.
+6. **Consent from the form (tests):** a new candidate's ticked purposes are recorded with `source = 'application_form'` and the notice shown; a matched candidate's are not, and the confirmation email says where to choose; a stale notice gets `409 notice-changed` and stores nothing, object included.
+7. **Uploads (tests):** each accepted kind is stored with its magic-byte kind; a renamed executable, an HTML file named `.pdf`, a macro-enabled `.docm`, and an 11 MiB file are refused; no object remains after a refused or rolled-back request (A5); no object key contains PII.
+8. Rate limits per IP and per (organization, email) on the injectable clock; `Origin` checked; the job `404` for a job that is not `open`, including one closed between the form read and the submit (test with the job locked).
+9. Concurrency: two simultaneous applications with the same email to two jobs create one candidate and two applications (test).
+10. The confirmation email through `RecordingEmailSender` and Mailpit, in both locales, with the idempotency key; captured logs contain no submitted name, email, phone, or file name (canary test).
+11. Staff reads: `intake` on the application response (§7.6), the document list and download (§7.9), `PiiMasker` on `submitted_contact` and `file_name` in both editions, `tax_id` on `POST`/`PATCH …/candidates` (§5.4).
+12. The candidate data provider for `candidate_documents` and the new columns: export lists the documents with signed URLs; erasure nulls the tax ID digest and `submitted_contact`, deletes the document rows, and queues each object once (test with two rows sharing one object).
+13. **Proptest, zero cross-tenant access** covers `candidate_documents` and the new operations, and the public operations with one organization's slug and another's job ID.
+
+### S3. Job distribution and referral links (backend; full gate)
+
+Depends on: S2. Waits for: the ADR answer to A8.
+
+1. Migration: `referral_links` (§5.7) under forced row-level security; `applications.referral_link_id`.
+2. `posting_json_ld` on `PublicJob` (§7.7) and the schema.org mapping of every contract type of every pack (a test fails on an unmapped contract type).
+3. The XML feed (§7.7) with its `404` equality and `Cache-Control`.
+4. **Proptests:** the XML and JSON-LD round-trip and embedding properties of §7.7.
+5. `referrals.create` (users only) in the role matrix, its snapshot, and `GET /v1/roles`; the operations of §7.10; one link per (job, referrer).
+6. Source attribution (§7.7) in the intake of S2: a valid code sets `referral` and `referral_link_id`; an unknown code, another job's code, or a code whose referrer is deactivated, with a `utm_source`, sets `job_board`; neither sets `career_site` (tests). The referrer's list counts applications and returns no candidate data.
+7. **Proptest, zero cross-tenant access** covers `referral_links` and the new operations, and the feed with one organization's slug and another unit's site.
+
+### S4. Career site builder and public site pages (frontend)
+
+Depends on: S1, ATS-003 S6.
+
+1. `/settings/career-site` (permission `career_site.manage`, in the settings sub-nav): a split screen with the chat on one side and the live preview on the other. The chat sends prompts to generate and refine and lists the revision's prompt history; the preview renders the latest revision with the same block components as the public site, in a desktop frame and a 390-pixel mobile frame switched by a toggle, using container queries so the frame width, not the window, decides the layout.
+2. Theme controls: mode, brand color, font pair, and logo URL, saved as a manual revision; when the API's palette has `adjusted: true`, the control shows the requested and the applied color and says that the color was adjusted to meet contrast rules. Block texts and order can be edited by hand and saved as a revision.
+3. Publish: an explicit "Publish" button with a confirmation that names the public address; the slug is asked for on the first publish; a `409 career-site-conflict` shows who changed what and reloads. The revision history lists every revision with its prompt, status, and time, with "Publish this version" and "Roll back".
+4. The public site at `/careers/{organization_slug}/{career_site_slug}`, outside the app shell: every block type, the site's `theme_mode` and palette as CSS custom properties from the API (never a hard-coded color), the open roles board with country and department filters and links to job pages, texts rendered only as text, `lang` set to the site's language, and the translated not-found page for every `404`. `/careers/{organization_slug}` lists the published sites.
+5. The job editor's department field (§5.2).
+6. Playwright E2E (`frontend/e2e/career-site-builder.spec.ts`) against the fake LLM provider: generate a site from a prompt, refine it with "Move open roles right below the hero" and see the board move in the preview, switch to the mobile frame, publish, open the public site as an anonymous visitor on a desktop and a mobile viewport and see the board right after the hero with an open job, publish the first revision again (rollback) and see the board last; a brand color with low contrast shows the adjustment. Zero console errors. In `en-US` and `pt-BR`, Light and Dark for the app pages.
+
+### S5. Fast Apply pages, themed job pages, intake details, and referrals (frontend)
+
+Depends on: S3, S4, ATS-004 S4.
+
+1. The public job page (ATS-003 S6) takes its site's theme and header when the job's unit has a published site, writes `posting_json_ld` as in §7.7, and keeps `ref` and `utm_source` for the form.
+2. The apply form at `/careers/{organization_slug}/jobs/{job_id}/apply`: name, email, optional phone with country, the resume field (`accept` PDF, DOCX, JPEG, PNG; on a phone it offers the camera), the knockout questions as yes-or-no choices, the optional tax ID where offered, and the consent bar: the privacy notice summary with a link to its full text, and one unticked choice per purpose with its notice. Client-side checks mirror the API's; server errors are translated. A confirmation page on `202`. The form's language follows the page locale.
+3. The application drawer (ATS-004 S4) shows the intake details: source and referrer, the knockout answers with a "Knockout answer" flag that never hides or moves the card, the identity mismatch with the submitted values, the privacy notice version, and the resumes with download; the candidate page lists every application and document.
+4. `/referrals` (permission `referrals.create`): the caller's links with copy buttons and counts; "Get referral link" on an open job.
+5. Playwright E2E (`frontend/e2e/fast-apply.spec.ts`): on a mobile viewport, an anonymous visitor opens a job from the published site and completes the form with a JPEG photo resume in under 60 seconds of test time, ticks no consent, and sees the confirmation; the job page holds one `JobPosting` JSON-LD whose title, pay, and location match the job; the same email applies to a second job from a referral link; the recruiter sees one candidate with two applications, two resumes, the referrer, and the knockout flag; the Mailpit confirmation arrives. Zero console errors.
+6. Playwright E2E (`frontend/e2e/career-site-journey.spec.ts`), the epic's verification journey in one run: generate, refine, publish, desktop and mobile rendering, the JSON-LD, the photo-resume apply in under 60 seconds, cross-job deduplication, and the rollback, with zero console errors. Both E2E files run in `en-US` and `pt-BR`, Light and Dark for the app pages.
+
+## 10. Verification gate
+
+Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its final commit, plus `cargo deny check licenses bans sources`. A new dependency (A4, A8) goes to the CTO before it lands.
+
+- `proptest`: block document injection and round trip, the contrast resolver (S1); E.164 idempotence and identity resolution (S2); XML and JSON-LD round trip and embedding (S3).
+- Playwright E2E per §9 S4 and S5, against the deterministic fake LLM provider, Mailpit, and the test object store, with no real keys or accounts.
+
+| Slice | `FEATURE_MAP.md` row (Feature) | E2E spec or test command | Gate mode |
+| :--- | :--- | :--- | :--- |
+| ATS-005 S1 | Career site builder API: immutable revisions, the validated block document and theme tokens, the WCAG AA contrast resolver, AI generation and refinement through the LLM gateway, publish and one-click rollback, the public career site and open roles board with country and department filters, `career_site.manage` | `cargo test -p ats-core -p ats-api` (block injection and round-trip proptest, contrast proptest, publish races, public `404` equality, cross-tenant proptest, parity transcript) | Full (existing E2E suite) |
+| ATS-005 S2 | Fast Apply and identity resolution: the public application form and endpoint with magic-byte resume upload, knockout answers and flags, the Country Pack consent bar, no enumeration, rate limits, `upsert_candidate_identity` by tax ID, email, or E.164 phone without overwriting or losing resumes, candidate documents | `cargo test -p ats-core -p ats-api -p ats-workers` (E.164 and identity proptests, intake transaction and concurrency, uploads, consent from the form, no-enumeration, Mailpit, erasure provider, cross-tenant proptest) | Full (existing E2E suite) |
+| ATS-005 S3 | Job distribution and referral links: `JobPosting` JSON-LD, the XML job feed, source attribution, `referrals.create` | `cargo test -p ats-core -p ats-api` (XML and JSON-LD round-trip proptests, feed `404` equality, referral attribution, cross-tenant proptest) | Full (existing E2E suite) |
+| ATS-005 S4 | Career site builder with chat, live desktop and mobile preview, theme controls, publish and rollback, and the public career site | `frontend/e2e/career-site-builder.spec.ts` | Full (UI) |
+| ATS-005 S5 | Fast Apply form with photo resume, themed job page with JSON-LD, intake details in the application drawer, referral links page, and the epic's verification journey | `frontend/e2e/fast-apply.spec.ts`, `frontend/e2e/career-site-journey.spec.ts` | Full (UI) |
+
+## 11. Decisions
+
+### 11.1 Board questions
+
+None. The epic's acceptance criteria are all in a slice. The Enterprise items of the license scope (custom domains, multi-locale sync) are not acceptance criteria and move to Phase 2, as the Board decided for custom domains in ATS-001 (Q4); this is reported on the epic issue.
+
+### 11.2 Architecture decisions for the CTO (ADR)
+
+| ID | Decision needed | What this spec assumes | Tickets it changes |
+| :--- | :--- | :--- | :--- |
+| A1 | The first unauthenticated write of tenant data: the transaction type of the public application intake, what it may write, and how a route gets it. | A `PublicIntakeTx` like ADR 0005 §2's `PublicReadTx` (slug resolved by a named system-scope lookup, `talvoro.organization_id` set, row-level security on) with a `pub(crate)` constructor, accepted only by the intake functions of `candidates::identity`, the pipeline intake, `candidate_documents`, and the consent writer for `application_form`. | S2 |
+| A2 | The lock order of an intake with identity resolution: how two concurrent submissions with the same key serialize before a candidate row exists, and how that fits ADR 0004 §1 (candidate first) and the pipeline spec's order (candidate, application, job `FOR SHARE`). | Transaction-scoped advisory locks on each normalized key's digest in ascending order, then the candidate row, then the job `FOR SHARE`, then the application. | S2 |
+| A3 | The tax ID digest: algorithm, key source and per-organization derivation, and rotation. | HMAC-SHA-256 under a key derived per organization from a new secret (`IDENTITY_DIGEST_KEY`); startup refuses a missing key when any digest exists; rotation is a documented re-key job, out of this epic. | S2 |
+| A4 | E.164 normalization: a dependency (`phonenumber`, MIT or Apache-2.0) or an in-repo normalizer with calling codes and trunk prefixes in `countries.tsv`. | The dependency, if `cargo deny` accepts it and it builds without OpenSSL; otherwise the in-repo normalizer. | S2 |
+| A5 | The upload path: multipart parsing and the 11 MiB body limit on one route, writing the object before the transaction, the object key layout, and deleting an object whose transaction rolled back. | The object is written under a random key before the transaction; a row in an orphan outbox written outside the transaction and deleted by the intake's commit, swept by a job after one hour. | S2 |
+| A6 | The block document's single source of truth: Rust types from which the validator, the gateway's JSON Schema, and the OpenAPI schema are all derived, and how the frontend's types follow. | `utoipa`-derived schemas from the Rust types; a test that the gateway schema and the OpenAPI component agree. | S1 |
+| A7 | Publish serialization: what row a publish locks, and the database invariant for one published revision per unit. | The business unit row locked `FOR UPDATE` by publish and slug changes; the partial unique index as the backstop. | S1 |
+| A8 | XML and JSON-LD serialization: a writer dependency or in-repo escaping, and the conforming parser the round-trip test uses (a dev-dependency). Whether search engines need a server-rendered page beyond the SPA's JSON-LD (ADR 0001). | In-repo escaping for the writer and `quick-xml` (MIT) as a dev-dependency for the test; JSON-LD written by the SPA, which Google reads from rendered pages, with no change to ADR 0001. | S3 |
+| A9 | Public rate limits: the keys and windows of the intake limits on the counters of ADR 0003 §2. | Their own key prefixes, SHA-256 of `(organization, email)` and of the IP, never in clear. | S2 |
+
+### 11.3 Made in this spec (product)
+
+| ID | Decision |
+| :--- | :--- |
+| P1 | A career site belongs to a business unit, so each client of an RPO agency gets its own site and theme, at `/careers/{organization_slug}/{career_site_slug}`. |
+| P2 | The model writes a whole block document each time, never HTML and never a patch; the server validates every document the same way, whoever wrote it. Every step is an immutable revision, so any earlier one can be published again. |
+| P3 | A site has no link to anywhere else and no free URL other than the logo, so a prompt cannot turn it into a phishing page. |
+| P4 | Consent choices on the form are recorded only for a candidate the application created. For a candidate who already existed, the form cannot prove that the person submitting is the same one, so the choices are made in the privacy portal, which proves control of the email. |
+| P5 | A disqualifying knockout answer flags the application; it never moves, hides, or rejects it. A person decides. |
+| P6 | Identity resolution never overwrites a stored identity field from a public form, and records every difference for staff, because the form is unauthenticated. |
+| P7 | Every resume is kept, per application; an identical file is stored once. |
+| P8 | The tax ID is optional, offered only where the Country Pack says it is customary at application (Brazil's CPF in this epic), and stored only as a keyed digest. |
+| P9 | The public response to an application never reveals whether the person was already known. |
+
+### 11.4 Assumptions on unmerged contracts
+
+| Contract | Delivered by | Used by |
+| :--- | :--- | :--- |
+| `jobs::public` (`list_open`, `get_open`), `PublicReadTx`, `organizations::public_id_by_slug`, `jobs::accepts_applications` with the `FOR SHARE` intake contract, `jobs.approve` in the role matrix | ATS-003 S3 | S1 (public reads and filters), S2 (intake), S4 and S5 E2E (an open job, approved in setup) |
+| The public job pages `/careers/{organization_slug}` and `/careers/{organization_slug}/jobs/{job_id}` | ATS-003 S6 | S4, S5 |
+| The fake provider's `respond_for_marker` | ATS-003 S4 | S1 criterion 5 |
+| `applications` and `stage_transitions` with `source` and the principal `CHECK`, the pipeline intake function (first stage, first transition, automations enqueued), `application-exists`, `GET …/candidates/{candidate_id}/applications` | ATS-004 S1 | S2 |
+| A unit permission never granted to an API key (`scorecards.read_all`) | ATS-004 S3, or S1 here, whichever lands first | S1, S3 |
+| The application drawer | ATS-004 S4 | S5 |
+| The `object_deletions` outbox, the providers' erase, and `privacy.delete_objects` | ATS-002 S7 | S2 criterion 12 |
+
+Already on `main`: `ObjectStore` with magic-byte validation and signed URLs, the LLM gateway with structured output and the fake provider, `EmailSender` with Mailpit (ATS-000); `AuthContext`, `TenantTx`, the role matrix, `PiiMasker`, the counters of ADR 0003 §2, the person tax ID rules of the Country Packs (ATS-001); `candidates`, the consent ledger, the privacy notices and profiles, `audit_logs`, the candidate data provider registry and export (ATS-002 S1 to S6); `jobs` with knockout questions and the job editor (ATS-003 S1, S2, S5).
+
+## 12. Phase 2
+
+Beyond the epic's acceptance criteria; none of these is a slice of this epic.
+
+- **Enterprise:** custom white-label domains per business unit (TLS certificates and a hosting environment, ATS-001 Q4), and automatic multi-locale sync of a site per Country Pack.
+- Unpublishing a site without publishing another revision; scheduled publishing.
+- The legal guardrail on career site texts.
+- Logo upload (instead of a URL), uploaded fonts, more block types, and images in blocks.
+- HEIC photos, multi-page photo resumes, and resume parsing (ATS-006).
+- Posting to job board APIs behind a `JobBoardPublisher` trait, a sitemap, and per-board feeds.
+- A CAPTCHA or proof-of-work on the form, beyond the honeypot and rate limits.
+- Staff merge and split of candidates, and storing a tax ID given for a matched candidate after the candidate proves it in the portal.
+- Referral link revocation, rewards, and referral reports.
+- Conversion analytics of the career site and the form.
+
+## 13. Glossary additions
+
+Added to `GLOSSARY.md` by this spec's pull request, in a new "Career site and applications" section.
+
+- **Career site**: a business unit's public site at `/careers/{organization_slug}/{career_site_slug}`, built from a block document.
+- **Career site revision**: one immutable version of a career site's block document, `draft`, `published`, or `archived`; publishing an earlier one is a rollback.
+- **Block document**: the typed JSON of a career site: theme tokens and an ordered list of blocks. It holds no HTML, script, or link.
+- **Block**: one section of a career site, of one of eight types (`hero`, `stats_strip`, `culture_values`, `benefits_grid`, `team_testimonials`, `open_roles_board`, `faq_accordion`, `cta_banner`).
+- **Theme tokens**: a career site's `theme_mode`, `brand_primary_color`, `font_pair`, and `logo_url`.
+- **Contrast resolver**: the function that adjusts a brand color until it meets WCAG AA (4.5:1) against the site's surface.
+- **Open roles board**: the block that lists the unit's open jobs, with country and department filters.
+- **Fast Apply**: the public application form: name, contact, resume, knockout answers, and the consent bar, with no account.
+- **Consent bar**: the part of the form that shows the controller's privacy notice and offers each consent purpose, unticked.
+- **Identity resolution**: matching a public application to an existing candidate of the unit by tax ID, email, or phone, in that order, without overwriting stored fields (`upsert_candidate_identity`).
+- **Identity mismatch**: the fields an application submitted that differ from the matched candidate's stored values, shown to staff.
+- **Candidate document**: a stored file about a candidate, such as a resume, kept per application.
+- **Knockout flag**: the mark on an application with a disqualifying knockout answer; it never moves or rejects the application.
+- **Application source**: how an application arrived: `staff`, `career_site`, `job_board`, or `referral`.
+- **Job feed**: the XML list of an organization's open jobs that job boards read.
+- **`JobPosting` JSON-LD**: the structured data on a public job page that search engines read.
+- **Referral link**: an employee's personal link to an open job that attributes applications to them.
