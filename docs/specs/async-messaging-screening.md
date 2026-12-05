@@ -2,7 +2,7 @@
 
 - **Status:** Draft (revision 2). Slices S1a, S1b, and S2 to S5 are ready to file once this spec is merged. S1a builds on ATS-001 S8a1 (the guarded `TenantTx` of ADR 0007 §1); S1b also builds on ATS-004 S1 (`applications`) and S2 (the transactional enqueue on a `TenantTx`, ADR 0008 §2); none of them is on `main` yet (§11.4). Every backend slice builds on the architecture decisions A1 to A9 (§11.2), which the CTO answers in an ADR before that slice's own code starts.
 - **Edition:** Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`) for every requirement of this spec (§8). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
-- **Epic:** ATS-008. Depends on ATS-000 (`docs/specs/shared-core-infrastructure.md`: storage, the LLM gateway, email, the Underway worker), ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADR 0004: the consent guard, the AI audit log, erasure), ATS-004 (`docs/specs/pipeline-and-scorecards.md` on pull request #66, ADR 0008: applications, the application drawer, the transactional enqueue), ATS-003 (`docs/specs/job-requisitions.md`, ADR 0005: jobs and the legal guardrail), and ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003: tenancy, roles, Country Packs, encrypted secrets).
+- **Epic:** ATS-008. Depends on ATS-000 (`docs/specs/shared-core-infrastructure.md`: storage, the LLM gateway, email, the Underway worker), ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADR 0004: the consent guard, the AI audit log, erasure), ATS-004 (`docs/specs/pipeline-and-scorecards.md`, ADR 0008, ADR 0009: applications, the application drawer, the transactional enqueue), ATS-003 (`docs/specs/job-requisitions.md`, ADR 0005: jobs and the legal guardrail), and ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003: tenancy, roles, Country Packs, encrypted secrets).
 
 ## 1. Why
 
@@ -592,12 +592,11 @@ None open. The epics pack's license scope names two Enterprise features, multi-n
 | `applications` with the composite key `(organization_id, business_unit_id, job_id, id)`, the application drawer, and the lock order of ADR 0008 §3 in code | ATS-004 S1; the drawer in ATS-004 S4 | S1b; S5 |
 | The transactional enqueue on a `TenantTx` (`enqueue_using`) and the claim, send, and fenced write of ADR 0008 §2 in code | ATS-004 S2 | S1b criteria 3, 6, 8 |
 | The guarded `TenantTx` constructor and `DbError::LockTimeout` (ADR 0007 §1) | ATS-001 S8a1 | every write of S1a to S4 |
-| The pipeline spec itself (`docs/specs/pipeline-and-scorecards.md`) | pull request #66 | §4, §7.5, §7.8 |
 | The erasure outbox `object_deletions` and the erasure function that calls the providers | ATS-002 S7 (pull request #70) | S1b criterion 10, S3 criterion 8 |
 | The knockout rules of the guardrail | ATS-003 S2b (pull request #71) | S1a criterion 4 |
 | `privacy_consents.source` values added by ATS-005 (`application_form`) | ATS-005 S2, not a dependency: S1b's `CHECK` change keeps every value present on `main` when it lands | S1b criterion 1 |
 
-Already on `main`: the consent guard, `complete_for_candidate`, the AI audit log (ATS-002 S5); `candidates` with `phone` and `locale`, `PiiMasker`, `audit_logs`, the provider registry and the candidate export (ATS-002 S2, S3, S6); the legal guardrail (ATS-003 S2); jobs with `location_country_code` (ATS-003 S1); the Country Pack registry and the notices (ATS-001 S3, ATS-002 S1); `SECRETS_ENCRYPTION_KEYS` (ATS-001 S9a); the `ObjectStore` with OGG magic bytes and signed URLs, the LLM gateway with the OpenAI-compatible adapter, `EmailSender`, Mailpit, and the Underway worker (ATS-000).
+Already on `main`: the pipeline spec (`docs/specs/pipeline-and-scorecards.md`) with ADR 0008 and ADR 0009 (their decisions, not their code); the consent guard, `complete_for_candidate`, the AI audit log (ATS-002 S5); `candidates` with `phone` and `locale`, `PiiMasker`, `audit_logs`, the provider registry and the candidate export (ATS-002 S2, S3, S6); the legal guardrail (ATS-003 S2); jobs with `location_country_code` (ATS-003 S1); the Country Pack registry and the notices (ATS-001 S3, ATS-002 S1); `SECRETS_ENCRYPTION_KEYS` (ATS-001 S9a); the `ObjectStore` with OGG magic bytes and signed URLs, the LLM gateway with the OpenAI-compatible adapter, `EmailSender`, Mailpit, and the Underway worker (ATS-000).
 
 ## 12. Phase 2
 
