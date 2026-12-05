@@ -227,6 +227,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Offer snapshot**: the rendered offer letter and every displayed term of an offer (pay and its period, bonus, variable pay, start date, contract type, additional terms), frozen at submission; its canonical digest is what approvers approve and the candidate signs.
 - **Pay finding**: a non-blocking note on an offer's pay against the job's salary range, shown to approvers.
 - **Offer link**: the private link that lets a candidate read and answer one offer; derived from a key, never stored.
+- **Contact binding**: what an offer or onboarding link and the records made through it are bound to: the digest of the candidate's email, or, for a candidate without an email, a keyed digest of their other identity keys; a change of it ends the links.
 - **E-signature evidence**: what Talvoro records when a candidate accepts: the typed name, the agreement to sign electronically, the offer snapshot digest, the version, locale, and hash of the disclosure, the time, the address, and the user agent.
 - **Atomic accept**: the one transaction that accepts an offer, fills its opening, moves the application to `hired`, and launches onboarding.
 - **Onboarding checklist**: the documents and questions a new hire completes for the job's Country Pack and contract type (Enterprise).
