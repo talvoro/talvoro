@@ -117,7 +117,7 @@ The chained row keeps what the AI Act's record-keeping asks for and holds no per
   - `portal_links`: organization, business unit, candidate, `token_sha256` (unique), `message_id`, `created_at`, `expires_at` (24 hours), `used_at`.
   - `portal_sessions`: organization, business unit, candidate, `token_sha256` (unique), `evidence_message_id`, `created_at`, `idle_expires_at`, `absolute_expires_at`. Like staff sessions, the idle expiry is extended at most once per minute.
 - **System-scope functions** (named functions in `ats-core`, ADR 0003 §1):
-  - `portal::links::candidates_for_link(organization_slug, email)`: the organization and every non-anonymized candidate with that email in it;
+  - `portal::links::candidates_for_link(organization_slug, email)`: the organization and every non-anonymized candidate with that email in it. Email is one of two proofs of control: a candidate with a phone and no email signs in with a one-time code instead (ADR 0010 section 5), and every link, code and session is bound to the key it proved (ADR 0010 section 6);
   - `portal::links::redeem(token_hash, now)`: in one `SystemTx`, `UPDATE portal_links SET used_at = $now WHERE token_sha256 = $1 AND used_at IS NULL AND expires_at > $now RETURNING …`, then a check that the candidate is not anonymized, then the new session. A token can therefore be redeemed only once, even by two requests at the same moment;
   - `portal::sessions::find_by_token_hash`;
   - expired links and sessions are deleted by the existing purge job.
@@ -125,7 +125,7 @@ The chained row keeps what the AI Act's record-keeping asks for and holds no per
 - **Separation.** `AuthContext` reads only `__Host-talvoro_session` and `Authorization: Bearer`; `PortalContext` reads only `__Host-talvoro_portal` and refuses a request that carries a Bearer key. Every `/v1/portal/*` route takes `PortalContext`, and no other route does. So a portal session cannot reach a staff handler and a staff session cannot reach a portal handler, whichever cookies the browser holds. The spec's test checks this over every operation in the OpenAPI document.
 - **Cookie:** `__Host-talvoro_portal`, with the staff cookie's attributes (`HttpOnly; Secure; SameSite=Lax; Path=/`, no `Domain`).
 - **CSRF:** the existing `Origin` check covers every unsafe portal request, because none carries a Bearer key. The link token travels in the request body; the page reads it from the URL fragment, so it reaches no server log.
-- **Evidence.** `EmailSender` sends each link with a Message-ID that Talvoro generates and stores on the link. The session copies it, and each consent row the session writes stores it as `evidence_message_id`.
+- **Evidence.** `EmailSender` sends each link with a Message-ID that Talvoro generates and stores on the link. The session copies it, and each consent row the session writes stores it as `evidence_message_id`. A session opened by a one-time code copies the Talvoro-generated ID of that code's challenge instead (ADR 0010 section 7).
 - **Throttling** reuses the PostgreSQL fixed-window counters of ADR 0003 §2 with their own key prefix, and the same client IP rule.
 - **Recent sign-in** for erasure compares the session's `created_at` with the injectable clock.
 
