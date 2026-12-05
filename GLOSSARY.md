@@ -194,6 +194,34 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Live board event**: an IDs-only notice that a committed change touched a job's board, after which each open board refetches what it shows.
 - **Volume run**: the shared scheduled and on-demand load test (`ats-load`) that runs each epic's scenarios on a seeded dataset and compares them with their p95 budgets; for the pipeline board, 120,000 applications on one job. A green run is a release criterion.
 
+## Resume parsing and matching
+
+- **Resume parse**: one run of extraction and profile building on one candidate document, `pending`, `awaiting_consent`, `succeeded`, or `failed`.
+- **Source text**: the visible text of a resume after hidden text is removed; every citation offset points into it.
+- **Hidden text**: text in a resume that a reader of the rendered page cannot see (invisible, transparent, too low in contrast with what is under it, tiny, squeezed, covered, clipped, or zero-width) and that Talvoro removes before any AI reads the resume.
+- **Authenticity warning**: a flag for a person that a resume contains hidden text, an instruction aimed at an AI, or a fake delimiter. It never changes a score or a stage.
+- **Parsed profile (`parsed_profile_json`)**: the structured positions, skills with time windows, location, and languages extracted from a resume.
+- **Skill window**: a period, in months, during which a candidate used a skill.
+- **Postal geocoder**: the trait that turns a country and postal code into coordinates for distance.
+- **Inbound email**: a resume sent to a jobs address and posted to Talvoro by the operator's mail relay, accepted from the relay only when it reports a DMARC-aligned sender.
+- **Inbound relay key**: the one API key of a business unit created with `inbound_email_relay`, the only caller whose `Authentication-Results` header Talvoro reads. A message posted by anyone else has no sender authentication.
+- **Eligible document**: a resume document that may be parsed, scored, and read by AI: accepted, and, for Fast Apply, sent by a confirmed submission.
+- **Resume document (of an application)**: the document an application is scored and explained from: the one a staff member selected, else the newest eligible resume that came with the application.
+- **Current evaluation**: a stored score whose scoring parse, match settings version, and criteria digest all equal the application's and the job's now. Any other stored score is read as pending.
+- **Scoring parse**: the latest succeeded parse of an application's resume document.
+- **Document review**: a staff member's accept or reject of a document mailed in or uploaded by an API key, which waits as `pending_review` until then; for a message sent to a job, the accept also creates the application.
+- **Match settings**: a job's weights of the three score components, its recency window, and its seniority level.
+- **Hybrid match score**: the deterministic 0.0 to 5.0 score of an application, in steps of 0.5, computed from three subscores and the match settings, with a 0 to 100 value and a tier (`high`, `medium`, `low`).
+- **Subscores**: `overall_skill_sim` (how well the skills fit the criteria), `recent_skill_sim` (the same, weighted toward recently used skills), and `seniority_fit` (experience against the job's level).
+- **Recency window**: the number of months within which a skill counts fully toward `recent_skill_sim`.
+- **Re-ranking preview**: a ranking computed with proposed weights from stored subscores, without storing anything.
+- **Fit explanation**: the AI-written explanation of up to ten criteria of an application's fit, in two dimensions (Skill Relevance, Experience Relevance), each with a polarity and an optional citation. It never changes the score.
+- **Citation**: a quote with its place in the source (page and offsets, or a transcript timestamp) that backs one criterion of an explanation.
+- **Anti-hallucination verifier**: `verify_quote_exists_in_source`, which accepts a citation only when its quote is found verbatim in the source and downgrades it otherwise.
+- **Downgraded citation**: a citation the verifier could not find; its quote is dropped and the criterion is shown as "Not found in the resume".
+- **Input hash**: the digest of everything an explanation depends on (job content, calibration, resume); a change makes the cached explanation stale.
+- **Candidate visibility**: the per-job setting that lets candidates see the criteria of their evaluation in the privacy portal.
+
 ## Job calibration
 
 - **Job calibration**: anchoring a job's match score to 1 to 3 anonymized reference profiles, through criteria one person submits and a second person approves.
