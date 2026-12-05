@@ -91,6 +91,7 @@ mod tests {
             is_external_client: false,
             branding_config: BrandingConfig::default(),
             privacy_contact_email: None,
+            retention_days: None,
             archived_at: archived.then(|| "2026-12-01T00:00:00Z".parse().unwrap()),
             created_at: "2026-11-30T00:00:00Z".parse().unwrap(),
         }

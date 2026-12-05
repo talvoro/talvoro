@@ -127,8 +127,21 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Hash chain**: the link from each AI audit row to the previous one of its organization by hash, so a changed, removed, or inserted row is detectable.
 - **Candidate data provider**: a module's registered export and erase functions for the tables where it stores candidate data.
 - **Compliance audit trail (`audit_logs`)**: the append-only record of privacy-relevant actions by staff, candidates, and the system.
-- **Privacy portal**: the candidate's self-service pages at `/privacy/{organization_slug}`, reached by magic link.
+- **Privacy portal**: the candidate's self-service pages at `/privacy/{organization_slug}`, reached by magic link or by one-time code.
 - **Magic link**: a single-use, 24-hour email link that opens a portal session for one candidate.
+- **Identity key**: one of a candidate's email, phone, person tax ID, or LinkedIn profile URL; a live candidate has at least one, and each is unique per business unit among non-anonymized candidates. The email is optional.
+- **Proof of control**: evidence that a person controls an identity key: the magic link for an email, the one-time code for a phone. Only a proven key opens the portal.
+- **One-time code**: a single-use, 10-minute, 6-digit code sent to a candidate's phone that opens a portal session or confirms a submission.
+- **Code channel**: the organization's messaging account that sends one-time codes and phone messages; without it, phone sign-in is unavailable.
+- **Privacy notice outcome**: whether the notice owed on staff, API, or import creation was sent (by email or phone), deferred to a later day, possibly delivered (an unresolved phone send that staff give another way), not delivered (no address, or no code channel), or recorded as given another way.
+- **Recorded request**: a data subject request that reached staff outside the portal, recorded with how it arrived and a statement that the person's identity was checked.
+- **Phone session**: a portal session opened by a one-time code or a recovery code. It may read the overview without AI evaluations and the status (not the text) of privacy requests, withdraw consent, and file requests, and grant consent only on an enrolled phone that no other record of the organization holds, and only when its code was requested after the enrollment; it cannot export or erase.
+- **Shared number**: a phone number that non-anonymized candidates of several business units of one organization hold. A phone session on it reads and withdraws but never grants consent, and when the share ends the remaining record grants by phone only after a new staff identity check.
+- **Enrolled phone**: a candidate's phone that the candidate proved by confirming the public submission that created the candidate, or that a `privacy.manage` user checked; it lapses 12 months after its last phone sign-in, and a change of the phone clears it.
+- **Identity check**: a `privacy.manage` user's statement that they checked a person's identity, or the same candidate's confirmation in an email-link session; it releases an export or erasure filed in a phone session (`awaiting_identity_check`).
+- **Key change notice**: a message, with no key value, token, or code and with only the link to the unit's public privacy page, sent to a candidate's other email or phone when an email or phone is added, changed, or cleared, or when consent changes in a phone session; it is never deferred to a later day.
+- **Daily code ceiling**: the most billable code messages an organization sends in a UTC day (default 200), split into a recovery reserve, a quarter for career site confirmations, a quarter for candidate messages (notices), and the public allowance; once the public allowance is spent, public code requests send nothing more until the next day, and only staff can see that.
+- **Recovery code**: a one-time code that a `privacy.manage` user sends to a candidate's phone with the person's identity check recorded in the same step, from a reserve that public requests cannot spend. Its message links to the portal's recovery page with a handle; it opens a phone session for that one candidate, also when the public allowance is spent, and a newer one replaces it once the newer one may have been delivered.
 - **Portal session**: a candidate's sign-in to the privacy portal, separate from staff sessions.
 - **Privacy request**: an export, erasure, human review, or dispute request, with a due date from the effective profile.
 - **Human review request**: a candidate's request that a person review an AI evaluation about them.
@@ -180,6 +193,41 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Keyset cursor**: a page position given by the last row's sort key (`stage_entered_at`, `id`), so a page at any depth reads only its own rows.
 - **Live board event**: an IDs-only notice that a committed change touched a job's board, after which each open board refetches what it shows.
 - **Volume run**: the shared scheduled and on-demand load test (`ats-load`) that runs each epic's scenarios on a seeded dataset and compares them with their p95 budgets; for the pipeline board, 120,000 applications on one job. A green run is a release criterion.
+
+## Job calibration
+
+- **Job calibration**: anchoring a job's match score to 1 to 3 anonymized reference profiles, through criteria one person submits and a second person approves.
+- **Reference profile**: a resume of a current high performer (`internal`) or a profile written for the job (`model`), attached to a job to calibrate it. It is never a candidate.
+- **Anonymization pipeline**: the deterministic rules that remove a reference profile's personal data before it is stored, embedded, or read by an AI.
+- **Redaction term**: a word the uploader gives to be removed from a reference profile, such as the person's name. Required for every profile except a model profile attested to describe no real person. It is never stored.
+- **Anonymized text**: a reference profile's text after the anonymization pipeline and any manual redactions; the only form of a reference profile Talvoro keeps or sends to a provider.
+- **Placeholder**: the marker (`[name]`, `[contact]`, `[education]`, and so on) that replaces a removed span in anonymized text.
+- **Reference embeddings**: the embeddings of the skills and domains extracted from a reference profile.
+- **Inferred criterion**: a skill or domain criterion proposed from the reference profiles, with its support.
+- **Support**: the number of reference profiles that show an inferred criterion.
+- **Calibration criterion**: an inferred criterion that was submitted with its weight and approved by a second person.
+- **Calibration submission**: the selection, weights, and share a user submits for approval; a different user with `jobs.approve` approves or rejects exactly that submission.
+- **Calibration share**: the part of the target weight that calibration criteria carry against the job's own criteria.
+- **Effective share**: the part of the target weight the calibration criteria really carry after weight normalization; it can be lower than the calibration share when the job has many criteria of its own.
+- **Target criteria**: the criteria the match score uses: the job's own and its approved calibration criteria. With their embeddings they form the job's **target vector**.
+- **Calibration version**: a counter on the job that changes on every approval or removal of a calibration; it invalidates the job's explanations.
+- **Ranking diff**: the job's ranking just before an approval compared with the ranking after the re-score.
+
+## Talent pool search and rediscovery
+
+- **Talent pool**: the candidates of a business unit whose `talent_pool` and `ai_scoring` consents are both active; the only candidates search and rediscovery can return.
+- **Talent profile**: the searchable, derived record of a candidate in the talent pool: a full-text document, skill keys, experience, location, and a profile embedding, rebuilt from the latest parse.
+- **Hybrid search**: one ranking of the talent pool that fuses a semantic (vector) ranking and a full-text ranking with Reciprocal Rank Fusion, under deterministic filters.
+- **Reciprocal Rank Fusion (RRF)**: the fusion of several rankings by the sum of `1 / (k + rank)` over the rankings that contain a candidate, with `k = 60`.
+- **Natural-language search**: a recruiter's question translated by AI into a structured filter and a semantic text.
+- **Structured search filter**: the skills, experience, location and radius, pay ceiling, and contract types a search applies; shown as removable chips.
+- **Semantic text**: the part of a query compared by meaning, through its embedding.
+- **Skill key**: a normalized run of one to four words of a skill name, matched exactly by a skill filter.
+- **Job preferences**: the pay and contract types staff recorded that a candidate wants; they filter only on a known mismatch.
+- **Match justification**: the reasons, computed by Talvoro, that a candidate appears in a search or a rediscovery: branch ranks, matched skills, experience, distance, and preferences.
+- **Talent rediscovery**: the automatic search for consenting past candidates that runs when a job opens.
+- **Rediscovery suggestion**: a candidate placed in a job's Sourced / Rediscovered column by talent rediscovery, until a person adds or dismisses it. It is not an application.
+- **Sourced / Rediscovered column**: the column before the first stage of a job's board that lists its rediscovery suggestions.
 
 ## Migration importer
 

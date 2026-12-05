@@ -126,6 +126,14 @@ pub enum ApiError {
     /// privacy spec §4).
     #[error("notice changed")]
     NoticeChanged,
+    /// A consent grant while the candidate's erasure is scheduled behind a legal hold (consent
+    /// and privacy spec §4, §7.6).
+    #[error("erasure scheduled")]
+    ErasureScheduled,
+    /// A portal erasure from a portal session opened more than 15 minutes ago (consent and
+    /// privacy spec §4, §7.6).
+    #[error("recent sign-in required")]
+    RecentSignInRequired,
     /// The operation is not allowed in the job's current status, such as an edit of a job that
     /// is not a draft (job requisitions spec §4). `detail` names the status.
     #[error("job state conflict")]
@@ -191,6 +199,8 @@ impl ApiError {
             Self::Conflict { .. } => &CONFLICT,
             Self::CandidateAnonymized => &CANDIDATE_ANONYMIZED,
             Self::NoticeChanged => &NOTICE_CHANGED,
+            Self::ErasureScheduled => &ERASURE_SCHEDULED,
+            Self::RecentSignInRequired => &RECENT_SIGN_IN_REQUIRED,
             Self::JobStateConflict { .. } => &JOB_STATE_CONFLICT,
             Self::RateLimited { .. } => &RATE_LIMITED,
             Self::BudgetExhausted { .. } => &BUDGET_EXHAUSTED,
@@ -359,6 +369,10 @@ kinds! {
         "This candidate's personal data was erased; the record can no longer change.";
     NOTICE_CHANGED: "notice-changed", CONFLICT, "Notice Changed",
         "The notice changed since it was shown. Read the current notice and decide again.";
+    ERASURE_SCHEDULED: "erasure-scheduled", CONFLICT, "Erasure Scheduled",
+        "You asked us to erase your data. Until the erasure runs, you cannot give consent.";
+    RECENT_SIGN_IN_REQUIRED: "recent-sign-in-required", FORBIDDEN, "Recent Sign-In Required",
+        "Erasing your data needs a sign-in from the last 15 minutes. Request a new link and try again.";
     JOB_STATE_CONFLICT: "job-state-conflict", CONFLICT, "Job State Conflict",
         "The operation is not allowed in the job's current status.";
     RATE_LIMITED: "rate-limited", TOO_MANY_REQUESTS, "Rate Limited",

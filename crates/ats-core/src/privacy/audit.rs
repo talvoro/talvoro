@@ -159,6 +159,8 @@ pub enum Subject {
     Organization(OrganizationId),
     /// A job (job requisitions spec §7.4).
     Job(JobId),
+    /// A business unit, such as its retention setting.
+    BusinessUnit(BusinessUnitId),
 }
 
 impl Subject {
@@ -167,6 +169,7 @@ impl Subject {
             Self::Candidate(_) => "candidate",
             Self::Organization(_) => "organization",
             Self::Job(_) => "job",
+            Self::BusinessUnit(_) => "business_unit",
         }
     }
 
@@ -175,6 +178,7 @@ impl Subject {
             Self::Candidate(id) => id.as_uuid(),
             Self::Organization(id) => id.as_uuid(),
             Self::Job(id) => id.as_uuid(),
+            Self::BusinessUnit(id) => id.as_uuid(),
         }
     }
 
@@ -240,11 +244,22 @@ pub enum AuditEvent {
         notice_version: u32,
         portal_session_id: PortalSessionId,
     },
+    /// A withdrawal: the candidate's own, through the portal session named, or one written by
+    /// an erasure (spec §7.6), which names the portal session only when the candidate erased
+    /// through the portal.
     ConsentWithdrawn {
         purpose: Purpose,
         consent_id: ConsentId,
         notice_version: u32,
-        portal_session_id: PortalSessionId,
+        portal_session_id: Option<PortalSessionId>,
+    },
+    /// The sweeper found a grant past its `expires_at` that was still the pair's latest row
+    /// (spec §7.8). `consent_id` is the new `expired` row; `grant_id` the grant it ends.
+    ConsentExpired {
+        purpose: Purpose,
+        consent_id: ConsentId,
+        grant_id: ConsentId,
+        notice_version: u32,
     },
     PortalLinkSent {
         link_id: PortalLinkId,
@@ -287,6 +302,29 @@ pub enum AuditEvent {
     PrivacyRequestResolved {
         request_id: Uuid,
     },
+    /// An erasure under a legal hold, recorded with the date it runs (spec §7.6).
+    ErasureScheduled {
+        request_id: Uuid,
+        execute_after: Timestamp,
+    },
+    /// The candidate's personal data was erased on request; `objects` stored objects were queued
+    /// for deletion.
+    ErasureCompleted {
+        request_id: Uuid,
+        objects: u64,
+    },
+    /// The sweeper erased a candidate whose retention had ended (spec §7.8).
+    RetentionAnonymized {
+        request_id: Uuid,
+        objects: u64,
+    },
+    /// A unit's retention setting changed (spec §5.2): the days before and after (`None` is the
+    /// Country Pack default) and how many candidates' retention dates were recomputed.
+    BusinessUnitRetentionChanged {
+        previous_days: Option<u32>,
+        retention_days: Option<u32>,
+        candidates: u64,
+    },
 }
 
 impl AuditEvent {
@@ -297,6 +335,7 @@ impl AuditEvent {
             Self::CandidateUpdated { .. } => AuditAction::CandidateUpdated,
             Self::ConsentGranted { .. } => AuditAction::ConsentGranted,
             Self::ConsentWithdrawn { .. } => AuditAction::ConsentWithdrawn,
+            Self::ConsentExpired { .. } => AuditAction::ConsentExpired,
             Self::PortalLinkSent { .. } => AuditAction::PortalLinkSent,
             Self::PortalSignedIn { .. } => AuditAction::PortalSignedIn,
             Self::AiSkippedNoConsent { .. } => AuditAction::AiSkippedNoConsent,
@@ -305,6 +344,10 @@ impl AuditEvent {
             Self::ExportGenerated { .. } => AuditAction::ExportGenerated,
             Self::PrivacyRequestCreated { .. } => AuditAction::PrivacyRequestCreated,
             Self::PrivacyRequestResolved { .. } => AuditAction::PrivacyRequestResolved,
+            Self::ErasureScheduled { .. } => AuditAction::ErasureScheduled,
+            Self::ErasureCompleted { .. } => AuditAction::ErasureCompleted,
+            Self::RetentionAnonymized { .. } => AuditAction::RetentionAnonymized,
+            Self::BusinessUnitRetentionChanged { .. } => AuditAction::BusinessUnitRetentionChanged,
         }
     }
 
@@ -320,8 +363,13 @@ impl AuditEvent {
                 consent_id,
                 notice_version,
                 portal_session_id,
-            }
-            | Self::ConsentWithdrawn {
+            } => json!({
+                "purpose": purpose.as_str(),
+                "consent_id": consent_id,
+                "notice_version": notice_version,
+                "portal_session_id": portal_session_id,
+            }),
+            Self::ConsentWithdrawn {
                 purpose,
                 consent_id,
                 notice_version,
@@ -371,6 +419,38 @@ impl AuditEvent {
             Self::ExportGenerated { request_id } => json!({ "request_id": request_id }),
             Self::PrivacyRequestCreated { request_id } => json!({ "request_id": request_id }),
             Self::PrivacyRequestResolved { request_id } => json!({ "request_id": request_id }),
+            Self::ConsentExpired {
+                purpose,
+                consent_id,
+                grant_id,
+                notice_version,
+            } => json!({
+                "purpose": purpose.as_str(),
+                "consent_id": consent_id,
+                "grant_id": grant_id,
+                "notice_version": notice_version,
+            }),
+            Self::ErasureScheduled {
+                request_id,
+                execute_after,
+            } => json!({ "request_id": request_id, "execute_after": execute_after.to_string() }),
+            Self::ErasureCompleted {
+                request_id,
+                objects,
+            }
+            | Self::RetentionAnonymized {
+                request_id,
+                objects,
+            } => json!({ "request_id": request_id, "objects": objects }),
+            Self::BusinessUnitRetentionChanged {
+                previous_days,
+                retention_days,
+                candidates,
+            } => json!({
+                "previous_days": previous_days,
+                "retention_days": retention_days,
+                "candidates": candidates,
+            }),
         }
     }
 }
@@ -519,7 +599,13 @@ mod tests {
                 AuditEvent::JobCreated,
                 AuditEvent::CandidateUpdated { fields: vec![CandidateField::Email, CandidateField::Phone] },
                 AuditEvent::ConsentGranted { purpose, consent_id: ConsentId::new(), notice_version: version, portal_session_id: PortalSessionId::new() },
-                AuditEvent::ConsentWithdrawn { purpose, consent_id: ConsentId::new(), notice_version: version, portal_session_id: PortalSessionId::new() },
+                AuditEvent::ConsentWithdrawn { purpose, consent_id: ConsentId::new(), notice_version: version, portal_session_id: Some(PortalSessionId::new()) },
+                AuditEvent::ConsentWithdrawn { purpose, consent_id: ConsentId::new(), notice_version: version, portal_session_id: None },
+                AuditEvent::ConsentExpired { purpose, consent_id: ConsentId::new(), grant_id: ConsentId::new(), notice_version: version },
+                AuditEvent::ErasureScheduled { request_id: Uuid::new_v4(), execute_after: Timestamp::UNIX_EPOCH },
+                AuditEvent::ErasureCompleted { request_id: Uuid::new_v4(), objects: u64::from(version) },
+                AuditEvent::RetentionAnonymized { request_id: Uuid::new_v4(), objects: u64::from(version) },
+                AuditEvent::BusinessUnitRetentionChanged { previous_days: None, retention_days: Some(version), candidates: u64::from(version) },
                 AuditEvent::PortalLinkSent { link_id: PortalLinkId::new(), reason: LinkReason::SignIn },
                 AuditEvent::PortalSignedIn { portal_session_id: PortalSessionId::new(), link_id: PortalLinkId::new() },
                 AuditEvent::ExportGenerated { request_id: Uuid::new_v4() },
@@ -529,6 +615,7 @@ mod tests {
             let allowed = |text: &str| {
                 Uuid::try_parse(text).is_ok()
                     || Purpose::parse(text).is_some()
+                    || text.parse::<Timestamp>().is_ok()
                     || ["full_name", "email", "phone", "country_code", "locale", "sign_in", "privacy_notice"].contains(&text)
             };
             for event in events {
@@ -536,6 +623,7 @@ mod tests {
                 prop_assert!(details.is_object());
                 for value in details.as_object().unwrap().values() {
                     match value {
+                        Value::Null => {}
                         Value::String(text) => prop_assert!(allowed(text), "{text}"),
                         Value::Number(n) => prop_assert_eq!(n.as_u64(), Some(u64::from(version))),
                         Value::Array(items) => {

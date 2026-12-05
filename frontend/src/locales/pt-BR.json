@@ -1373,6 +1373,7 @@
       "withdraw": "Retirar consentimento",
       "withdrawing": "Retirando…",
       "noticeChanged": "Este aviso mudou desde que você abriu a página. Carregamos a versão atual: leia e dê o seu consentimento de novo.",
+      "erasureScheduled": "Você pediu que apagássemos os seus dados. Uma retenção legal adia a exclusão e, até ela acontecer, você não pode dar consentimento. Você ainda pode retirá-lo.",
       "failed": "Não foi possível salvar a sua decisão. Tente de novo.",
       "status": {
         "active": "Concedido",

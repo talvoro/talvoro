@@ -2,6 +2,7 @@
 //! test bucket. Enabled with the `test-support` feature.
 
 pub mod ai_feature;
+pub mod erasure;
 pub mod mailpit;
 pub mod s3;
 pub mod spec_matrix;
@@ -11,8 +12,8 @@ pub(crate) use ai_feature::raised_min_notice_version;
 pub use tenancy::explicit_tenant_filter_removed;
 pub(crate) use tenancy::record_query;
 pub use tenancy::{
-    CountingPasswords, anonymize_candidate, any_organization, backend_pid, count_rows,
-    create_business_unit, create_organization, insert_candidate, insert_invitation,
+    CountingPasswords, TenantDigest, anonymize_candidate, any_organization, backend_pid,
+    count_rows, create_business_unit, create_organization, insert_candidate, insert_invitation,
     insert_membership, insert_password_reset, insert_portal_session, insert_session, insert_user,
     password_hash, recorded_queries, remove_explicit_tenant_filter, set_business_unit_state,
     set_user_status, snapshot, tenant_digest, tenant_tables, tenant_tx,
