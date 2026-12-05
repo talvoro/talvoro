@@ -241,3 +241,29 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Talent rediscovery**: the automatic search for consenting past candidates that runs when a job opens.
 - **Rediscovery suggestion**: a candidate placed in a job's Sourced / Rediscovered column by talent rediscovery, until a person adds or dismisses it. It is not an application.
 - **Sourced / Rediscovered column**: the column before the first stage of a job's board that lists its rediscovery suggestions.
+
+## Offers and onboarding
+
+- **Offer**: a proposal of employment or engagement to the candidate of one application, with pay, a start date, a contract type, and a letter; `draft`, `pending_approver`, `approved`, `sent_to_candidate`, `accepted`, `declined`, or `withdrawn`.
+- **Live offer**: an offer that is not `declined` or `withdrawn`; an application has at most one.
+- **Offer revision**: one submitted version of an offer; approvals belong to a revision, and any change after a submission makes a new one.
+- **Offer approver**: a user named on an offer who holds `offers.approve` and must approve its current revision before it can be sent.
+- **Dispatch lock**: the rule that an offer reaches the candidate only from `approved`, after every approver of its current revision has approved it, enforced in code and by database constraints.
+- **Offer letter**: the plain-text letter of an offer, rendered from placeholders and frozen at submission; the candidate signs its hash.
+- **Offer snapshot**: the rendered offer letter and every displayed term of an offer (pay and its period, bonus, variable pay, start date, contract type, additional terms), frozen at submission; its canonical digest is what approvers approve and the candidate signs.
+- **Pay finding**: a non-blocking note on an offer's pay against the job's salary range, shown to approvers.
+- **Offer link**: the private link that lets a candidate read and answer one offer; derived from a key, never stored.
+- **Contact binding**: what an offer or onboarding link and the records made through it are bound to: the digest of the candidate's email, or, for a candidate without an email, a keyed digest of their other identity keys; a change of it ends the links.
+- **Active provenance set**: the provenances a checklist's current link holder sees (the contact binding for an emailed link, the share grant and the grants it carries for a shared one); only records in it count for applicability, staff review, and completion.
+- **Scheduled deletion intent**: an `object_deletions` row with a due time and a reason, with or without an erasure request, which the deletion worker consumes once due.
+- **Share grant**: the record of one staff share of an offer or onboarding link, naming the user and the contact binding; records made through the shared link carry its ID, so two shares never see each other's records unless staff carry one forward.
+- **E-signature evidence**: what Talvoro records when a candidate accepts: the typed name, the agreement to sign electronically, the offer snapshot digest, the version, locale, and hash of the disclosure, the time, the address, and the user agent.
+- **Atomic accept**: the one transaction that accepts an offer, fills its opening, moves the application to `hired`, and launches onboarding.
+- **Onboarding checklist**: the documents and questions a new hire completes for the job's Country Pack and contract type (Enterprise).
+- **Onboarding item**: one document of a checklist, with its status from `missing` to `accepted`.
+- **Onboarding room**: the new hire's private page to answer the checklist's questions, declare a tax ID, and upload documents.
+- **Legal minimum**: the items a Country Pack's vectors say the law requires for a contract type, against which the checklist completeness test checks the checklist.
+- **Declared tax ID**: the person tax ID a new hire gives in the onboarding room, stored only as a keyed digest and compared with the tax IDs found on documents.
+- **Document check**: the automatic reading of an upload for readability, document type, and the declared tax ID; it alerts, never rejects.
+- **OCR engine**: the pluggable reader that turns a document image into text for the document check: a deterministic fixture engine in tests and a local engine in production.
+- **Document marker**: a word or phrase that identifies a document type when it appears on the document.
