@@ -1,0 +1,15 @@
+# The us pack's test vectors in en-US (job requisitions spec §6.3). Source: the spec's minimum list, as of 2026-12-04.
+# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+us.citizenship.requirement	Must be a US citizen.
+us.citizenship.requirement	Must be a U.S. citizen.
+us.age.preference	Candidates 40 or younger.
+us.sex.preference	Gentlemen only.
+generic.sex.preference	Men only.
+generic.age.limit	We hire applicants under 35.
+none	Must be at least 18 years old.
+none	You will manage a young product line.
+none	Salesman of the year award.
+none	Christian Dior brand experience.
+none	Must be authorized to work in the United States.
+us.age.preference	You must be 40 years or younger.
+generic.age.range	Toys for children 5 or younger.

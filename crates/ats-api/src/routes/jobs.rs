@@ -17,11 +17,13 @@ use std::fmt;
 
 use ats_core::auth::permissions::UnitPermission;
 use ats_core::country_packs::{CountryCode, Currency};
+use ats_core::country_packs::{RuleCategory, Severity};
 use ats_core::ids::{JobId, JobOpeningId};
 use ats_core::jobs::drafts::{
     self, AttributeInput, ContentInput, CriterionInput, JobIssue, KnockoutQuestionInput,
     ListCursor, OpeningInput,
 };
+use ats_core::jobs::guardrail::{ComplianceReport, Finding, JobGuardrail};
 use ats_core::jobs::{
     DisqualifyingAnswer, JobContent, JobLanguage, JobStatus, OpeningStatus, SalaryPeriod,
     WorkplaceType,
@@ -257,6 +259,121 @@ pub struct PendingApprovalBody {
     pub submitted_at: String,
 }
 
+api_enum! {
+    /// How serious a finding is: `block` stops submission and approval; `warn` is shown to the
+    /// approver.
+    SeverityName <=> Severity {
+        Block = "block",
+        Warn = "warn",
+    }
+}
+
+api_enum! {
+    /// What a guardrail rule protects.
+    RuleCategoryName <=> RuleCategory {
+        Age = "age",
+        SexOrGender = "sex_or_gender",
+        PregnancyOrFamily = "pregnancy_or_family",
+        MaritalStatus = "marital_status",
+        RaceOrColor = "race_or_color",
+        NationalOriginOrCitizenship = "national_origin_or_citizenship",
+        Religion = "religion",
+        Disability = "disability",
+        SexualOrientation = "sexual_orientation",
+        Appearance = "appearance",
+        Pay = "pay",
+        Location = "location",
+    }
+}
+
+/// One rule of the legal guardrail that the job breaks.
+// `Debug` leaves the excerpt, staff free text, out (spec §4).
+#[derive(Serialize, ToSchema)]
+pub struct FindingBody {
+    /// Stable, such as `us.citizenship.requirement`.
+    pub rule_id: String,
+    pub severity: SeverityName,
+    pub category: RuleCategoryName,
+    /// `compliance.<rule_id>`: the code a `job-not-ready` problem names for this finding.
+    pub code: String,
+    /// The law the rule follows, such as `ADEA, 29 U.S.C. § 623(e)`.
+    pub legal_reference: String,
+    /// The JSON pointer of the field, such as `/requirements_json/criteria/2/name`. Pay findings
+    /// name `/salary_min_cents`, location findings `/location_subdivision_code`.
+    pub pointer: String,
+    /// UTF-16 code unit offset of the match in the field. Absent for pay and location findings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub start: Option<u32>,
+    /// UTF-16 code unit offset just past the match. Absent for pay and location findings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub end: Option<u32>,
+    /// The matched text of the field. Absent for pay and location findings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub excerpt: Option<String>,
+}
+
+impl fmt::Debug for FindingBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FindingBody")
+            .field("rule_id", &self.rule_id)
+            .field("severity", &self.severity)
+            .field("pointer", &self.pointer)
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The legal guardrail's findings on the job's current content, computed on every read with the
+/// rules of the running build.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ComplianceBody {
+    /// The guardrail rule set the findings come from, such as `jr1-0123456789abcdef`.
+    pub rules_version: String,
+    /// Whether any finding is `block`.
+    pub blocking: bool,
+    /// In field order (title, description, criteria, knockout questions, city, then location
+    /// and pay), then by `start`, then by rule ID.
+    pub findings: Vec<FindingBody>,
+}
+
+impl From<ComplianceReport> for ComplianceBody {
+    fn from(report: ComplianceReport) -> Self {
+        Self {
+            rules_version: report.rules_version,
+            blocking: report.blocking,
+            findings: report.findings.into_iter().map(finding_body).collect(),
+        }
+    }
+}
+
+fn finding_body(finding: Finding) -> FindingBody {
+    let offset = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+    let code = finding.code();
+    let (start, end, excerpt) = match finding.text {
+        Some(text) => (
+            Some(offset(text.start)),
+            Some(offset(text.end)),
+            Some(text.excerpt),
+        ),
+        None => (None, None, None),
+    };
+    FindingBody {
+        rule_id: finding.rule_id.to_owned(),
+        severity: finding.severity.into(),
+        category: finding.category.into(),
+        code,
+        legal_reference: finding.legal_reference.to_owned(),
+        pointer: finding.pointer,
+        start,
+        end,
+        excerpt,
+    }
+}
+
 /// A job.
 // `Debug` leaves the staff free text out (spec §4). These notes are plain comments so the
 // OpenAPI description stays as it is.
@@ -301,6 +418,9 @@ pub struct JobBody {
     pub closed_at: Option<String>,
     #[schema(format = "date-time")]
     pub filled_at: Option<String>,
+    /// The legal guardrail's findings on the current content (`GET
+    /// /v1/countries/{country_code}/job-profile` names the rule set).
+    pub compliance: ComplianceBody,
 }
 
 impl fmt::Debug for JobBody {
@@ -312,6 +432,7 @@ impl fmt::Debug for JobBody {
             .field("language", &self.language)
             .field("contract_type", &self.contract_type)
             .field("openings", &self.openings.len())
+            .field("compliance", &self.compliance)
             .finish_non_exhaustive()
     }
 }
@@ -728,6 +849,7 @@ fn headcount(openings: &[Opening]) -> HeadcountBody {
 
 /// The response for `job` with its `openings`.
 fn body(job: Job, openings: &[Opening]) -> JobBody {
+    let compliance = JobGuardrail::check(&job.content).into();
     let JobContent {
         title,
         language,
@@ -805,6 +927,7 @@ fn body(job: Job, openings: &[Opening]) -> JobBody {
         opened_at: job.opened_at.map(|at| at.to_string()),
         closed_at: job.closed_at.map(|at| at.to_string()),
         filled_at: job.filled_at.map(|at| at.to_string()),
+        compliance,
     }
 }
 

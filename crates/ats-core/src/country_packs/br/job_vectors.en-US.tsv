@@ -1,0 +1,9 @@
+# The br pack's test vectors in en-US (job requisitions spec §6.3). Source: the spec's minimum list, as of 2026-12-04.
+# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+br.appearance.good_appearance	Good appearance required.
+br.sex.military_certificate	Military reservist certificate required.
+br.origin.nationality	Brazilians only.
+generic.sex.preference	Men only.
+none	Must be at least 18 years old.
+none	Salesman of the year award.
+none	The appearance of the reports.

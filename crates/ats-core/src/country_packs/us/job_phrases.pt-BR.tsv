@@ -1,0 +1,8 @@
+# The us pack's phrases in pt-BR (job requisitions spec §6.3). Source: the rules of job_rules.tsv, as of 2026-12-04.
+# Columns: rule_id, phrase. {number} matches any whole number.
+us.citizenship.requirement	cidadão americano
+us.citizenship.requirement	cidadã americana
+us.citizenship.requirement	cidadãos americanos
+us.citizenship.requirement	cidadania americana
+us.citizenship.requirement	cidadão norte-americano
+us.citizenship.requirement	cidadania norte-americana

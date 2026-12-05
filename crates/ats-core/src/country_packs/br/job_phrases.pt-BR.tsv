@@ -1,0 +1,13 @@
+# The br pack's phrases in pt-BR (job requisitions spec §6.3). Source: the rules of job_rules.tsv, as of 2026-12-04.
+# Columns: rule_id, phrase. {number} matches any whole number.
+br.appearance.good_appearance	boa aparência
+br.appearance.good_appearance	ótima aparência
+br.appearance.good_appearance	excelente aparência
+br.appearance.good_appearance	aparência agradável
+br.appearance.good_appearance	boa apresentação pessoal
+br.sex.military_certificate	certificado de reservista
+br.sex.military_certificate	carteira de reservista
+br.origin.nationality	somente brasileiros
+br.origin.nationality	apenas brasileiros
+br.origin.nationality	brasileiro nato
+br.origin.nationality	brasileira nata

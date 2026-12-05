@@ -541,8 +541,8 @@ export interface paths {
         };
         /**
          * Get a country's job profile.
-         * @description The contract types of the country's pack and the languages a job may be written in. Needs no
-         *     credential.
+         * @description The contract types of the country's pack, the languages a job may be written in, the pay
+         *     transparency rule, and the legal guardrail's rule set version. Needs no credential.
          */
         get: operations["getCountryJobProfile"];
         put?: never;
@@ -1448,6 +1448,21 @@ export interface components {
         /** @enum {string} */
         CheckStatus: "pass" | "fail";
         /**
+         * @description The legal guardrail's findings on the job's current content, computed on every read with the
+         *     rules of the running build.
+         */
+        ComplianceBody: {
+            /** @description Whether any finding is `block`. */
+            blocking: boolean;
+            /**
+             * @description In field order (title, description, criteria, knockout questions, city, then location
+             *     and pay), then by `start`, then by rule ID.
+             */
+            findings: components["schemas"]["FindingBody"][];
+            /** @description The guardrail rule set the findings come from, such as `jr1-0123456789abcdef`. */
+            rules_version: string;
+        };
+        /**
          * @description What the candidate did, as the ledger recorded it.
          * @enum {string}
          */
@@ -1547,6 +1562,13 @@ export interface components {
             languages: components["schemas"]["JobLanguageName"][];
             /** @description The country pack that holds the country's rules: `us`, `eu`, `br`, or `generic`. */
             pack: string;
+            /** @description When a job in the country must state a salary range. */
+            pay_transparency: components["schemas"]["PayTransparencyBody"];
+            /**
+             * @description The legal guardrail's rule set of this build, such as `jr1-0123456789abcdef`. It changes
+             *     whenever a rule, a phrase, or the matching changes.
+             */
+            rules_version: string;
         };
         /** @description Every officially assigned ISO 3166-1 alpha-2 code with its pack and defaults. */
         CountryList: {
@@ -1820,6 +1842,34 @@ export interface components {
          * @description The file's bytes.
          */
         FileContent: string;
+        /** @description One rule of the legal guardrail that the job breaks. */
+        FindingBody: {
+            category: components["schemas"]["RuleCategoryName"];
+            /** @description `compliance.<rule_id>`: the code a `job-not-ready` problem names for this finding. */
+            code: string;
+            /**
+             * Format: int32
+             * @description UTF-16 code unit offset just past the match. Absent for pay and location findings.
+             */
+            end?: number;
+            /** @description The matched text of the field. Absent for pay and location findings. */
+            excerpt?: string;
+            /** @description The law the rule follows, such as `ADEA, 29 U.S.C. § 623(e)`. */
+            legal_reference: string;
+            /**
+             * @description The JSON pointer of the field, such as `/requirements_json/criteria/2/name`. Pay findings
+             *     name `/salary_min_cents`, location findings `/location_subdivision_code`.
+             */
+            pointer: string;
+            /** @description Stable, such as `us.citizenship.requirement`. */
+            rule_id: string;
+            severity: components["schemas"]["SeverityName"];
+            /**
+             * Format: int32
+             * @description UTF-16 code unit offset of the match in the field. Absent for pay and location findings.
+             */
+            start?: number;
+        };
         /** @description How many openings the job has, by status. */
         HeadcountBody: {
             /** Format: int32 */
@@ -1882,6 +1932,11 @@ export interface components {
             business_unit_id: string;
             /** Format: date-time */
             closed_at?: string | null;
+            /**
+             * @description The legal guardrail's findings on the current content (`GET
+             *     /v1/countries/{country_code}/job-profile` names the rule set).
+             */
+            compliance: components["schemas"]["ComplianceBody"];
             /**
              * @description A contract type ID of the location country's pack (`GET
              *     /v1/countries/{country_code}/job-profile`).
@@ -2196,6 +2251,17 @@ export interface components {
             /** @description The organization's slug, as the user types it. */
             organization_slug: string;
         };
+        /** @description A country's pay transparency rule. */
+        PayTransparencyBody: {
+            range_required: components["schemas"]["RangeRequiredName"];
+            /** @description With `by_subdivision`: whether a remote job needs a range wherever it is located. */
+            remote_requires_range: boolean;
+            /**
+             * @description With `by_subdivision`: the ISO 3166-2 codes whose law requires a range, in alphabetical
+             *     order. Empty otherwise.
+             */
+            subdivisions: string[];
+        };
         /** @description The approval the job waits for. */
         PendingApprovalBody: {
             /** Format: uuid */
@@ -2394,6 +2460,11 @@ export interface components {
             model: string;
             provider: components["schemas"]["LlmProviderName"];
         };
+        /**
+         * @description When a salary range is required.
+         * @enum {string}
+         */
+        RangeRequiredName: "always" | "never" | "by_subdivision";
         /** @description The `/readyz` body when every check passes. */
         Readiness: {
             checks: components["schemas"]["Check"][];
@@ -2510,6 +2581,11 @@ export interface components {
             permissions: components["schemas"]["PermissionInfo"][];
         };
         /**
+         * @description What a guardrail rule protects.
+         * @enum {string}
+         */
+        RuleCategoryName: "age" | "sex_or_gender" | "pregnancy_or_family" | "marital_status" | "race_or_color" | "national_origin_or_citizenship" | "religion" | "disability" | "sexual_orientation" | "appearance" | "pay" | "location";
+        /**
          * @description A salary range in minor units of `currency` (cents for USD, EUR, and BRL; whole yen for
          *     JPY).
          */
@@ -2567,6 +2643,12 @@ export interface components {
         ScorecardTemplateRequest: {
             attributes?: components["schemas"]["ScorecardAttributeRequest"][];
         };
+        /**
+         * @description How serious a finding is: `block` stops submission and approval; `warn` is shown to the
+         *     approver.
+         * @enum {string}
+         */
+        SeverityName: "block" | "warn";
         /** @description Sign-in credentials. */
         SignInRequest: {
             /** @description Compared case-insensitively after trimming. */

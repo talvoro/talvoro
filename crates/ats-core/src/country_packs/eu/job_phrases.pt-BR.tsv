@@ -1,0 +1,14 @@
+# The eu pack's phrases in pt-BR (job requisitions spec §6.3). Source: the rules of job_rules.tsv, as of 2026-12-04.
+# Columns: rule_id, phrase. {number} matches any whole number.
+# A block phrase names a person or a demand on one (spec §6.3, P3). Age wording that can also describe a child, a product or a company ("younger than {number}") is generic.age.range, a warn.
+eu.age.preference	candidatos com {number} anos ou menos de idade
+eu.age.preference	candidatas com {number} anos ou menos de idade
+eu.age.preference	ter {number} anos ou menos de idade
+generic.age.range	{number} anos ou menos de idade
+eu.origin.nationality	cidadão europeu
+eu.origin.nationality	cidadã europeia
+eu.origin.nationality	cidadãos europeus
+eu.origin.nationality	cidadania europeia
+eu.origin.nationality	cidadão da ue
+eu.origin.nationality	cidadãos da ue
+eu.origin.nationality	passaporte europeu

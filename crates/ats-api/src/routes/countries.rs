@@ -9,7 +9,7 @@
 
 use ats_core::country_packs::{
     CountryCode, CountryPackRegistry, DistanceUnit, NoticeKind, NoticeLocale, PrivacyProfile,
-    Purpose,
+    Purpose, RangeRequired,
 };
 use axum::Json;
 use axum::extract::Path;
@@ -257,6 +257,36 @@ pub struct CountryJobProfile {
     pub contract_types: Vec<ContractTypeInfo>,
     /// The languages a job's content may be written in.
     pub languages: Vec<JobLanguageName>,
+    /// When a job in the country must state a salary range.
+    pub pay_transparency: PayTransparencyBody,
+    /// The legal guardrail's rule set of this build, such as `jr1-0123456789abcdef`. It changes
+    /// whenever a rule, a phrase, or the matching changes.
+    pub rules_version: String,
+}
+
+/// When a salary range is required.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RangeRequiredName {
+    /// Every job needs a range.
+    Always,
+    /// No job needs one.
+    Never,
+    /// A job located in one of `subdivisions` needs one, and a remote job when
+    /// `remote_requires_range` is true. An onsite or hybrid job without a subdivision cannot be
+    /// checked, which is a `block` finding.
+    BySubdivision,
+}
+
+/// A country's pay transparency rule.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PayTransparencyBody {
+    pub range_required: RangeRequiredName,
+    /// With `by_subdivision`: the ISO 3166-2 codes whose law requires a range, in alphabetical
+    /// order. Empty otherwise.
+    pub subdivisions: Vec<String>,
+    /// With `by_subdivision`: whether a remote job needs a range wherever it is located.
+    pub remote_requires_range: bool,
 }
 
 /// A contract type of a country pack.
@@ -270,8 +300,8 @@ pub struct ContractTypeInfo {
 
 /// Get a country's job profile.
 ///
-/// The contract types of the country's pack and the languages a job may be written in. Needs no
-/// credential.
+/// The contract types of the country's pack, the languages a job may be written in, the pay
+/// transparency rule, and the legal guardrail's rule set version. Needs no credential.
 #[utoipa::path(
     get,
     path = "/v1/countries/{country_code}/job-profile",
@@ -303,5 +333,22 @@ pub async fn get_country_job_profile(
             .iter()
             .map(|&language| language.into())
             .collect(),
+        pay_transparency: {
+            let rule = CountryPackRegistry::pay_transparency(country);
+            PayTransparencyBody {
+                range_required: match rule.range_required {
+                    RangeRequired::Always => RangeRequiredName::Always,
+                    RangeRequired::Never => RangeRequiredName::Never,
+                    RangeRequired::BySubdivision => RangeRequiredName::BySubdivision,
+                },
+                subdivisions: rule
+                    .subdivisions
+                    .iter()
+                    .map(|code| (*code).to_owned())
+                    .collect(),
+                remote_requires_range: rule.remote_requires_range,
+            }
+        },
+        rules_version: CountryPackRegistry::rules_version().to_owned(),
     }))
 }

@@ -1,0 +1,6 @@
+# The br pack's guardrail rules (job requisitions spec §6.2, §6.3, ADR 0005 §4). Source: Lei 9.029/1995, CLT art. 373-A, Lei 14.611/2023, Constituição Federal art. 5, as of 2026-12-04. Product defaults that an operator's counsel should review; not legal advice.
+# Columns: rule_id, severity (block or warn), category, legal_reference.
+br.appearance.good_appearance	block	appearance	CLT, art. 373-A, I; Lei 9.029/1995, art. 1
+br.sex.military_certificate	warn	sex_or_gender	Lei 9.029/1995, art. 1
+br.origin.nationality	warn	national_origin_or_citizenship	Constituição Federal, art. 5, caput; Lei 9.029/1995, art. 1
+br.pay.range_recommended	warn	pay	Lei 14.611/2023, art. 5
