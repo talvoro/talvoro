@@ -1054,13 +1054,11 @@
         "description": "As solicitações que os candidatos fizerem no portal de privacidade aparecerão aqui."
       },
       "columns": {
-        "kind": "Solicitação",
         "status": "Situação",
-        "candidate": "Candidato",
         "unit": "Unidade de negócio",
-        "received": "Recebida em",
         "due": "Prazo",
-        "actions": "Ações"
+        "actions": "Ações",
+        "request": "Solicitação e candidato"
       },
       "openCandidate": "Abrir candidato",
       "unknownUnit": "Outra unidade de negócio"

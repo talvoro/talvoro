@@ -344,7 +344,7 @@ function RequestsTable({
               <TableCell className="align-top text-sm font-medium" data-testid="candidate-request-kind">
                 {labels.kind(request.kind)}
               </TableCell>
-              <TableCell className="align-top">
+              <TableCell className="min-w-40 align-top whitespace-normal">
                 <PrivacyRequestStatus request={request} testIdPrefix="candidate-request" />
               </TableCell>
               <TableCell className="max-w-96 min-w-48 align-top text-sm whitespace-normal">

@@ -22,7 +22,8 @@ import { ReviewResolutionDialog } from "./review-resolution-dialog";
 
 /**
  * `/settings/privacy` (spec §9 S9 AC 2, §7.10): the organization's privacy request register for
- * users with `privacy.read`, overdue requests first, as the API orders them. "Resolve" opens the
+ * users with `privacy.read`, overdue requests first, as the API orders them, with each request's
+ * deadline (the date received is on the candidate's page). "Resolve" opens the
  * review resolution form only on an open review or dispute of a unit where the user has
  * `candidates.manage`. A candidate links to their page when their unit is the active one, because
  * the candidate pages show the active unit.
@@ -88,11 +89,9 @@ function RegisterTable({
       <Table data-testid="privacy-register-table">
         <TableHeader>
           <TableRow>
-            <TableHead scope="col">{t("settings.privacy.columns.kind")}</TableHead>
+            <TableHead scope="col">{t("settings.privacy.columns.request")}</TableHead>
             <TableHead scope="col">{t("settings.privacy.columns.status")}</TableHead>
-            <TableHead scope="col">{t("settings.privacy.columns.candidate")}</TableHead>
             <TableHead scope="col">{t("settings.privacy.columns.unit")}</TableHead>
-            <TableHead scope="col">{t("settings.privacy.columns.received")}</TableHead>
             <TableHead scope="col">{t("settings.privacy.columns.due")}</TableHead>
             <TableHead scope="col">
               <span className="sr-only">{t("settings.privacy.columns.actions")}</span>
@@ -112,41 +111,40 @@ function RegisterTable({
                 data-status={request.status}
                 data-overdue={request.overdue}
               >
-                <TableCell className="align-top text-sm font-medium" data-testid="privacy-register-kind">
-                  {labels.kind(request.kind)}
-                </TableCell>
                 <TableCell className="align-top">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-sm font-medium" data-testid="privacy-register-kind">
+                      {labels.kind(request.kind)}
+                    </span>
+                    {activeUnit?.id === request.business_unit_id ? (
+                      <Link
+                        to="/candidates/$candidateId"
+                        params={{ candidateId: request.candidate_id }}
+                        className="text-foreground text-sm font-medium underline-offset-4 hover:underline"
+                        data-testid="privacy-register-candidate-link"
+                      >
+                        {t("settings.privacy.openCandidate")}
+                      </Link>
+                    ) : (
+                      <span
+                        className={`${MONO_CLASSES} text-muted-foreground`}
+                        data-testid="privacy-register-candidate-id"
+                        {...USER_CONTENT}
+                      >
+                        {request.candidate_id.slice(0, 8)}
+                      </span>
+                    )}
+                  </div>
+                </TableCell>
+                <TableCell className="min-w-40 align-top whitespace-normal">
                   <PrivacyRequestStatus request={request} testIdPrefix="privacy-register" />
                 </TableCell>
-                <TableCell className="align-top">
-                  {activeUnit?.id === request.business_unit_id ? (
-                    <Link
-                      to="/candidates/$candidateId"
-                      params={{ candidateId: request.candidate_id }}
-                      className="text-foreground text-sm font-medium underline-offset-4 hover:underline"
-                      data-testid="privacy-register-candidate-link"
-                    >
-                      {t("settings.privacy.openCandidate")}
-                    </Link>
-                  ) : (
-                    <span
-                      className={`${MONO_CLASSES} text-muted-foreground`}
-                      data-testid="privacy-register-candidate-id"
-                      {...USER_CONTENT}
-                    >
-                      {request.candidate_id.slice(0, 8)}
-                    </span>
-                  )}
-                </TableCell>
-                <TableCell className="max-w-48 truncate align-top text-sm" data-testid="privacy-register-unit">
+                <TableCell className="max-w-36 truncate align-top text-sm" data-testid="privacy-register-unit">
                   {name ? (
                     <span {...USER_CONTENT}>{name}</span>
                   ) : (
                     <span className="text-muted-foreground">{t("settings.privacy.unknownUnit")}</span>
                   )}
-                </TableCell>
-                <TableCell className={`${MONO_CLASSES} align-top`} {...USER_CONTENT}>
-                  {formatDate(request.created_at)}
                 </TableCell>
                 <TableCell className={`${MONO_CLASSES} align-top`} data-testid="privacy-register-due" {...USER_CONTENT}>
                   {formatDate(request.due_at)}

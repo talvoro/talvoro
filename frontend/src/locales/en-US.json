@@ -1054,13 +1054,11 @@
         "description": "Requests that candidates make in the privacy portal will be listed here."
       },
       "columns": {
-        "kind": "Request",
         "status": "Status",
-        "candidate": "Candidate",
         "unit": "Business unit",
-        "received": "Received",
         "due": "Due",
-        "actions": "Actions"
+        "actions": "Actions",
+        "request": "Request and candidate"
       },
       "openCandidate": "Open candidate",
       "unknownUnit": "Another business unit"
