@@ -196,7 +196,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Resume document (of an application)**: the document an application is scored and explained from: the one a staff member selected, else the newest eligible resume that came with the application.
 - **Current evaluation**: a stored score whose scoring parse, match settings version, and criteria digest all equal the application's and the job's now. Any other stored score is read as pending.
 - **Scoring parse**: the latest succeeded parse of an application's resume document.
-- **Document review**: a staff member's accept or reject of a document mailed in for an existing candidate, which waits as `pending_review` until then.
+- **Document review**: a staff member's accept or reject of a document mailed in, which waits as `pending_review` until then; for a message sent to a job, the accept also creates the application.
 - **Match settings**: a job's weights of the three score components, its recency window, and its seniority level.
 - **Hybrid match score**: the deterministic 0.0 to 5.0 score of an application, in steps of 0.5, computed from three subscores and the match settings, with a 0 to 100 value and a tier (`high`, `medium`, `low`).
 - **Subscores**: `overall_skill_sim` (how well the skills fit the criteria), `recent_skill_sim` (the same, weighted toward recently used skills), and `seniority_fit` (experience against the job's level).
