@@ -279,7 +279,7 @@ It is commutative in every field except notices, idempotent, and never weaker th
 
 The candidate response is `{ id, business_unit_id, full_name, email, phone, country_code, locale, created_at, last_activity_at, retention_until, anonymized_at, consents, masked_fields }`. `consents` (from S3) is `{ ai_scoring, interview_recording, talent_pool }`, each `{ status: "active" | "withdrawn" | "expired" | "none", since, expires_at }`. An anonymized candidate has every PII field `null`. PII fields pass through `PiiMasker`. There is no `DELETE`: removing a candidate's data is erasure (§7.6).
 
-From S3, creating a candidate sends the privacy notice email (§7.3), because the candidate's data was not collected from them (GDPR Art. 14).
+From S3, creating a candidate sends the privacy notice email (§7.3), because the candidate's data was not collected from them (GDPR Art. 14). The one exception is a candidate created by an outreach import (outbound sourcing spec §6.1): its notice is the footer of the first outreach email or SMS, or the privacy notice email sent when 30 days have passed without one (that spec §6.7).
 
 ### 7.2 Consent guard (CE, S5)
 
@@ -326,7 +326,7 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
   - the response time does not depend on the account: the handler validates the body, checks the per-IP limit and `Origin`, and answers; the lookup (`candidates_for_link`), the link creation, and the emails run after the response, as `POST /v1/auth/password-reset` does (ATS-001 S6);
   - only the per-IP limit (`429`), `Origin` (`403`), and a malformed body (`422`) answer differently, and none depends on the account;
   - no log line, metric label, or `audit_logs` row written on this path names the email; a `portal.link_sent` row is written per candidate actually emailed, with the candidate ID only.
-- **Privacy notice email.** Creating a candidate sends the privacy notice with a link, the same way.
+- **Privacy notice email.** Creating a candidate sends the privacy notice with a link, the same way, except a candidate created by an outreach import, whose notice is deferred (§7.1; outbound sourcing spec §6.7).
 - **Single use.** Redeeming a link marks it used in one statement, so two requests with the same token at the same moment open at most one session (ADR 0004 §6).
 - **Principal.** A portal request is authenticated by `PortalContext`, which reads only the `__Host-talvoro_portal` cookie and refuses a request that carries a Bearer key; `ats-core` mints its tenant scope from the session, as for staff. Every `/v1/portal/*` route takes `PortalContext`, and no other route does. Portal repository functions filter on the organization, the business unit, and the candidate.
 - **Evidence.** Each link email has a Message-ID that Talvoro generates and stores on the link; the session copies it, and each consent the session writes stores it as `evidence_message_id`.
