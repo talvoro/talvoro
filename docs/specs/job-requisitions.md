@@ -1,6 +1,6 @@
 # Job Requisitions, Headcount Approval Gates, and the AI Job Architect
 
-- **Status:** Draft (revision 3). Slices S1 and S5 are ready to file. S2, S3, S4, S6, and S7 build on the architecture decisions A1 to A5 (§11.2), answered in ADR 0005, and are filed once it is merged. The Board answered Q1 and Q2 (§11.1) with option A, which this spec follows.
+- **Status:** Draft (revision 4). Slices S1 and S5 are ready to file. S2, S3, S4, S6, and S7 build on the architecture decisions A1 to A5 (§11.2), answered in ADR 0005, and are filed once it is merged. The Board answered Q1 and Q2 (§11.1) with option A, which this spec follows. Revision 4 adds knockout rules to the guardrail (§6.3, slice S2b), which build on architecture decision A6.
 - **Edition:** Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`) for every requirement (§8). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
 - **Epic:** ATS-003. Depends on ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003), ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADR 0004), and ATS-000 (`docs/specs/shared-core-infrastructure.md`).
 
@@ -29,12 +29,13 @@ Talvoro makes this the default path, not a checklist:
 
 ## 3. Out of scope
 
-- **Applications, the application form, and knockout answers (ATS-005).** This epic stores knockout questions and defines the rule that only an `open` job accepts applications (§7.6). It does not decide what a failed knockout answer does to an application. ATS-005 decides that, within the positioning rule that integrity signals never reject automatically.
+- **Applications, the application form, and knockout answers (ATS-005).** This epic stores knockout questions and defines the rule that only an `open` job accepts applications (§7.6). It does not decide what a failed knockout answer does to an application. ATS-005 decides that, within the positioning rule that integrity signals never reject automatically. A knockout question about a protected characteristic gets a `block` finding (§6.3), so a job that asks one never becomes `open` and ATS-005 never receives an answer to it.
 - **The career site and its builder, job feeds, Google for Jobs JSON-LD, and multiposting (ATS-005).** The public pages of this epic are minimal and unbranded beyond the unit's display name; ATS-005 replaces or embeds them.
 - **Pipeline stages and per-stage scorecards (ATS-004).** The job's scorecard template is the contract ATS-004 builds on.
 - **Autopilot behaviour (ATS-013).** `autopilot_mode` exists and accepts only `off` (§5.1).
 - **Offers and onboarding (ATS-015).** Here a person fills an opening by hand; ATS-015 fills it when an offer is accepted, through the same function (§7.5).
 - **Multi-step approval chains** (for example finance, then HR), approval by an external client's reviewers, approval delegation, and approval reminders by email.
+- **Knockout questions that are not about a protected characteristic but that some laws restrict**, such as criminal history (US state and city "ban the box" laws) and salary history (US state salary history bans). A later Country Pack change can add them as knockout rules (§6.3).
 - **City-level pay transparency rules** (for example Jersey City or Cleveland), salary benchmarking, and pay equity analytics.
 - **Remote jobs open to several countries.** A job has one country of employment.
 - **AI review of the guardrail.** The guardrail is deterministic. The AI Job Architect never decides compliance, and the guardrail never calls an LLM.
@@ -190,8 +191,8 @@ Changing `location_country_code` to a country whose pack lacks the job's `contra
 `JobGuardrail::check(&JobContent) -> ComplianceReport` is a pure, deterministic function in `ats-core`. It never calls an LLM and never reads the database.
 
 - **Which rules apply.** The phrase rules of the `generic` pack's baseline for the job's language, plus the phrase rules of the job's pack (from `location_country_code`) for that language, plus that pack's pay transparency rule (§6.2). The baseline lives in `country_packs/generic/` and is included by every pack.
-- **What is checked.** Every text the public or a candidate will see: the title, the description, each criterion's name and description, and each knockout question.
-- **Rule.** `{ id, severity: block | warn, category, legal_reference, phrases }`. `id` is stable (for example `us.age.preference`). `category` is one of `age`, `sex_or_gender`, `pregnancy_or_family`, `marital_status`, `race_or_color`, `national_origin_or_citizenship`, `religion`, `disability`, `sexual_orientation`, `appearance`, `pay`, `location`. `legal_reference` names the law (for example `ADEA, 29 U.S.C. § 623(e)` or `Lei 9.029/1995, art. 1`).
+- **What is checked.** Every text the public or a candidate will see: the title, the description, each criterion's name and description, and each knockout question. Knockout questions are also checked against the knockout rules (below).
+- **Rule.** `{ id, severity: block | warn, category, legal_reference, scope: all | knockout_question, phrases }`. A rule with scope `all` checks every text above; a knockout rule (scope `knockout_question`) checks only each knockout question's `question` (S2b). `id` is stable (for example `us.age.preference`). `category` is one of `age`, `sex_or_gender`, `pregnancy_or_family`, `marital_status`, `race_or_color`, `national_origin_or_citizenship`, `religion`, `disability`, `sexual_orientation`, `appearance`, `pay`, `location`. `legal_reference` names the law (for example `ADEA, 29 U.S.C. § 623(e)` or `Lei 9.029/1995, art. 1`).
 - **Severity policy.** `block` only for an explicit preference for, or exclusion of, people by a protected characteristic (for example "men only", "under 35", "no pregnant women", or, in `pt-BR`, a demand for "good appearance" or for a single woman), for a demand for a pregnancy or sterility test (a crime under Lei 9.029/1995, art. 2), and for the pay and location rules of §6.2. Wording that may be lawful in context, or that only correlates with a protected group (for example "digital native", "recent graduate", "native English speaker", "must be a US citizen"), is `warn`. A false `block` is a pack defect fixed in a release; there is no per-job override (decision P3).
 - **Matching** is case-insensitive, whole-word, and insensitive to diacritics in every language, so a phrase written without its accents still matches, and spaces, hyphens, and punctuation between words do not matter ("men-only" matches "men only"). A phrase may contain a number placeholder that matches any whole number, so one phrase covers every age. The rule file format and the matching engine are ADR 0005 §4.
 - **Report.** `ComplianceReport { rules_version, findings, blocking }`. Each finding is `{ rule_id, severity, category, code, legal_reference, pointer, start, end, excerpt }`: `pointer` is the JSON pointer of the field (for example `/requirements_json/criteria/2/name`), `start` and `end` are UTF-16 code unit offsets in that field for the editor to highlight (absent for pay and location findings), and `excerpt` is the matched text. `code` is `compliance.<rule_id>`. `blocking` is true when any finding is `block`.
@@ -202,6 +203,38 @@ Changing `location_country_code` to a country whose pack lacks the job's `contra
   - `pt-BR` must flag the Portuguese for: "male sex required", "good appearance", "maximum age of 30", "single (woman)", "without children", and "we require a pregnancy test", each written with and without accents.
   - `pt-BR` must not flag the Portuguese for: "over 18 years old", "service to pregnant women", and "the appearance of the reports".
   - The vectors themselves, in Portuguese, live only in the pack's directory (`CLAUDE.md` §1).
+
+#### Knockout questions on a protected characteristic (S2b)
+
+The rules above find a *statement* of preference ("no pregnant women"). A knockout question states nothing: it *asks* ("Are you pregnant?"), and its `disqualifying_answer` turns the answer into a filter. So the guardrail also checks every knockout question against the **knockout rules**: rules with scope `knockout_question`, which find a question that asks a candidate about a protected characteristic.
+
+- **Fields read.** The job's `language` and `location_country_code` (which select the rules, as above) and each `knockout_questions[i].question`. The rules with scope `all` keep checking the question too, so "Are you a US citizen?" still gets `us.citizenship.requirement`.
+- **`disqualifying_answer` is deliberately not read** (decision P9). It is always `yes` or `no`, so every knockout question disqualifies on one of its answers, and a question about a protected characteristic sorts candidates by that characteristic whichever answer disqualifies: "Are you pregnant?" excludes people by pregnancy with `yes` disqualifying and with `no` disqualifying. What makes a question lawful is what it asks (a legal minimum age, work authorization, the ability to do the job), which the phrases capture, or a positive action the law allows, which the severity captures (`warn`). The report for a job is therefore the same for both values of every `disqualifying_answer` (test).
+- **Finding.** The same shape as every finding: `pointer` is `/knockout_questions/<i>/question`, `start`, `end`, and `excerpt` locate the matched words, and `code` is `compliance.<rule_id>` (for example `compliance.generic.knockout.pregnancy`). A `block` finding sets `blocking`, so the job cannot be submitted or approved (§7.4), never becomes public, and never reaches ATS-005. The AI Job Architect's proposed knockout questions get the same findings (§7.7).
+- **Rules per pack.** The `generic` baseline holds the knockout rules every pack includes; a pack adds a rule only where its law differs. Every rule has phrases in `en-US` and `pt-BR`.
+
+| Rule (`id`) | The question asks about | `generic` | `us` | `eu` | `br` | Category | Legal reference |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `generic.knockout.pregnancy` | being pregnant, or planning a pregnancy | `block` | `block` | `block` | `block` | `pregnancy_or_family` | ILO Convention No. 183 (2000), art. 9 |
+| `generic.knockout.children` | having children, or planning to | `block` | `block` | `block` | `block` | `pregnancy_or_family` | ILO Convention No. 156 (1981), art. 3 |
+| `generic.knockout.marital_status` | marital status | `block` | `block` | `block` | `block` | `marital_status` | ILO Convention No. 156 (1981), art. 3; CEDAW (1979), art. 11(2) |
+| `generic.knockout.sex` | sex or gender | `block` | `block` | `block` | `block` | `sex_or_gender` | ILO Convention No. 111 (1958), art. 1 |
+| `generic.knockout.age` | age or date of birth | `block` | `block` | `block` | `block` | `age` | ILO Recommendation No. 162 (1980), paras. 3 and 5 |
+| `generic.knockout.age_bound` | being over or under a stated age (a legal minimum age is lawful, so a person decides) | `warn` | `warn` | `warn` | `warn` | `age` | ILO Recommendation No. 162 (1980), paras. 3 and 5 |
+| `generic.knockout.religion` | religion or belief | `block` | `block` | `block` | `block` | `religion` | ILO Convention No. 111 (1958), art. 1 |
+| `generic.knockout.race` | race, color, or ethnicity | `block` | `block` | `block` | `block` | `race_or_color` | ILO Convention No. 111 (1958), art. 1 |
+| `generic.knockout.origin` | place of birth or national origin | `block` | `block` | `block` | `block` | `national_origin_or_citizenship` | ILO Convention No. 111 (1958), art. 1 |
+| `generic.knockout.nationality` | nationality or citizenship (lawful where a law reserves the post; a work authorization question is the usual lawful form and is not flagged) | `warn` | `warn` | `warn` | `warn` | `national_origin_or_citizenship` | ILO Convention No. 111 (1958), art. 1 |
+| `generic.knockout.sexual_orientation` | sexual orientation | `block` | `block` | `block` | `block` | `sexual_orientation` | Yogyakarta Principles (2007), principle 12 |
+| `generic.knockout.disability` | having a disability or a health condition (positive action can make it lawful: Directive 2000/78/EC, art. 7; in Brazil, the disability quota of Lei 8.213/1991, art. 93) | `warn` | `warn` | `warn` | `warn` | `disability` | UN Convention on the Rights of Persons with Disabilities (2006), art. 27 |
+| `us.knockout.disability` | the same, in the `us` pack, where an employer may not ask before an offer | — | `block` | — | — | `disability` | ADA, 42 U.S.C. § 12112(d)(2) |
+
+  The `eu` and `br` packs add no knockout rule: the baseline already covers the characteristics of Directive 2000/78/EC, Directive 2006/54/EC, and Lei 9.029/1995, art. 1, and their existing rules with scope `all` (for example `eu.origin.nationality`, `br.sex.military_certificate`) keep applying to knockout questions. A US question about disability gets both the baseline `warn` and the `us` `block`; overlapping findings are all reported (ADR 0005 §4).
+- **Knockout test vectors.** Each pack has, per language, committed knockout vectors: questions that must produce a named knockout rule's finding when they are a knockout question, and questions that must produce none. Every knockout rule has at least one vector in each language, and the same texts placed in the description produce no finding of a knockout rule. At minimum:
+  - `en-US` must flag: "Are you pregnant?", "Do you plan to have children?", "Are you married?", "How old are you?", "What is your date of birth?", "What is your gender?", "What is your religion?", "What is your race or ethnicity?", "Where were you born?", "What is your sexual orientation?" (each `block`); "Are you over 40?" and "What is your nationality?" (`warn`); "Do you have a disability?" (`warn` in every pack, and also `block` in the `us` pack).
+  - `en-US` must not flag: "Are you at least 18 years old?", "Are you legally authorized to work in the United States?", "Will you now or in the future require visa sponsorship?", "Can you perform the essential functions of this job with or without reasonable accommodation?", "Do you have experience caring for pregnant patients?", "Do you have a valid driver's license?".
+  - `pt-BR` must flag the Portuguese for: "Are you pregnant?", "Do you intend to get pregnant?", "Do you have children?", "What is your marital status?", "How old are you?", "What is your religion?", "What is your race or color?" (each `block`); "Do you have a disability?" and "Are you Brazilian?" (`warn`, `br` pack); each written with and without accents.
+  - `pt-BR` must not flag the Portuguese for: "Are you of legal age?", "Do you have experience caring for pregnant women?", "Do you have a valid driver's license?".
 
 ## 7. Contracts
 
@@ -310,7 +343,7 @@ No requirement needs the Enterprise Edition. Multi-step approval chains and appr
 
 ## 9. Slices and acceptance criteria
 
-Each slice is one ticket and one pull request. Order: **S1 → (S2, S5) → (S3, S4) → (S6, S7)**. Backend engineers take S1, S2, S3, and S4; the frontend engineer takes S5, S6, and S7.
+Each slice is one ticket and one pull request. Order: **S1 → (S2, S5) → (S2b, S3, S4) → (S6, S7)**. Backend engineers take S1, S2, S2b, S3, and S4; the frontend engineer takes S5, S6, and S7.
 
 "Backend" below means the slice adds no page. Every slice that adds or changes an API operation regenerates `openapi/openapi.json` and `frontend/src/lib/api-types.gen.ts`, so it changes `frontend/` and passes the full gate, existing E2E suite included (§10).
 
@@ -318,6 +351,7 @@ Each slice is one ticket and one pull request. Order: **S1 → (S2, S5) → (S3,
 | :--- | :--- | :--- |
 | S1 Job drafts API, openings, contract types, weights | ATS-001 S3, ATS-001 S4, ATS-002 S3 (merged) | — |
 | S2 Legal guardrail | S1 | ADR: A4 |
+| S2b Legal guardrail on knockout questions | S2 | ADR: A6 |
 | S3 Approval gate, openings state machine, public job API | S2, ATS-002 S3 (merged), ATS-001 S8a | ADR: A1, A2 |
 | S4 AI Job Architect API | S2, ATS-001 S9a (merged), ATS-002 S3 (merged) | ADR: A3, A5 |
 | S5 Jobs list and job editor pages | S1, ATS-001 S5 (merged) | — |
@@ -350,6 +384,17 @@ Depends on: S1. Waits for: ADR 0005 to merge (A4: rule files and matching).
 5. **Proptest:** for arbitrary job texts, the guardrail never panics, offsets always fall on character boundaries of the named field, inserting a `block` phrase into any checked field yields a `block` finding at that field, and the report is the same on every run.
 6. Pay rules: a US job in `US-CO` without a range, a US remote job without a range, an EU job without a range, and a US onsite job without a subdivision each get their `block` finding; a BR job without a range gets only the `warn`; a generic-pack job gets none (test).
 7. `rules_version` changes when any rule or phrase changes and stays the same when only a test vector changes (test with a modified rule set in the test support module); a phrase matches with and without its accents in every language (test).
+
+### S2b. Legal guardrail on knockout questions (backend; full gate)
+
+Depends on: S2. Waits for: the ADR 0005 amendment that answers A6 (how a rule is scoped to knockout questions and how knockout vectors are written). S3 does not wait for it: S3's readiness check reads `blocking`, whichever rules produced it, so a knockout `block` stops submission and approval as soon as S2b is on `main`.
+
+1. The knockout rules of §6.3 in the `generic` baseline and the `us` pack, with their severity, category, legal reference, and scope, and their phrases in `en-US` and `pt-BR`, inside the packs' directories (REL-06). A knockout rule checks only `/knockout_questions/<i>/question`; the rules with scope `all` still check every text, knockout questions included.
+2. Each pack's committed knockout vectors (§6.3) pass in both languages: every "must flag" question produces its rule's finding, with severity, `code`, pointer `/knockout_questions/<i>/question`, and offsets; every "must not flag" question produces no finding; the same texts in the description produce no knockout rule finding. A test fails when a knockout rule lacks a vector in a language it has phrases for.
+3. A pack test reads the severities of §6.3 back per pack: a job in each of `US`, a member state of the `eu` pack, `BR`, and a country of the `generic` pack, with the knockout question "Do you have a disability?", gets the `generic.knockout.disability` `warn`, and only the US job also gets `us.knockout.disability` with `blocking: true`.
+4. **Proptest:** for arbitrary jobs, flipping any knockout question's `disqualifying_answer` between `yes` and `no` leaves the report unchanged; inserting a knockout `block` phrase into any knockout question yields that `block` finding at that question and `blocking: true`.
+5. A job whose knockout question is "Are you pregnant?" (with `yes` and with `no` disqualifying) returns `compliance.blocking: true` with the finding `compliance.generic.knockout.pregnancy` at `/knockout_questions/0/question` on `GET …/jobs/{job_id}` (API test).
+6. `rules_version` changes with the new rule set (it hashes the rule files, ADR 0005 §4); the guardrail proptest of S2 keeps passing.
 
 ### S3. Approval gate, openings state machine, and public job API (backend; full gate)
 
@@ -414,13 +459,14 @@ Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its
 
 Gate mode: every slice runs the full gate. A slice without pages still changes `frontend/` through the regenerated API types.
 
-- `proptest`: weight normalization sums to exactly 100 (S1); zero cross-tenant access (S1, S3); guardrail determinism and offsets (S2); the `job_openings` → `jobs.status = 'filled'` state machine (S3).
+- `proptest`: weight normalization sums to exactly 100 (S1); zero cross-tenant access (S1, S3); guardrail determinism and offsets (S2); the report is the same for both disqualifying answers (S2b); the `job_openings` → `jobs.status = 'filled'` state machine (S3).
 - Playwright E2E, each in `en-US` and `pt-BR`, Light and Dark: drafts (S5); the legal guardrail block, the approval gate, public publication, and the filled job (S6); the AI draft against the deterministic fake LLM provider, with no real keys (S7).
 
 | Slice | `FEATURE_MAP.md` row (Feature) | E2E spec or test command | Gate mode |
 | :--- | :--- | :--- | :--- |
 | ATS-003 S1 | Job drafts API: `jobs` and `job_openings` under row-level security, multi-currency salary in minor units, Country Pack contract types and `GET /v1/countries/{country_code}/job-profile`, weighted criteria summing to 100 with `normalize_weights`, knockout questions, scorecard template, `autopilot_mode` | `cargo test -p ats-core -p ats-api` (weight normalization proptest, job drafts API, cross-tenant proptest) | Full (existing E2E suite) |
 | ATS-003 S2 | Legal guardrail: anti-discrimination phrase rules per Country Pack and language, pay transparency rules, compliance findings on every job | `cargo test -p ats-core -p ats-api` (pack test vectors, guardrail proptest, pay rules) | Full (existing E2E suite) |
+| ATS-003 S2b | Legal guardrail on knockout questions: knockout rules per Country Pack and language that flag a question about a protected characteristic (`block`, or `warn` where the law allows the question in context), whatever the disqualifying answer | `cargo test -p ats-core -p ats-api` (knockout test vectors per pack and language, same report for both disqualifying answers, knockout rules silent outside knockout questions) | Full (existing E2E suite) |
 | ATS-003 S3 | Headcount approval gate (`draft` → `pending_approval` → `open`), `jobs.approve`, separation of duties, the openings state machine to `filled`, public job API showing only open jobs | `cargo test -p ats-core -p ats-api` (openings state machine proptest, approval races, public `404` equality, cross-tenant proptest, parity transcript) | Full (existing E2E suite) |
 | ATS-003 S4 | AI Job Architect API: structured job description, weighted criteria, knockout questions, and scorecard template in the job's language, checked by the guardrail, audited, nothing stored | `cargo test -p ats-core -p ats-api` (fake provider recordings, normalization, error mapping, audit canary) | Full (existing E2E suite) |
 | ATS-003 S5 | Jobs list and job editor pages | `frontend/e2e/job-drafts.spec.ts` | Full (UI) |
@@ -438,7 +484,7 @@ Gate mode: every slice runs the full gate. A slice without pages still changes `
 
 ### 11.2 Architecture decisions for the CTO (ADR)
 
-ADR 0005 answers all five. A1, A3, and A5 confirm what this spec assumes. A2 uses a read-only public transaction type instead of a minted `TenantScope` (§7.6), with no change to the contract. A4 folds diacritics in every language, not only `pt-BR` (§6.3).
+ADR 0005 answers A1 to A5. A1, A3, and A5 confirm what this spec assumes. A2 uses a read-only public transaction type instead of a minted `TenantScope` (§7.6), with no change to the contract. A4 folds diacritics in every language, not only `pt-BR` (§6.3). A6 comes with revision 4 and needs an amendment of ADR 0005.
 
 | ID | Decision needed | What this spec assumes | Tickets it changes |
 | :--- | :--- | :--- | :--- |
@@ -447,6 +493,7 @@ ADR 0005 answers all five. A1, A3, and A5 confirm what this spec assumes. A2 use
 | A3 | How the AI Job Architect is audited against ADR 0004. | It processes no candidate data, so it uses `LlmGateway::complete`, needs no consent, and writes no `ai_scoring_audit_logs` row (that log is per candidate and needs a consent). It writes one `audit_logs` row (§7.7) next to the gateway's usage record. | S4 |
 | A4 | The guardrail's rule source per Country Pack: the rule file format inside `country_packs/<id>/`, the matching engine (normalization, word boundaries, diacritic folding, any new dependency), and how `rules_version` is computed. | Data files in each pack's directory, compiled into the binary, with a hash of all rule files as `rules_version`. | S2 |
 | A5 | The LLM gateway in `ats-api` (this is the first API route that calls it): construction in the application state with `DbCredentialResolver`, the usage store, and the clock; and how the E2E server, with the fake provider, returns a realistic, deterministic Job Architect answer that a server with a real provider can never return. | `LLM_PROVIDER=fake` with `LLM_CREDENTIALS_FALLBACK=env` in the E2E server, and a committed per-purpose fixture that only the fake provider serves. | S4, S7 |
+| A6 | How a guardrail rule is scoped to knockout questions (§6.3), and how knockout vectors are written, in the rule files of ADR 0005 §4. | A fifth column `scope` (`all` or `knockout_question`) in `job_rules.tsv`, missing meaning `all`; a `scope` column in `job_vectors.<language>.tsv` (or a separate knockout vector file) saying whether a text is checked as a knockout question; the load test of ADR 0005 §4 also fails on an unknown scope. `rules_version` keeps hashing every rule and phrase file, so it covers the new rules. Open: ADR 0005 answers A1 to A5 only; an amendment answers A6. | S2b |
 
 ### 11.3 Made in this spec (product)
 
@@ -460,6 +507,7 @@ ADR 0005 answers all five. A1, A3, and A5 confirm what this spec assumes. A2 use
 | P6 | The AI Job Architect returns a proposal and stores nothing; a person applies and saves it. |
 | P7 | Public pages show only `open` jobs and the same `404` for everything else, and never weights, knockout questions, or scorecards. |
 | P8 | Money is integer minor units with the ISO 4217 exponent; a job's currency may differ from its unit's. |
+| P9 | A knockout question about a protected characteristic is judged by what it asks, never by which answer disqualifies: both answers sort candidates by the characteristic. It is `block` except where the law allows the question in context (an age bound, nationality, disability outside the US), which is `warn` for a person to decide (§6.3). |
 
 ### 11.4 Assumptions on unmerged contracts
 
