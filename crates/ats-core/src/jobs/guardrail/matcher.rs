@@ -26,7 +26,8 @@ use unicode_normalization::char::{decompose_compatible, is_combining_mark};
 /// - 1: canonical decomposition; `{number}` matches ASCII digits only.
 /// - 2: default-ignorable code points join a word; compatibility decomposition; `{number}`
 ///   matches the digits of every script.
-pub const MATCHER_VERSION: u32 = 2;
+/// - 3: a phrase that starts with `{number}` is also found for a word of non-ASCII digits.
+pub const MATCHER_VERSION: u32 = 3;
 
 /// The placeholder a phrase uses for any whole number.
 pub const NUMBER_PLACEHOLDER: &str = "{number}";
@@ -56,7 +57,7 @@ pub enum PhraseToken {
 }
 
 impl PhraseToken {
-    fn matches(&self, word: &str) -> bool {
+    pub(crate) fn matches(&self, word: &str) -> bool {
         match self {
             Self::Word(expected) => expected == word,
             Self::Number => !word.is_empty() && word.chars().all(char::is_numeric),

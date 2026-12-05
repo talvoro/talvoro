@@ -148,6 +148,33 @@ fn a_valid_file_parses_into_rules_and_tokens() {
     assert!(rules.phrases(JobLanguage::PtBr).is_empty());
 }
 
+/// A phrase that starts with `{number}` is a candidate for exactly the words `{number}` matches:
+/// the digits of every script, not only ASCII ones.
+#[test]
+fn a_phrase_starting_with_a_number_is_found_for_the_digits_of_every_script() {
+    let rules = parse(
+        PackId("x"),
+        &files(RULES, "# header\nx.sex.only\t{number} or younger\n"),
+        None,
+    );
+    for word in ["35", "\u{663}\u{665}", "\u{967}\u{968}"] {
+        assert_eq!(
+            rules.phrases_starting_with(JobLanguage::EnUs, word).count(),
+            1,
+            "{word:?}"
+        );
+        assert!(PhraseToken::Number.matches(word), "{word:?}");
+    }
+    for word in ["", "3a", "or"] {
+        assert_eq!(
+            rules.phrases_starting_with(JobLanguage::EnUs, word).count(),
+            0,
+            "{word:?}"
+        );
+        assert!(!PhraseToken::Number.matches(word), "{word:?}");
+    }
+}
+
 #[test]
 #[should_panic(expected = "listed twice")]
 fn a_duplicate_rule_fails() {

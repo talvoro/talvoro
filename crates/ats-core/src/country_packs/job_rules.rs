@@ -172,7 +172,8 @@ impl PackJobRules {
     }
 
     /// The phrases in `language` whose first token may match `word`: those that start with it,
-    /// and, when `word` is a number, those that start with `{number}`. In file order.
+    /// and, when `{number}` matches `word` ([`PhraseToken::Number`]), those that start with
+    /// `{number}`. In file order.
     pub fn phrases_starting_with<'a>(
         &'a self,
         language: JobLanguage,
@@ -181,7 +182,7 @@ impl PackJobRules {
         let mut indices: Vec<usize> = Vec::new();
         if let Some(l) = self.language(language) {
             indices.extend(l.by_first_word.get(word).into_iter().flatten());
-            if !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) {
+            if PhraseToken::Number.matches(word) {
                 indices.extend(&l.number_first);
             }
             indices.sort_unstable();
