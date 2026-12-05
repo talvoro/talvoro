@@ -155,6 +155,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Knockout question**: a yes-or-no question about a hard requirement, with the answer that does not meet it. What a failed answer does is decided with applications.
 - **Scorecard template**: the attributes interviewers rate for a job, each optionally linked to a criterion.
 - **Legal guardrail**: the deterministic check of a job against its Country Pack's phrase rules and pay transparency rule.
+- **Knockout rule**: a legal guardrail rule that applies only to knockout questions and flags a question that asks a candidate about a protected characteristic (for example "Are you pregnant?"), whichever answer disqualifies.
 - **Compliance finding**: one result of the legal guardrail: a rule, its severity (`block` or `warn`), its legal reference, and where it matched.
 - **Pay transparency rule**: a Country Pack's rule on when a job must state its pay range.
 - **AI Job Architect**: the AI feature that drafts a job's description, weighted criteria, knockout questions, and scorecard template as a proposal a person reviews.
