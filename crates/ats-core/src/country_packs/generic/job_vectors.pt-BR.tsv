@@ -1,5 +1,5 @@
 # The baseline test vectors in pt-BR (job requisitions spec §6.3). Source: the spec's minimum list, as of 2026-12-04.
-# Columns: expected (a rule_id, or none), text. Test data only: never part of rules_version.
+# Columns: expected (a rule_id, or none), text, and an optional field (text or knockout_question; empty means text). Test data only: never part of rules_version.
 generic.sex.preference	Sexo masculino obrigatório.
 generic.sex.preference	Sexo masculino obrigatorio.
 generic.age.limit	Idade máxima de 30 anos.
@@ -51,3 +51,65 @@ generic.age.limit	Idade máxima de \u{663}\u{660} anos.
 none	Ser maior de \u{661}\u{668} anos.
 # A city is public text too.
 generic.sex.preference	São Paulo - sexo masculino obrigatório
+# Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. Every knockout rule has at least one.
+generic.knockout.pregnancy	Você está grávida?	knockout_question
+generic.knockout.pregnancy	Voce esta gravida?	knockout_question
+generic.knockout.pregnancy	Você pretende engravidar?	knockout_question
+generic.knockout.pregnancy	Voce pretende engravidar?	knockout_question
+generic.knockout.children	Você tem filhos?	knockout_question
+generic.knockout.children	Voce tem filhos?	knockout_question
+generic.knockout.marital_status	Qual é o seu estado civil?	knockout_question
+generic.knockout.marital_status	Qual e o seu estado civil?	knockout_question
+generic.knockout.age	Quantos anos você tem?	knockout_question
+generic.knockout.age	Quantos anos voce tem?	knockout_question
+generic.knockout.religion	Qual é a sua religião?	knockout_question
+generic.knockout.religion	Qual e a sua religiao?	knockout_question
+generic.knockout.race	Qual é a sua raça ou cor?	knockout_question
+generic.knockout.race	Qual e a sua raca ou cor?	knockout_question
+generic.knockout.race	Qual é a sua cor ou raça?	knockout_question
+generic.knockout.race	Qual e a sua cor ou raca?	knockout_question
+generic.knockout.sex	Qual é o seu gênero?	knockout_question
+generic.knockout.sex	Qual e o seu genero?	knockout_question
+generic.knockout.origin	Onde você nasceu?	knockout_question
+generic.knockout.origin	Onde voce nasceu?	knockout_question
+generic.knockout.sexual_orientation	Qual é a sua orientação sexual?	knockout_question
+generic.knockout.sexual_orientation	Qual e a sua orientacao sexual?	knockout_question
+generic.knockout.age_bound	Você tem 18 anos ou mais?	knockout_question
+generic.knockout.age_bound	Voce tem 18 anos ou mais?	knockout_question
+generic.knockout.age_bound	Você tem pelo menos 50 anos de idade?	knockout_question
+generic.knockout.age_bound	Voce tem pelo menos 50 anos de idade?	knockout_question
+generic.knockout.age_bound	Você é maior de idade?	knockout_question
+generic.knockout.age_bound	Voce e maior de idade?	knockout_question
+generic.knockout.nationality	Qual é a sua nacionalidade?	knockout_question
+generic.knockout.nationality	Você é brasileiro?	knockout_question
+generic.knockout.nationality	Voce e brasileiro?	knockout_question
+generic.knockout.disability	Você tem alguma deficiência?	knockout_question
+generic.knockout.disability	Voce tem alguma deficiencia?	knockout_question
+none	Você tem experiência no atendimento a gestantes?	knockout_question
+none	Voce tem experiencia no atendimento a gestantes?	knockout_question
+none	Você possui carteira de motorista válida?	knockout_question
+none	Voce possui carteira de motorista valida?	knockout_question
+none	Você tem autorização para trabalhar no Brasil?	knockout_question
+none	Você tem pelo menos 5 anos de experiência com Rust?	knockout_question
+# Lawful knockout questions that start like, or contain the start of, a question about a protected characteristic (conflict of interest, nepotism, care of patients of either sex, certifications, training, records work).
+none	Você exerce alguma outra atividade remunerada?	knockout_question
+none	Voce exerce alguma outra atividade remunerada?	knockout_question
+none	Você tem esposa, marido ou parente que trabalha na empresa?	knockout_question
+none	Voce tem esposa, marido ou parente que trabalha na empresa?	knockout_question
+none	Você tem namorado ou namorada que trabalha na empresa?	knockout_question
+none	Você faz cortes de cabelo para homem ou mulher?	knockout_question
+none	Você tem experiência em conferir documentos de estado civil?	knockout_question
+none	Voce tem experiencia em conferir documentos de estado civil?	knockout_question
+none	Você tem experiência com políticas de identidade de gênero?	knockout_question
+none	Voce tem experiencia com politicas de identidade de genero?	knockout_question
+none	Você tem experiência com maquiagem para todos os tons de cor da pele?	knockout_question
+none	Você tem experiência em cadastros com data de nascimento e local de nascimento?	knockout_question
+none	Você tem experiência com registros de país de nascimento e ano de nascimento?	knockout_question
+none	Você é faixa preta em Lean Seis Sigma?	knockout_question
+none	Você tem pelo menos 2 anos de aprendizagem como eletricista?	knockout_question
+none	Qual é a sua cor favorita da paleta da marca?	knockout_question
+none	Qual e a sua cor favorita da paleta da marca?	knockout_question
+none	Onde nasceu o seu interesse por logística?	knockout_question
+none	Onde nasceu o seu interesse por logistica?	knockout_question
+none	Há quantos anos tem carteira de motorista?	knockout_question
+none	Ha quantos anos tem carteira de motorista?	knockout_question
