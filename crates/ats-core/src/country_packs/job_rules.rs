@@ -3,10 +3,13 @@
 //!
 //! Each pack's directory holds, compiled in with `include_str!`:
 //!
-//! - `job_rules.tsv`: `rule_id`, `severity`, `category`, `legal_reference`, one rule per line;
-//! - `job_phrases.<language>.tsv`: `rule_id`, `phrase`, one phrase per line;
-//! - `job_vectors.<language>.tsv`: `expected` (a `rule_id`, or `none`), `text`: the test
-//!   vectors, which never change `rules_version`.
+//! - `job_rules.tsv`: `rule_id`, `severity`, `category`, `legal_reference`, and an optional
+//!   `scope` (`all` or `knockout_question`; absent or empty is `all`), one rule per line;
+//! - `job_phrases.<language>.tsv`: `rule_id`, `phrase`, one phrase per line; a phrase takes the
+//!   scope of its rule;
+//! - `job_vectors.<language>.tsv`: `expected` (a `rule_id`, or `none`), `text`, and an optional
+//!   `field` (`text` or `knockout_question`; absent or empty is `text`): the test vectors, which
+//!   never change `rules_version`.
 //!
 //! Lines starting with `#` are comments; every file starts with one naming its source and date.
 //! The `generic` pack's rules are the baseline every pack includes. The rules themselves, and any
@@ -57,11 +60,11 @@ impl JobRuleFiles {
 }
 
 macro_rules! closed_set {
-    ($(#[$meta:meta])* $name:ident { $($variant:ident = $text:literal,)* }) => {
+    ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $variant:ident = $text:literal,)* }) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum $name {
-            $($variant,)*
+            $($(#[$vmeta])* $variant,)*
         }
 
         impl $name {
@@ -114,6 +117,55 @@ closed_set! {
     }
 }
 
+closed_set! {
+    /// Which fields a rule checks (ADR 0005 §6).
+    RuleScope {
+        /// Every checked text, knockout questions included.
+        All = "all",
+        /// Only each knockout question's `question`: a knockout rule.
+        KnockoutQuestion = "knockout_question",
+    }
+}
+
+closed_set! {
+    /// How a test vector is checked (ADR 0005 §6).
+    VectorField {
+        /// As free text, such as a description.
+        Text = "text",
+        /// As the `question` of a knockout question of an otherwise empty job.
+        KnockoutQuestion = "knockout_question",
+    }
+}
+
+/// The kind of a checked field of a job: what decides which rules run on it (ADR 0005 §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldKind {
+    /// The title, the description, a criterion, the city.
+    Text,
+    /// A knockout question's `question`.
+    KnockoutQuestion,
+}
+
+impl RuleScope {
+    /// Whether a rule of this scope runs on a field of `kind`.
+    pub fn applies_to(self, kind: FieldKind) -> bool {
+        match self {
+            Self::All => true,
+            Self::KnockoutQuestion => kind == FieldKind::KnockoutQuestion,
+        }
+    }
+}
+
+impl VectorField {
+    /// The kind of field the vector is checked as.
+    pub fn kind(self) -> FieldKind {
+        match self {
+            Self::Text => FieldKind::Text,
+            Self::KnockoutQuestion => FieldKind::KnockoutQuestion,
+        }
+    }
+}
+
 /// One rule of a pack's `job_rules.tsv`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobRule {
@@ -123,6 +175,8 @@ pub struct JobRule {
     pub category: RuleCategory,
     /// The law the rule follows, such as `ADEA, 29 U.S.C. § 623(e)`.
     pub legal_reference: &'static str,
+    /// The fields the rule checks.
+    pub scope: RuleScope,
 }
 
 /// One phrase of a pack, parsed.
@@ -140,6 +194,8 @@ pub struct Vector {
     pub expected: Option<&'static str>,
     /// The text, with its escapes resolved ([`unescape_vector`]).
     pub text: String,
+    /// How the text is checked.
+    pub field: VectorField,
 }
 
 /// A pack's phrases in one language, indexed by their first token.
@@ -209,7 +265,7 @@ pub(crate) fn data_lines(file: RuleFile) -> impl Iterator<Item = Vec<&'static st
 /// Parses `files` of `pack`. `baseline` is the generic pack's rules, which a phrase of another
 /// pack may also name; `None` when parsing the baseline itself. Panics on a malformed file: a
 /// line with the wrong number of columns, a duplicate `rule_id` (also across the pack and the
-/// baseline), an unknown severity or category, an empty legal reference, a phrase whose
+/// baseline), an unknown severity, category or scope, an empty legal reference, a phrase whose
 /// `rule_id` is in neither the pack nor the baseline, a phrase without a word, a file that does
 /// not start with a header comment, or a language listed twice. The unit tests parse every pack,
 /// so a broken file cannot pass the gate.
@@ -228,8 +284,14 @@ pub fn parse(pack: PackId, files: &JobRuleFiles, baseline: Option<&PackJobRules>
     let mut ids = BTreeSet::new();
     let rules: Vec<JobRule> = data_lines(files.rules)
         .map(|columns| {
-            let [id, severity, category, legal_reference] = columns[..] else {
-                panic!("{pack}/{}: malformed line {columns:?}", files.rules.name);
+            let (id, severity, category, legal_reference, scope) = match columns[..] {
+                [id, severity, category, legal_reference] => {
+                    (id, severity, category, legal_reference, "")
+                }
+                [id, severity, category, legal_reference, scope] => {
+                    (id, severity, category, legal_reference, scope)
+                }
+                _ => panic!("{pack}/{}: malformed line {columns:?}", files.rules.name),
             };
             assert!(
                 is_rule_id(id),
@@ -257,6 +319,9 @@ pub fn parse(pack: PackId, files: &JobRuleFiles, baseline: Option<&PackJobRules>
                     );
                     legal_reference
                 },
+                scope: optional_column(scope, RuleScope::All, RuleScope::parse).unwrap_or_else(
+                    || panic!("{pack}/{}: unknown scope in {id}", files.rules.name),
+                ),
             }
         })
         .collect();
@@ -352,9 +417,19 @@ pub fn unescape_vector(text: &str) -> String {
     out
 }
 
+/// The value of an optional column: `default` when it is empty, the parsed value otherwise, or
+/// `None` when it names no value.
+fn optional_column<T>(value: &str, default: T, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
+    if value.is_empty() {
+        Some(default)
+    } else {
+        parse(value)
+    }
+}
+
 /// The vectors of `files` in `language`; empty when the pack has none. Panics on a malformed
-/// line, a bad escape ([`unescape_vector`]), or an expected rule that is in neither the pack nor
-/// the baseline.
+/// line, a bad escape ([`unescape_vector`]), an unknown field, or an expected rule that is in
+/// neither the pack nor the baseline.
 pub fn vectors(
     files: &JobRuleFiles,
     language: JobLanguage,
@@ -366,9 +441,13 @@ pub fn vectors(
     };
     data_lines(file)
         .map(|columns| {
-            let [expected, text] = columns[..] else {
-                panic!("{}/{}: malformed line {columns:?}", rules.pack, file.name);
+            let (expected, text, field) = match columns[..] {
+                [expected, text] => (expected, text, ""),
+                [expected, text, field] => (expected, text, field),
+                _ => panic!("{}/{}: malformed line {columns:?}", rules.pack, file.name),
             };
+            let field = optional_column(field, VectorField::Text, VectorField::parse)
+                .unwrap_or_else(|| panic!("{}/{}: unknown field {field:?}", rules.pack, file.name));
             let expected = (expected != "none").then_some(expected);
             if let Some(id) = expected {
                 assert!(
@@ -381,6 +460,7 @@ pub fn vectors(
             Vector {
                 expected,
                 text: unescape_vector(text),
+                field,
             }
         })
         .collect()

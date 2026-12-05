@@ -127,8 +127,21 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Hash chain**: the link from each AI audit row to the previous one of its organization by hash, so a changed, removed, or inserted row is detectable.
 - **Candidate data provider**: a module's registered export and erase functions for the tables where it stores candidate data.
 - **Compliance audit trail (`audit_logs`)**: the append-only record of privacy-relevant actions by staff, candidates, and the system.
-- **Privacy portal**: the candidate's self-service pages at `/privacy/{organization_slug}`, reached by magic link.
+- **Privacy portal**: the candidate's self-service pages at `/privacy/{organization_slug}`, reached by magic link or by one-time code.
 - **Magic link**: a single-use, 24-hour email link that opens a portal session for one candidate.
+- **Identity key**: one of a candidate's email, phone, person tax ID, or LinkedIn profile URL; a live candidate has at least one, and each is unique per business unit among non-anonymized candidates. The email is optional.
+- **Proof of control**: evidence that a person controls an identity key: the magic link for an email, the one-time code for a phone. Only a proven key opens the portal.
+- **One-time code**: a single-use, 10-minute, 6-digit code sent to a candidate's phone that opens a portal session or confirms a submission.
+- **Code channel**: the organization's messaging account that sends one-time codes and phone messages; without it, phone sign-in is unavailable.
+- **Privacy notice outcome**: whether the notice owed on staff, API, or import creation was sent (by email or phone), deferred to a later day, possibly delivered (an unresolved phone send that staff give another way), not delivered (no address, or no code channel), or recorded as given another way.
+- **Recorded request**: a data subject request that reached staff outside the portal, recorded with how it arrived and a statement that the person's identity was checked.
+- **Phone session**: a portal session opened by a one-time code or a recovery code. It may read the overview without AI evaluations and the status (not the text) of privacy requests, withdraw consent, and file requests, and grant consent only on an enrolled phone that no other record of the organization holds, and only when its code was requested after the enrollment; it cannot export or erase.
+- **Shared number**: a phone number that non-anonymized candidates of several business units of one organization hold. A phone session on it reads and withdraws but never grants consent, and when the share ends the remaining record grants by phone only after a new staff identity check.
+- **Enrolled phone**: a candidate's phone that the candidate proved by confirming the public submission that created the candidate, or that a `privacy.manage` user checked; it lapses 12 months after its last phone sign-in, and a change of the phone clears it.
+- **Identity check**: a `privacy.manage` user's statement that they checked a person's identity, or the same candidate's confirmation in an email-link session; it releases an export or erasure filed in a phone session (`awaiting_identity_check`).
+- **Key change notice**: a message, with no key value, token, or code and with only the link to the unit's public privacy page, sent to a candidate's other email or phone when an email or phone is added, changed, or cleared, or when consent changes in a phone session; it is never deferred to a later day.
+- **Daily code ceiling**: the most billable code messages an organization sends in a UTC day (default 200), split into a recovery reserve, a quarter for career site confirmations, a quarter for candidate messages (notices), and the public allowance; once the public allowance is spent, public code requests send nothing more until the next day, and only staff can see that.
+- **Recovery code**: a one-time code that a `privacy.manage` user sends to a candidate's phone with the person's identity check recorded in the same step, from a reserve that public requests cannot spend. Its message links to the portal's recovery page with a handle; it opens a phone session for that one candidate, also when the public allowance is spent, and a newer one replaces it once the newer one may have been delivered.
 - **Portal session**: a candidate's sign-in to the privacy portal, separate from staff sessions.
 - **Privacy request**: an export, erasure, human review, or dispute request, with a due date from the effective profile.
 - **Human review request**: a candidate's request that a person review an AI evaluation about them.
@@ -180,6 +193,19 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Keyset cursor**: a page position given by the last row's sort key (`stage_entered_at`, `id`), so a page at any depth reads only its own rows.
 - **Live board event**: an IDs-only notice that a committed change touched a job's board, after which each open board refetches what it shows.
 - **Volume run**: the shared scheduled and on-demand load test (`ats-load`) that runs each epic's scenarios on a seeded dataset and compares them with their p95 budgets; for the pipeline board, 120,000 applications on one job. A green run is a release criterion.
+
+## Assessments
+
+- **Assessment template**: a business unit's reusable assessment: a questionnaire, a timed technical test, or the DISC instrument.
+- **Knockout questionnaire**: an assessment whose knockout questions flag an answer that disqualifies under the job's rules; the flag never rejects.
+- **Assessment submission**: one assessment sent to one application: the invitation, the candidate's answers, and the result.
+- **Server-side deadline**: the end of a timed assessment, fixed by the server at the start (`started_at + time_limit_minutes`) and enforced with a 30-second network tolerance, whatever the candidate's clock says.
+- **Passing score**: the percentage of points, set when sending, at or above which a submission without a knockout flag moves its application forward automatically.
+- **Automatic progression**: the stage move an assessment makes when its passing score is reached; forward only, never to `hired` or `rejected`.
+- **DISC profile**: four shares, Dominance, Influence, Steadiness, and Conscientiousness, that sum to exactly 100.00, computed by a fixed formula from a forced-choice questionnaire; it informs and never decides.
+- **Ideal DISC profile**: the DISC profile a hiring team sets for a job, against which each candidate's profile is compared by Euclidean distance.
+- **Assessment runner**: the public page where a candidate takes an assessment from the link emailed to them or shared by a staff user.
+- **Voided submission**: a finalized assessment submission whose result staff withdrew, for example after the candidate's email was corrected; its answers and result are withheld from every read until erasure clears them, the application stays where it is, and the template can be sent again.
 
 ## Job calibration
 
