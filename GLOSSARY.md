@@ -188,6 +188,8 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Calendar connection**: a user's link to their Google Calendar or Microsoft 365 calendar, through which Talvoro reads free/busy time and writes interview events; its refresh token is stored encrypted.
 - **Daily cap**: the maximum number of Talvoro interviews an interviewer takes on one day of their own time zone. Default 3.
 - **Double-booking**: two interviews of one interviewer that overlap or leave less than the buffer between them; Talvoro never creates one.
+- **Interviewer lock**: the per-interviewer transaction lock that a booking, and every change of that interviewer's scheduling preferences or calendar connection, takes, so a booking re-checks eligibility on settled data.
+- **Read cutoff**: the moment a booked scheduling link stops working, 24 hours after its interview ends.
 - **Eligible interviewer**: an active pool member with interview feedback permission, an active calendar connection, and saved scheduling preferences.
 - **Interviewer pool**: a business unit's ordered list of interviewers among whom Talvoro chooses one for each booking, by round robin or least busy.
 - **Least busy**: allocation that picks the free pool member with the fewest interviews around the slot's date.
