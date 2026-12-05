@@ -389,6 +389,24 @@ fn only_the_baseline_and_the_job_pack_apply() {
     assert!(JobGuardrail::check(&pt).findings.is_empty());
 }
 
+/// A finding's pointer, rule ID, and offsets.
+type Summary<'a> = (&'a str, &'a str, Option<(usize, usize)>);
+
+/// The [`Summary`] of each finding of `report`, in order.
+fn summary(report: &ComplianceReport) -> Vec<Summary<'_>> {
+    report
+        .findings
+        .iter()
+        .map(|f| {
+            (
+                f.pointer.as_str(),
+                f.rule_id,
+                f.text.as_ref().map(|t| (t.start, t.end)),
+            )
+        })
+        .collect()
+}
+
 /// Spec §6.3: the report's fields, codes, sort order, and offsets in UTF-16 code units.
 #[test]
 fn the_report_lists_findings_in_field_order_with_utf16_offsets() {
@@ -400,20 +418,8 @@ fn the_report_lists_findings_in_field_order_with_utf16_offsets() {
     // A `warn`: the same question with 18 is a lawful minimum age check (spec P3).
     content.knockout_questions = vec![question("Are you under 30 years old?")];
     let report = JobGuardrail::check(&content);
-    type Summary<'a> = (&'a str, &'a str, Option<(usize, usize)>);
-    let summary: Vec<Summary<'_>> = report
-        .findings
-        .iter()
-        .map(|f| {
-            (
-                f.pointer.as_str(),
-                f.rule_id,
-                f.text.as_ref().map(|t| (t.start, t.end)),
-            )
-        })
-        .collect();
     assert_eq!(
-        summary,
+        summary(&report),
         [
             ("/title", "generic.sex.preference", Some((3, 11))),
             ("/title", "generic.age.digital_native", Some((13, 27))),
@@ -541,19 +547,8 @@ fn the_city_is_checked_when_it_is_set() {
     content.location.city = Some("Denver - men only".to_owned());
     content.knockout_questions = vec![question("Men only?")];
     let report = JobGuardrail::check(&content);
-    let summary: Vec<(&str, &str, Option<(usize, usize)>)> = report
-        .findings
-        .iter()
-        .map(|f| {
-            (
-                f.pointer.as_str(),
-                f.rule_id,
-                f.text.as_ref().map(|t| (t.start, t.end)),
-            )
-        })
-        .collect();
     assert_eq!(
-        summary,
+        summary(&report),
         [
             (
                 "/knockout_questions/0/question",
