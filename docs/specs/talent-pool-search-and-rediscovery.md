@@ -1,0 +1,535 @@
+# Talent Pool Search and Automatic Talent Rediscovery
+
+- **Status:** Draft. Slices S1 to S5 are ready to file once this spec is merged. Every slice builds on ATS-006 (`docs/specs/resume-parsing-matching-and-explainability.md`, pull request #69), which is not on `main` yet (§11.4). Every backend slice builds on the architecture decisions C1 to C9 (§11.2), which the CTO answers in an ADR before that slice's own code starts.
+- **Edition:** Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`) for every requirement (§8). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
+- **Epic:** ATS-007. Depends on ATS-006 + ATS-018 + ATS-019 (parsed profiles, embeddings, postal codes, the consent-bound AI flow), ATS-005 (`docs/specs/career-site-and-fast-apply.md`, pull request #68: application sources), ATS-004 (`docs/specs/pipeline-and-scorecards.md`, pull request #66: applications, intake, the board), ATS-003 (`docs/specs/job-requisitions.md`, ADR 0005: jobs, the transition to `open`, the legal guardrail), ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADR 0004), and ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003).
+- **Security-sensitive.** This spec ranks candidates with AI-derived data across every job of a business unit, decides which consents admit a candidate to that ranking, sends recruiter text to an AI provider, and adds rows to the AI audit chain. It gets one adversarial review on its pull request, before any code.
+
+## 1. Why
+
+Most companies already hold their next hire. A candidate who reached the final round last year, a runner-up for a closed role, a referral who applied to the wrong job: they are in the database, with a resume and often with a consent to be kept for future roles. They are found only when a recruiter remembers them, because keyword search misses "payments" when the resume says "card acquiring", and a list of every candidate is too long to read.
+
+Talvoro lets a recruiter ask in plain words ("senior Rust engineers with payments experience within 30 miles of Austin, full-time, up to 180,000 USD a year") and turns the question into filters the recruiter can see and remove, plus a meaning the database can compare. One PostgreSQL query ranks the pool twice, by meaning (`pgvector`) and by words (language-aware full-text search), applies the filters and the distance, and fuses the two rankings with Reciprocal Rank Fusion. Only candidates who agreed to be kept for future roles **and** to AI processing can ever appear.
+
+When a job opens, Talvoro runs the same search for it on its own and places up to 20 of those candidates in a **Sourced / Rediscovered** column on the job's board, each with the reasons it was chosen. A recruiter adds a suggestion to the pipeline or dismisses it; nothing reaches a candidate until a person decides.
+
+This epic delivers:
+
+- **the talent pool index**: one searchable profile per consenting candidate, with a full-text document and a profile embedding;
+- **hybrid search**: a single RRF query (`k = 60`) over an HNSW cosine ranking and a full-text ranking, with deterministic filters and a Haversine radius, proven against an in-memory reference;
+- **natural-language search**: an AI translation of a recruiter's question into a structured filter and a semantic text, checked by the legal guardrail;
+- **automatic talent rediscovery**: an Underway job on every transition of a job to `open`, with up to 20 suggestions and their match justification;
+- **the pages**: a talent pool search page with removable filter chips and a URL-synced table, and the rediscovery column on the board.
+
+## 2. Scope
+
+The epic's acceptance criteria (the epics pack) and nothing more. Anything beyond them is in §12, Phase 2.
+
+1. **Natural-language search (CE).** `POST …/talent-pool/natural-search` translates a recruiter's query into a `StructuredSearchFilter` (skills, experience, location and radius, compensation, contract type) and a semantic text with its dense embedding.
+2. **Hybrid RRF query (CE).** One PostgreSQL 17 statement that fuses, with Reciprocal Rank Fusion at `k = 60`, a `pgvector` HNSW cosine ranking and a language-aware `tsvector` full-text ranking, under deterministic SQL filters and a Haversine postal code radius, and that never returns a candidate whose `talent_pool` or `ai_scoring` consent is not active.
+3. **Automatic rediscovery (CE).** `talent_rediscovery_job` (Underway), enqueued on every transition of a job to `open`, surfaces up to 20 consenting candidates in the job's **Sourced / Rediscovered** column with `source_channel` `talent_rediscovery` and a match justification.
+4. **Frontend (CE).** `/talent-pool` (linked from `/candidates`): a natural-language search bar, removable parsed filter chips, and URL-synced `TanStack Table` results; the rediscovery column on the board with `talent_rediscovery` badges.
+5. **Verification (CE).** The `proptest` and `ats-diff-oracle` proofs of §6.8 and the Playwright journeys of §9 S4 and S5.
+
+## 3. Out of scope
+
+- **Automatic applications, emails, or rejections.** Rediscovery suggests; it never creates an application, sends an email, or moves, hides, or rejects anything. A person adds a suggestion to the pipeline (§7.5). Absence from a search or from the suggestions says nothing about a candidate and is never recorded against them.
+- **Searching candidates without both consents.** A candidate without active `talent_pool` and `ai_scoring` consent is not in the index and never in a result, whatever filter is used (P1). Staff still find every candidate by name on `/candidates` and on the board (ATS-004 S7), which is not this epic.
+- **Search across business units.** Each unit may be a different controller (consent and privacy spec §5.1): the pool is the unit's candidates.
+- **Adding a candidate to a job from the search page, saved searches, and alerts** (§12).
+- Everything listed in §12 (Phase 2).
+
+## 4. Conventions for every slice
+
+Everything in §4 of the shared core spec, the multi-tenant spec, the consent and privacy spec, the job requisitions spec, the pipeline spec, the career site spec, and the ATS-006 spec applies: typed configuration, no PII in logs, the injectable clock, no `sleep`, tenant-owned tables under forced row-level security with the schema test, `TenantTx` only through `AuthContext`, guarded transactions and the lock order of ADR 0008 §3 (candidate, application, job, stage; the AI audit chain head last), the cross-tenant proptest extended in every slice that adds a tenant table or an operation, `404` for another organization's IDs, `403` inside the caller's organization, integer per mille arithmetic, and UTF-16 offsets. In addition:
+
+- **Typed IDs.** `TalentProfileId`, `TalentRediscoveryRunId`, and `RediscoverySuggestionId` are distinct newtypes over UUID.
+- **Business-unit-owned.** Every table of this epic belongs to one business unit, the query embedding cache included (§5.4). Every route is under `/v1/business-units/{business_unit_id}/…` (`…` below). Repository functions take `(&mut TenantTx, BusinessUnitId, …)` and filter on both columns (REL-01).
+- **Two consents, one rule (P1).** A candidate is **in the talent pool** exactly while their `talent_pool` and `ai_scoring` consents are both active, by the definition of active of the consent and privacy spec §7.2 (latest ledger row `granted`, not expired on the injectable clock, notice version at least the pack's minimum, candidate not anonymized). Every write of this epic that stores AI-derived data runs the consent guard for both purposes in the three steps of that spec, and every read filters on both at read time (§6.3), so an expiry the sweeper has not recorded yet still hides the candidate.
+- **AI-derived rows record their consent.** `talent_profiles`, `talent_profile_embeddings`, and `rediscovery_suggestions` store the `privacy_consents.id` of both grants the committing guard found active (`ai_scoring_grant_id`, `talent_pool_grant_id`, ATS-006 A3). The purge (§7.7) uses them.
+- **Candidate PII.** Profile text, skill names, search documents, and justifications never appear in logs, metric labels, Problem Details, `audit_logs` details, or job payloads. Job payloads carry IDs only.
+- **Recruiter text.** A query, a semantic text, and a skill chip are staff free text: never in logs, metric labels, Problem Details, `audit_logs` details, or job payloads, and never stored, except as a SHA-256 digest (§5.4). The frontend renders every text of this epic as text nodes, never HTML or Markdown.
+- **JSON columns** (`filter`, `justification`, `notes`) are typed in Rust, with `#[serde(default)]` on every optional member (REL-02) and unknown members rejected on write.
+- **Country rules live in the packs** (REL-06): contract types, postal code normalization, distance units, and the guardrail's phrase rules come from `crates/ats-core/src/country_packs/`.
+- **The fake provider answers by rule in tests** (ATS-006 A9, C7): `talent_search.parse` derives its answer from the request, and `embed` is the fake's deterministic embedding, so end-to-end tests run with no key and no network.
+- **Problem types.** No new type. Reused: `validation-failed`, `forbidden`, `not-found`, `conflict`, `consent-required`, `candidate-anonymized`, `application-exists` and `pipeline-not-ready` (ATS-004), `job-state-conflict`, `ai-not-configured` (ATS-003 S4), `rate-limited`, the retryable `503` of a lock timeout (ADR 0007 §1), and the AI error mapping of the job requisitions spec §7.7. Codes in `errors[].code` are listed with each operation.
+
+## 5. Data model
+
+Column lists are the product contract. The ADR may add technical columns.
+
+### 5.1 `talent_profiles` (CE, S1)
+
+One row per candidate in the talent pool. It is derived data: rebuilt from its sources, never edited.
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `candidate_id` | uuid | Composite foreign key to `candidates`; unique per candidate; row-level security. |
+| `resume_parse_id` | uuid | The candidate's **latest parse** (ATS-006 §5.1: the `succeeded` parse with the latest `received_on`, then `created_at`, of an `accepted` document). |
+| `ai_scoring_grant_id`, `talent_pool_grant_id` | uuid | The grants of §4. |
+| `text_config` | text | `english`, `portuguese`, or `simple` (§6.2). |
+| `search_document` | tsvector | §6.2. Candidate PII. |
+| `skill_keys` | text[] | §6.4. Candidate PII. |
+| `experience_months` | integer | ATS-006 §6.4, from the parse. |
+| `country_code` | text, nullable | `candidates.country_code`, else the parse's `location.country_code`. |
+| `latitude`, `longitude` | double precision, nullable | From the `PostalGeocoder` (ATS-006 §6.5): `candidates.postal_code`, else the parse's `location.postal_code`. Both set or both null. |
+| `location_source` | text, nullable | `candidate` or `resume`, as ATS-006's distance `source`. |
+| `built_from_digest` | bytea (32) | SHA-256 over a versioned encoding of every input above, so a refresh with unchanged inputs writes nothing (§6.1). |
+| `refreshed_at` | timestamptz | |
+
+### 5.2 `talent_profile_embeddings` (CE, S1)
+
+`organization_id`, `business_unit_id`, `candidate_id`, `talent_profile_id` (composite foreign key, `ON DELETE CASCADE`), `text_digest` (SHA-256 of the profile text, §6.2), `model`, `dimensions`, `embedding` (`vector`, ATS-006 A4), `ai_scoring_grant_id`, `talent_pool_grant_id`. Primary key `(talent_profile_id, model)`. Indexed with HNSW cosine per dimension (C2). Reused only while `text_digest`, `model`, and `dimensions` equal the current ones **and** its stored `ai_scoring_grant_id` and `talent_pool_grant_id` equal the active grants the committing guard returns (§6.1 step 2); otherwise the text is embedded again under the active grants. The semantic branch (§6.5) uses an embedding only when its stored grant IDs equal the profile's, which are themselves checked against the active grants at read time (§6.3).
+
+### 5.3 `candidates` additions (CE, S1; written from S2)
+
+**Job preferences**, stated by staff for the candidate (never inferred by AI):
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `desired_pay_min_cents` | bigint, nullable | Minor units of `desired_pay_currency`; `0 ≤ value ≤ 100,000,000,000` (the job salary bounds). |
+| `desired_pay_currency` | text, nullable | ISO 4217 from the committed table (job requisitions spec §5.5). |
+| `desired_pay_period` | text, nullable | `year`, `month`, `week`, `day`, or `hour`. The three pay columns are all set or all null (a `CHECK`). |
+| `desired_contract_types` | text[] | Contract type IDs of the pack of the candidate's `country_code`, else of the unit's country (job requisitions spec §6.1). 0 to 10, default empty. |
+
+Candidate PII: masked for `client_reviewer`, nulled on anonymization, exported (§7.7).
+
+### 5.4 `talent_query_embeddings` (CE, S1)
+
+A cache, so a search re-run or a removed chip never asks the provider again and returns the same ranking. `organization_id`, `business_unit_id` (forced row-level security by organization **and** business unit, so a transaction of one unit cannot read another unit's rows; each unit may be a separate controller, P8, so a recruiter's query text is never shared across units, even as an embedding), `text_digest` (SHA-256 of the normalized semantic text, ATS-006 §6.6 normalization), `model`, `dimensions`, `embedding`, `created_at`, `last_used_at`. Primary key `(organization_id, business_unit_id, text_digest, model)`. **No text is stored.** Rows unused for 30 days are deleted by the sweeper (C2).
+
+### 5.5 `talent_rediscovery_runs` (CE, S3)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `job_id` | uuid | Composite foreign key to `jobs`; row-level security. |
+| `trigger` | text | `job_opened` (approval) or `job_reopened` (a filled job reopened, job requisitions spec §7.5). |
+| `opened_at` | timestamptz | The instant of the transition to `open` the run belongs to (the transition's transaction time). |
+| `criteria_digest` | bytea (32) | The digest of the job's criteria at that transition, computed as ATS-006 §6.7 computes it (IDs, names, weights, must-have, canonical encoding). |
+| `query_digest` | bytea (32) | The SHA-256 of the canonical encoding of the job's rediscovery query at that transition (§6.6 step 2: the semantic text, the text query, and the `StructuredSearchFilter`), so a change of the title, a criterion name, the location, the workplace type, the contract type, the pay, or the seniority level changes it. |
+| `status` | text | `pending`, `succeeded`, `skipped`, or `failed`. |
+| `semantic` | text, nullable | `used` or `unavailable` (no embeddings: the run ranked by full text only, §6.6). Set on `succeeded`. |
+| `filter` | jsonb, nullable | The `StructuredSearchFilter` the run derived from the job (§6.6). |
+| `suggested_count` | integer | 0 to 20. |
+| `failure_code` | text, nullable | `job_not_open` or `job_changed` (with `skipped`, §6.6), `provider_error`. |
+| `created_at`, `completed_at` | timestamptz | |
+
+At most one `pending` run per job (a partial unique index). A second transition to `open` while one is pending reuses it when its `criteria_digest` and `query_digest` both equal the job's now; otherwise the same transaction first sets the pending run `skipped` with `job_changed` and then inserts the new run, so the index holds at every statement (§6.6 step 1). The job's **current run** is its latest run (`created_at`, then `id`) whose `criteria_digest` and `query_digest` both equal the digests of the job's criteria and rediscovery query now.
+
+### 5.6 `rediscovery_suggestions` (CE, S3)
+
+| Column | Type | Rules |
+| :--- | :--- | :--- |
+| `id` | uuid | Primary key. |
+| `organization_id`, `business_unit_id`, `job_id`, `candidate_id` | uuid | Composite foreign keys; row-level security. |
+| `run_id` | uuid | The run that suggested it. |
+| `source_channel` | text | Always `talent_rediscovery` (a `CHECK`): the channel the application will carry if a person adds it (§7.5). |
+| `rank` | integer | 1 to 20 in its run. |
+| `status` | text | `suggested`, `added`, `dismissed`, or `superseded` (§6.7). |
+| `justification` | jsonb | `MatchJustification` (§6.5), returned to staff only; the export and the AI audit payload hold its `AuditMatchJustification` (§6.5, §7.7). Candidate PII. |
+| `ai_scoring_grant_id`, `talent_pool_grant_id` | uuid | §4. |
+| `ai_audit_entry_id` | uuid | The AI audit row of the suggestion (§6.6). |
+| `application_id` | uuid, nullable | Set on `added`. |
+| `decided_by`, `decided_at` | uuid, timestamptz, nullable | Set on `added` and `dismissed`. |
+| `created_at` | timestamptz | |
+
+At most one row `suggested` or `added` per (job, candidate) (a partial unique index).
+
+### 5.7 `applications.source` (CE, S3)
+
+`talent_rediscovery` becomes a value of `applications.source` (ATS-004 §5.2, with ATS-005's and ATS-006's values). It is the epic's `source_channel`: the column that records how an application entered the pipeline.
+
+## 6. Rules
+
+### 6.1 Talent profile lifecycle (CE, S1)
+
+1. **Refresh triggers.** In the same transaction as the event, enqueue `refresh_talent_profile_job` (candidate ID) when: a parse of the candidate succeeds (ATS-006 §6.1 step 5); `ai_scoring` or `talent_pool` is granted (the portal's consent writer); the candidate's `country_code` or `postal_code` changes. Job preferences are not a trigger: they are no input of the profile or its digest (§5.1), and searches read them from `candidates` at query time (§6.3).
+2. **The job**, in the three steps of the consent guard (§4) for both purposes: (a) guard both, read the latest parse, the candidate's location, and the inputs; compute the search document, skill keys, and location (deterministic, no consent needed beyond the read; geocoding is local, ATS-006 A8); (b) when no stored embedding is reusable under §5.2 (same text digest, model, and dimensions, and stored grant IDs equal to the active grants step (a) found), call `embed_for_candidate` (purpose `talent.embed`) with the profile text; (c) commit with a fresh guard for both, under the candidate locked `FOR UPDATE` (ADR 0008 §3 order), so two refreshes of one candidate commit one after the other: re-read the sources the job read in step (a) (the latest parse's ID, the candidate's location, and every input of `built_from_digest`, §5.1) and compute their digest; when it differs from the digest of step (a) (a newer parse or a location changed while this job waited on the provider), or the active grants differ from those of step (a), discard and re-enqueue; otherwise upsert the profile and the embedding with both grant IDs, and append one AI audit row (`feature = talent.profile`, purpose `ai_scoring`) when a new embedding was stored. That row's `weights` hold no candidate data (`{}` in the `talent_search` member, C6); its `ai_audit_payloads` outcome is `{ text_digest, model, dimensions }`: the SHA-256 of the profile text and the embedding model, never the text or the vector. Unchanged `built_from_digest`, grants, and embedding: nothing is written.
+3. **No parse, no profile.** A candidate in the talent pool whose latest parse is not `succeeded` has no profile row (they cannot be searched until their resume is parsed).
+4. **No embedding is not a failure.** When the organization's provider has no embeddings (`capability_unsupported`), no LLM is configured, or the call fails, the profile is stored without an embedding: the candidate is found by full text and filters only (§6.3), and the next refresh tries again.
+5. **Leaving the pool** (§7.7): a withdrawal or an expiry of either consent, erasure, or anonymization deletes the profile, its embedding, and the candidate's suggestions.
+6. **Backfill.** S1 ships an idempotent `backfill_talent_profiles_job` per organization, enqueued once at startup when the migration's marker says it has not run, which enqueues `refresh_talent_profile_job` for every candidate in the talent pool with a `succeeded` parse. Reads never wait for it.
+
+### 6.2 Profile text and search document (CE, S1)
+
+- **Profile text** (what is embedded): a deterministic rendering of the latest parse's profile, in this order: each position as `title (YYYY-MM – YYYY-MM or present)`, then each skill as `name (last used YYYY-MM)`, then languages. No name, contact, employer, or school (ATS-006 P3), so the embedding carries no identity.
+- **Text configuration:** `portuguese` when the candidate's `locale` starts with `pt`, `english` when it starts with `en`, `simple` otherwise. It is a property of the profile, so stemming follows the candidate's language.
+- **Search document** = `setweight(to_tsvector(text_config, skills), 'A') || setweight(… position titles, 'B') || setweight(… employers, 'C') || setweight(… source_text, 'D')`, where `source_text` is the latest parse's visible text (ATS-006 §6.2, hidden text already removed). A GIN index serves it (C1).
+- **Full-text query** (C1): the lexemes of the semantic text and of every skill chip, joined with OR, parsed under each `text_config` the unit's profiles use; a profile matches when its document matches the query parsed under its own configuration. The rank is `ts_rank_cd` with the C1 normalization.
+
+### 6.3 Eligibility and filters (CE, S1)
+
+A profile is **eligible** for a search when every condition holds, all evaluated inside the one SQL statement (C3):
+
+1. its candidate is in the talent pool **at the request's instant** (on the injectable clock): both grants stored on the profile are still the latest ledger rows of their purpose, not expired, of a notice version at least the pack minimum, and the candidate is not anonymized (C5). A grant replaced by a newer grant of the same purpose also fails, until the refresh stores it;
+2. every filter of the `StructuredSearchFilter` holds (below);
+3. for a rediscovery run, the exclusions of §6.6.
+
+`StructuredSearchFilter`:
+
+| Member | Values | A profile passes when |
+| :--- | :--- | :--- |
+| `skills` | 0 to 10 `{ name }`, 1 to 120 characters | **Every** chip's skill key (§6.4) is in `skill_keys`. |
+| `experience` | `{ min_years, max_years }`, each null or 0 to 50, `min ≤ max` | `experience_months ≥ 12 × min_years` and `experience_months < 12 × (max_years + 1)`. |
+| `location` | `{ country_code, postal_code, radius }`; `postal_code` normalized by the country's pack (ATS-006 §6.5); `radius` an integer from 1 to 500 in the unit's distance unit, only with a `postal_code` | With only `country_code`: `country_code` equals it. With a radius: the query's postal code is located by the `PostalGeocoder`, and the profile has coordinates and a Haversine distance (ATS-006 §6.5, computed in SQL) at most `radius`. A profile without coordinates fails a radius filter. A postal code the geocoder does not know gets `422` (`talent_search.postal_code_unknown`). |
+| `compensation` | `{ max_cents, currency, period }`, the job salary bounds | The candidate states no desired pay, **or** states it in the same currency and `desired_pay_min_cents × F(desired_pay_period) ≤ max_cents × F(period)`, with `F` = 1 (`year`), 12 (`month`), 52 (`week`), 260 (`day`), 2,080 (`hour`) in integer arithmetic. A stated pay in another currency fails (no conversion in v1). |
+| `contract_types` | 0 to 10 contract type IDs of the location's country pack, else the unit's | The candidate states no preferred type, **or** at least one of `desired_contract_types` is in the list. |
+
+- **Unknown passes only where the data is a preference.** Pay and contract type are optional statements staff rarely have, so an empty one never hides a candidate; the filter hides only a known mismatch. Experience and skills come from every parse, and a radius is a hard question, so a profile without the value fails those.
+- An empty filter (no member set) with an empty semantic text is `422` (`talent_search.empty_query`).
+
+### 6.4 Skill keys (CE, S1)
+
+`ats_core::talent::skill_key(text) -> Option<String>`: ATS-006 §6.6 normalization (NFKC, lowercase, whitespace collapsed), then tokens split on whitespace and `,` `/` `(` `)` `;` `|`, joined by one space. `+`, `#`, `.`, and `-` stay inside a token. The profile's `skill_keys` are every contiguous run of 1 to 4 tokens of each skill name (C9).
+
+**Test vectors (committed):** chip `java` matches skill `Java 17` and not `JavaScript`; `c++` matches `C++ (Modern)`; `c#` matches `C# / .NET`; `.net` matches `C# / .NET`; `machine learning` matches `Applied Machine Learning` and not `Machine-Learning Ops`; `go` matches `Go` and not `Google Cloud`.
+
+### 6.5 Ranking: Reciprocal Rank Fusion (CE, S1)
+
+One SQL statement (C3) computes, over the eligible profiles:
+
+1. **Semantic branch** (when the semantic text is not empty and an embedding of the query exists for the organization's embedding model): the eligible profiles that have an embedding of that model, ordered by cosine distance to the query embedding ascending, then `candidate_id`; the first `BRANCH_DEPTH` (200) get ranks `1…n`. The HNSW index (C2) serves the order.
+2. **Text branch**: the eligible profiles whose document matches the full-text query (§6.2), ordered by `ts_rank_cd` descending, then `candidate_id`; the first 200 get ranks `1…n`.
+3. **Fusion:** `rrf(c) = Σ over the branches b that rank c of floor(10^9 / (RRF_K + rank_b(c)))`, with `RRF_K = 60`, in integer arithmetic.
+4. **Filter-only search:** with no semantic text and no skill chip, neither branch exists, and the eligible profiles are ordered by `experience_months` descending, then `candidate_id`.
+5. **Order:** `rrf` descending, then the best (smallest) branch rank ascending, then `candidate_id` ascending. The first `MAX_RESULTS` (200) are the result; pages are slices of it (§7.2).
+
+`RRF_K`, `BRANCH_DEPTH`, and `MAX_RESULTS` are named constants in `ats-core`, shown in the UI's "How search ranks".
+
+**Match justification** of each result, computed by the server from the same row, with no AI call:
+
+```text
+MatchJustification = {
+  semantic: { rank, similarity } | null,        // similarity per mille = round(cosine × 1000), clamped 0..1000
+  text: { rank } | null,
+  matched_skills: [ { chip, skill, last_used } ],   // each skill chip (search) or job criterion (rediscovery) whose key is in skill_keys, with the profile skill it matched
+  experience_years,                             // floor(experience_months / 12)
+  distance: { value, unit } | null,             // when a radius filter or a job location applies
+  preferences: { pay: "match" | "not_stated", contract_type: "match" | "not_stated" }
+}
+```
+
+**Audit match justification.** A skill chip and a job criterion are staff-entered text, and the AI audit payload of a candidate is copied into that candidate's export (consent and privacy spec). So the AI audit payloads of `talent.search` and `talent.rediscovery` (§6.6, §7.2) and the candidate export of suggestions (§7.7) hold `AuditMatchJustification`, never `MatchJustification`: the same members, except `matched_skills: [ { skill, last_used } ]`, the profile skill that matched only, with no chip or criterion text. One Rust conversion produces it, and it has no member that can hold recruiter text. `MatchJustification` with its chips is returned to staff only.
+
+### 6.6 Talent rediscovery (CE, S3)
+
+1. **Trigger.** Every transition of a job to `open` (the approval `pending_approval → open`, and a filled job reopened `filled → open`, job requisitions spec §7.4, §7.5) inserts a `pending` run with the transition's `opened_at`, the job's `criteria_digest`, and the `query_digest` of the job's rediscovery query (step 2), and enqueues `talent_rediscovery_job` (run ID) in the same transaction (C6). An unpublish and a later approval run again. **A run belongs to its transition:** when a run is still `pending` at a new transition to `open` and its `criteria_digest` or its `query_digest` differs from the job's now (the criteria, or anything the query derives from, such as the pay, the location, the workplace type, or the seniority level, were edited while the job was unpublished), the transition, under the job lock, sets it `skipped` with `job_changed` and inserts a new run; with both digests equal it reuses it.
+2. **The job's query,** derived from the job alone, with no AI call and no consent needed (it is job data):
+   - **semantic text:** the job's title, then each target criterion's name, one per line (the job's own criteria; with ATS-020 on `main`, its target criteria, ATS-020 §6.6);
+   - **text query:** the same names;
+   - **filter:** `location` = the job's country; with a `location_postal_code` and `workplace_type` `onsite` or `hybrid`, also a radius of `REDISCOVERY_RADIUS` (50 km, or 30 mi when the unit's unit is `mi`); `contract_types` = the job's contract type; `compensation` = the job's salary maximum, currency, and period when set; `experience.min_years` = the minimum years of the job's seniority level (ATS-006 §6.6) when set. No skill chips: criteria rank, they do not exclude.
+3. **Exclusions:** candidates with an application to the job (any stage), with a `dismissed` or `added` suggestion for the job, and anonymized candidates.
+4. **Validate, then run.** Before it reads the job's query, the worker locks the job `FOR SHARE` in a short transaction and checks that the run is still `pending`, the job is `open`, and the run's `criteria_digest` and `query_digest` equal the digests of the job's criteria and rediscovery query now (else the run is `skipped` with `job_not_open` or `job_changed`, nothing is embedded, and nothing else is written). It builds the query (step 2) from the job as read under that lock and computes its digest once; that validated query, and no later read of the job, is what is embedded and ranked, so text of a draft edit never reaches the provider. Then it embeds the semantic text with `embed` (purpose `talent.query_embed`, cached as §5.4), run §6.5 with the job's query, and take the first `REDISCOVERY_LIMIT` (20). No embedding (unsupported, not configured, or failed): the run ranks by full text and filters only and records `semantic = unavailable`; it never fails for that.
+5. **Commit** (one guarded transaction, ADR 0008 §3 order: candidates, job, run, AI audit chain head last): lock the result's candidates `FOR SHARE` in ascending ID order and run the guard for both purposes on each; lock the job `FOR SHARE` and check it is still `open` (else the run is `skipped` with `job_not_open`, and nothing else is written); lock the run row `FOR UPDATE` and re-check that it is still `pending` (else the transaction writes nothing and ends), that its `criteria_digest` equals the digest of the job's criteria now, that the digest of the query the run used (computed once in step 4, never recomputed from a later read) equals the digest of the job's rediscovery query now (computed under the job lock), and that it is the job's latest run (else the run is `skipped` with `job_changed`, and nothing else is written: no suggestion, no supersede, no AI audit row); drop a candidate whose guard fails, whose active grants differ from those the read used, or who gained an application or a decided suggestion meanwhile (a dismissal or an add holds the candidate lock until it commits, §7.5, so the re-check under `FOR SHARE` sees it); set the job's earlier `suggested` rows `superseded`; insert the suggestions with their ranks (renumbered `1…n` after drops), justification, and grants; append one AI audit row per suggestion (`feature = talent.rediscovery`, purpose `ai_scoring`), its outcome holding the ranks and the `AuditMatchJustification` (§6.5); set the run `succeeded`.
+   - **What the chained row holds.** `weights` = the run's `StructuredSearchFilter` and `RRF_K` only: they describe the job's query, identical for every suggestion of the run, never a person (C6). The row holds a request ID unique to the entry and a null `usage_record_id`; the provider usage of the query embedding stays in the erasable payload (as §7.2). The filter is job-side data (a workplace postal code, an internal seniority threshold), so the candidate's own export never shows it: it shows the candidate-safe view of these `weights` (§7.7), and only staff read the stored value.
+   - **What the erasable payload holds.** The suggestion's branch ranks, `rrf`, rank, and `AuditMatchJustification` (§6.5, never `MatchJustification`) go to the entry's `ai_audit_payloads` outcome (ADR 0004), so an erasure deletes them and the chain still verifies.
+6. **Idempotent.** A run that is not `pending` does nothing; a retry after a crash before the commit repeats the read and commits once; two concurrent commits of one run serialize on the run row, and the second finds it not `pending` and writes nothing.
+
+### 6.7 Suggestion lifecycle (CE, S3)
+
+| From | Action | To |
+| :--- | :--- | :--- |
+| — | a run commits | `suggested` |
+| `suggested` | add to pipeline (§7.5) | `added`, with the application |
+| `suggested` | dismiss (§7.5) | `dismissed` |
+| `suggested` | a later run of the job commits | `superseded` |
+
+Every change is a conditional update of the current status, so of two concurrent decisions exactly one succeeds and the other gets `409 conflict` (test). Add and dismiss lock the candidate `FOR UPDATE` first (ADR 0008 §3 order), so a run committing at the same time waits for the decision and then excludes the candidate (§6.6 step 5). A suggestion is shown only while `suggested` and both of its stored grants are still the active ones (read-time filter, §4, §7.5): a new grant after a withdrawal never makes an earlier suggestion readable again.
+
+### 6.8 Proofs (CE, S1 to S3)
+
+The epic's gate, with `proptest` and `ats-diff-oracle`:
+
+- **`ReferenceInMemoryHybridSearcher`** in `crates/ats-diff-oracle` takes the same inputs as the SQL: the candidates with their consent ledgers, profiles, coordinates, preferences, embeddings, and, for each, the `ts_rank_cd` value PostgreSQL returned (or none for no match: PostgreSQL's text search is the system under test of the text fixtures, not of this oracle). It computes eligibility from the ledgers with the guard's own definition of active, the filters, its own cosine and Haversine in `f64`, both branches, the fusion, and the order of §6.5.
+- **Parity, 100%:** for arbitrary pools (up to 300 candidates) and queries, the SQL's full ordered result (and so its Top 20) is identical to the reference's: the same candidates in the same order with the same `rrf` values. The generator avoids cosines and distances within `1e-9` of each other or of a radius boundary, so the `float8` and `f64` computations cannot order them differently (C4). The parity run executes the production statement with exact vector ordering (C4); a separate **index recall test** checks the HNSW plan: on a seeded pool of 10,000 profiles and 50 queries, the indexed statement's Top 20 equals the exact statement's Top 20 for at least 49 of the 50 queries.
+- **Zero unconsented candidates:** the generator gives each candidate a random ledger history for both purposes (none, granted, withdrawn, re-granted, expired by the clock but not yet swept, a notice version below the pack minimum, anonymized). No SQL result, page, or rediscovery suggestion ever holds a candidate the reference finds outside the talent pool at that instant, and the reference agrees on every included one.
+- **RRF monotonicity** (pure fusion function): improving a candidate's rank in one branch, with everything else unchanged, never lowers its `rrf` and never moves it below a candidate it was above; adding a branch match never lowers its `rrf`; removing a filter never removes a candidate that passed it and never lowers a remaining candidate's `rrf`.
+- **Determinism:** the same pool and query give byte-identical results, whatever the insertion order of rows.
+- **Filters:** for arbitrary preferences, the pay and contract rules of §6.3 hold (an unstated preference always passes; a stated mismatch never does); the Haversine filter matches the reference.
+
+## 7. Contracts
+
+### 7.1 Who may search (CE)
+
+No new permission. Searching the talent pool and running a natural-language search need `candidates.pii.read` in the unit (owner, admin, recruiter, hiring_manager; multi-tenant spec §6.2) **and a user principal**: an API key gets `403 forbidden`, because a search ranks the whole pool and a natural-language search spends the unit's LLM budget. An `interviewer` and a `client_reviewer` (EE) cannot search. Rediscovery suggestions are read with `applications.read` and decided with `applications.manage`, like the board they sit on, **and a user principal**: an API key gets `403 forbidden` on `GET …/rediscovery`, `add`, and `dismiss`, because the suggestions hold AI-derived data of candidates not in the job's pipeline. Their candidates pass through `PiiMasker`.
+
+### 7.2 Structured search (CE, S1)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST …/talent-pool/search` | §7.1 | `{ semantic_text, filter: StructuredSearchFilter, cursor?, limit? }` (`limit` 1 to 50, default 25) | `200 TalentSearchResult` | `422 validation-failed` (`talent_search.empty_query`, `talent_search.postal_code_unknown`, `talent_search.query_blocked`, field codes), `403`, `429 rate-limited`, `503` (lock timeout, retryable) |
+
+- **Rate limit.** At most 60 structured searches and 20 natural-language searches (§7.3) per user per minute, counted per user and organization; the next one gets `429 rate-limited` with `Retry-After` (test).
+- `semantic_text`: 0 to 500 characters. When it is not empty, its embedding is read from the cache (§5.4) or computed with `embed` (purpose `talent.query_embed`); a missing embedding (unsupported, not configured, or a provider error) runs the search without the semantic branch, never fails it.
+- **Guardrail on queries (C8).** The semantic text and every skill chip run through `JobGuardrail::check_text` (§11.4: the phrase rules of the unit's Country Pack and the `generic` pack whose scope applies to the field kind, job requisitions spec §6.3, ADR 0005 §4), once in `en-US` and once in `pt-BR`; the search sets each finding's pointer, since the function returns none. A `block` finding refuses the search: `422 validation-failed` with `talent_search.query_blocked` and each finding's rule ID, pointer (`/semantic_text`, `/filter/skills/{i}/name`), and span; nothing is embedded or run. A `warn` finding runs it and returns the finding.
+- **Protected-characteristic proxies (P4).** A filter with `experience.max_years` set returns a `warn` finding `talent_search.experience_cap` (an upper bound on experience can act as an age proxy), pointer `/filter/experience/max_years`, in a structured and a natural-language search alike. The search runs; the chip shows the finding (§9 S4).
+- **Country without a place (P4).** The server computes this finding from the **normalized** filter of every search, structured and natural-language alike: a `location` with a `country_code` and no `postal_code` returns a `warn` finding `talent_search.country_without_place`, pointer `/filter/location/country_code`. So a direct structured search, and a reload or a shared link that re-runs the structured search from the URL (§9 S4), carry it as the natural-language search does. The natural-language search adds the `source_text` it came from to the same finding (§7.3 step 3). A `location` with a postal code and radius carries none. The search runs.
+- `TalentSearchResult = { semantic: "used" | "unavailable" | "not_requested", findings: [ ComplianceFinding ], total, items: [ { rank, candidate: { id, full_name, email, country_code, anonymized }, latest_position: { title, start, end } | null, rrf, justification: MatchJustification } ], next_cursor }`. `total` is the result's size (at most 200). `rank` is the position in the recomputed result. `candidate` and `justification` pass through `PiiMasker`.
+- **The cursor is sealed and holds the whole sort key.** `next_cursor` (and the request's `cursor`) is opaque: an AEAD ciphertext with a random nonce, base64url, of the **full sort key of the last row selected for the page, kept or dropped** at the page's commit (below), bound as associated data to the `(organization_id, business_unit_id)`, the user, and the SHA-256 of the canonical filter and semantic text, the way ADR 0009 §3 seals its cursor. The key is the order in use (§6.5): `(rrf, best branch rank, candidate_id)` for a search with at least one branch (one branch included), and `(experience_months, candidate_id)` for a filter-only search. The sealing key is a required setting, `TALENT_SEARCH_CURSOR_KEY` (32 bytes, the same on every instance, checked at startup like the other keys; a rotation sets the previous key, which opens but never seals, for one hour), named and tested in S1. A value that does not open (another filter's, another user's or unit's, another key's, altered, malformed) gets `400 malformed-request`, and nothing in the answer says why. So neither the cursor nor any member of the response reveals the ID or the score of a candidate dropped at the consent check.
+- **Keyset paging, live, not a snapshot.** The next page holds the recomputed result's rows strictly after the cursor's key in the order of §6.5. The ranking can change between two pages: a profile that becomes eligible, a profile that is refreshed, or a candidate who leaves can move rows ahead of or behind the cursor. So a candidate can appear again on a later page, or be missed, when the ranking changes between pages. Each appearance is a new evaluation with its own AI audit entry (below). A new search from the first page shows the current order (tests).
+- **AI audit, one entry per returned candidate (P3, C6).** A search ranks candidates by AI-derived data, which `ai_scoring` covers, so every page it returns leaves a record each candidate sees in the privacy portal and can ask a human to review (consent and privacy spec). The page is committed in one guarded transaction, ADR 0008 §3 order: lock the page's candidates `FOR SHARE` in ascending ID order and run the guard for both purposes on each; drop from the page a candidate whose guard fails or whose active grants differ from the profile's (no item, no entry); append one AI audit row per remaining item (`feature = talent.search`, purpose `ai_scoring`), the AI audit chain head last. `next_cursor` seals the key of the last selected row, kept or dropped, and is null only when no eligible row lies beyond it; so a page whose every selected row was dropped returns no item and a `next_cursor` that reveals none of them, and the next page continues after it.
+- **No shared fingerprint in the chain.** The chained row of a `talent.search` entry holds no value derived from the query: its `weights` hold `kind` (`structured` or `natural`) and `RRF_K` only, constants that link no entry to one search. The query is bound to the entry only through its `input_digest`, `HMAC-SHA-256(salt, canonical filter and semantic text)` under the entry's own random salt (ADR 0004 §5), which differs per entry and can no longer be compared with anything once erasure deletes the payload and its salt. The ranks, `rrf`, and the `AuditMatchJustification` (§6.5) are in the erasable `ai_audit_payloads` outcome.
+  - **What the erasable payload holds.** The item's branch ranks, `rrf`, rank, and `AuditMatchJustification` (§6.5, never `MatchJustification`) go to the entry's `ai_audit_payloads` outcome (ADR 0004), so an erasure deletes them and the chain still verifies. The query text is never stored (§4).
+  - **Bound.** At most 50 rows per page (`limit`) and 60 structured plus 20 natural-language searches per user per minute (rate limit above), so at most 4,000 rows per user per minute. Appends serialize on the chain head, which every page takes last; a lock timeout gives the retryable `503` of ADR 0007 §1 and writes nothing. A repeated search of the same page appends its entries again: each is a new evaluation shown to a person. A cached query embedding (§5.4) changes nothing here. A refused search (`422`, `429`, `403`) appends nothing.
+  - **No shared identifier.** The chained row holds a request ID unique to the entry (never the search's own request ID) and a null `usage_record_id`. The provider usage of the query embedding (provider, model, tokens), when the semantic branch was used, stays in the entry's erasable `ai_audit_payloads` outcome. So after an erasure no chained column and no exported field is shared by two entries of one page. The `talent_pool.searched` row below keeps only the candidate IDs it already holds, with no request ID of its entries.
+- `audit_logs`: `talent_pool.searched` with `kind` (`structured` or `natural`), `total`, and the returned candidate IDs. No digest or other fingerprint of the query, and never a query text, a skill name, or a postal code.
+- **The epic's shared schemas** (`StructuredSearchFilter`, `TalentSearchResult`, `MatchJustification`, `NaturalSearchResult`, `TalentRediscoveryRun`, `RediscoverySuggestion`, `JobPreferences`) are added to `openapi/openapi.json` by S1 as components, so S4 and S5 build against their final types; S2 and S3 attach them to operations without changing them.
+
+### 7.3 Natural-language search (CE, S2)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST …/talent-pool/natural-search` | §7.1 | `{ query, limit? }` (`query` 1 to 500 characters) | `200 NaturalSearchResult` | `409 ai-not-configured`, `422 validation-failed` (`talent_search.query_blocked`), `429 rate-limited`, the AI errors of the job requisitions spec §7.7 |
+
+1. The guardrail of §7.2 runs on `query` first: a `block` finding refuses it before any AI call.
+2. **Translation:** `LlmGateway::complete` (no candidate data: recruiter text only, ADR 0005 §3), purpose `talent_search.parse`, the query as one untrusted input with the gateway label `recruiter_query`. The trusted instructions give the unit's country, its pack's contract type IDs with their labels, the unit's currency and distance unit, and today's date, and ask for the structured filter, a semantic text that keeps the query's meaning without the parts the filter already holds, and the parts it could not map. They forbid any member about a person's age, sex, gender, race, religion, nationality, disability, family, or other protected characteristic; the schema has no member that could carry one. Output schema:
+
+   ```text
+   SearchInterpretation = {
+     semantic_text,                                         // 0 to 500 characters
+     filter: {
+       skills: [ { name } ],                                // 0 to 10, 1 to 120 characters
+       experience: { min_years, max_years } | null,
+       location: { country_code, postal_code, radius, source_text } | null,
+       compensation: { max_amount, currency, period } | null,  // max_amount in major units
+       contract_types: [ id ]
+     },
+     unparsed: [ text ]                                     // 0 to 5, 1 to 200 characters
+   }
+   ```
+3. **Location as a nationality proxy.** The output's `location` carries `source_text`, the words of the query it came from (kept only when it is a substring of the query). A `country_code` without a `postal_code` and `radius` is kept as a chip. The structured search of step 6 returns its `warn` finding `talent_search.country_without_place`, computed from the normalized filter (§7.2), and this operation adds the `source_text` to it ("Brazilian" may state a nationality, not a place), so the recruiter sees why and can remove it. With a postal code and radius it carries no finding. A rediscovery run's country comes from the job's location (§6.6), never from text, and carries none.
+4. **The server validates and repairs, never the model:** an unknown contract type ID, an unknown currency, an invalid postal code, a radius without a postal code, or `min_years > max_years` drops that member and adds a note (`{ code, pointer }`: `contract_type_unknown`, `currency_unknown`, `postal_code_invalid`, `radius_without_postal_code`, `experience_range_invalid`); `max_amount` becomes minor units by the currency's exponent; a radius outside 1 to 500 is clamped with a note. A schema violation gets the gateway's repair attempt, then `422 validation-failed` (`talent_search.translation_invalid`).
+5. The guardrail runs again on the output's semantic text and skill chips; a `block` finding refuses the search (`422`, `talent_search.query_blocked`), so a model cannot add what the recruiter could not ask.
+6. The structured search of §7.2 runs with the result.
+
+`NaturalSearchResult = { interpretation: { semantic_text, filter: StructuredSearchFilter, unparsed, notes }, result: TalentSearchResult }`. The frontend shows the filter as chips and re-runs `POST …/talent-pool/search` with the chips that remain, with no further AI call (§9 S4).
+
+### 7.4 Job preferences (CE, S2)
+
+- `POST`/`PATCH …/candidates` take `job_preferences: { desired_pay: { min_cents, currency, period } | null, contract_types: [ id ] }` (`candidates.manage`); the candidate response gains it, masked for `client_reviewer` (`job_preferences` in `masked_fields`). Validation: the pay bounds and currency of §5.3 (`422`, `job_preferences.pay_invalid`), contract type IDs of the candidate's pack (`422`, `job_preferences.contract_type_not_in_pack`).
+- A change enqueues `refresh_talent_profile_job` (§6.1). `audit_logs`: `candidate.updated` with the changed field names only.
+- **Restricted justification (EE).** A masked caller (`client_reviewer`, on the board's rediscovery column, §7.5, §8) receives a `MatchJustification` that holds only `semantic` (rank and similarity), `text` (rank), and `experience_years`; `matched_skills`, `distance`, and `preferences` are null, so neither the candidate's skills, location, nor job preferences reach it. `PiiMasker` applies it on the server; the response says which members it withheld in `masked_fields`.
+
+### 7.5 Rediscovery (CE, S3)
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET …/jobs/{job_id}/rediscovery` | `applications.read` | — | `200 { run: TalentRediscoveryRun \| null, items: [ RediscoverySuggestion ] }` | `404` |
+| `POST …/rediscovery-suggestions/{suggestion_id}/add` | `applications.manage` | — | `201` the application | `409 conflict` (not `suggested`, or not of the job's current run), `409 consent-required` (`talent_pool` or `ai_scoring`), `409 job-state-conflict`, `409 application-exists`, `409 pipeline-not-ready`, `410 candidate-anonymized`, `404` |
+| `POST …/rediscovery-suggestions/{suggestion_id}/dismiss` | `applications.manage` | — | `200 RediscoverySuggestion` | `409 conflict` (not `suggested`, or not of the job's current run), `404` (also when the suggestion's stored grants are not the active ones) |
+
+- `TalentRediscoveryRun = { id, trigger, status, semantic, suggested_count, failure_code, created_at, completed_at }`: the job's latest run. `RediscoverySuggestion = { id, job_id, candidate: { id, full_name, email, anonymized }, source_channel: "talent_rediscovery", rank, status, justification: MatchJustification, created_at }`, only `suggested` rows of the job's current run (§5.5: a suggestion of a run whose criteria digest or query digest is no longer the job's is not listed), whose stored `ai_scoring_grant_id` and `talent_pool_grant_id` are both still the active grants of their purpose (the predicate of §6.3 rule 1 and of add, so a suggestion made under a withdrawn consent stays hidden after a new grant, before the purge deletes it), and whose candidate has no application to the job (read-time filter: a candidate who applied by another path after the run is not listed; an add for them still gets `409 application-exists`), by `rank`. `candidate` and `justification` pass through `PiiMasker`.
+- **Add and dismiss lock the candidate first** (`FOR UPDATE`, ADR 0008 §3 order), then the job (`FOR SHARE`), then the suggestion, in one transaction (§6.7). Under these locks, a suggestion whose run is not the job's current run (§5.5) gets `409 conflict` and nothing is written, so a suggestion made for criteria the job no longer has is never added or dismissed.
+- **Dismiss checks the stored grants** under the candidate lock, before the status change and before any response: when the suggestion's stored `ai_scoring_grant_id` or `talent_pool_grant_id` is not the active grant of its purpose (the predicate of the list and of add), it returns `404 not-found`, with no suggestion body, and changes no status.
+- **Add re-checks both consents.** The guard runs for both purposes and compares the active grants with the suggestion's stored `ai_scoring_grant_id` and `talent_pool_grant_id`. No active `talent_pool` gives `409 consent-required` (`talent_pool`); no active `ai_scoring`, or an active grant of either purpose that is not the stored one (the suggestion was made under a consent since withdrawn and given again), gives `409 consent-required` (`ai_scoring`), and nothing is written.
+- **Add to pipeline** then runs ATS-004's intake (§7.3 there: its locks, `accepts_applications`, the first active stage, dispatch `Enqueue`) with `source = 'talent_rediscovery'`, and sets the suggestion `added` with the application ID in the same transaction. **The added application is created by staff, never held:** the intake runs with dispatch `Enqueue` and `automations_held = false`, its `confirmed_at` stays null, and it is never shown as unconfirmed (ATS-005 §7.6 applies "held" and "unconfirmed" to the public intake only). The first stage's automations run at creation as for any staff intake, every later move enqueues its runs, and the confirmation dialog says which (§9 S5).
+- **Board cards** (ATS-004 §7.3) and the application response gain `source`, so an added suggestion keeps its `talent_rediscovery` badge in the pipeline.
+- `audit_logs`: `talent_rediscovery.completed` (run ID, job ID, `status`, `semantic`, `suggested_count`), `rediscovery_suggestion.added` (suggestion, application, and candidate IDs), `rediscovery_suggestion.dismissed`.
+
+### 7.6 Fake provider (CE, S2)
+
+`talent_search.parse` (C7): the SHA-256 of the normalized query selects a committed answer from `crates/ats-core/src/ai/fake/talent_search/` (the E2E queries, in `en-US` and `pt-BR`); any other query is answered `{ semantic_text: query, filter: {}, unparsed: [] }`. Documented with the fixtures the E2E suites use.
+
+### 7.7 Consent changes, erasure, and export (CE, S1 and S3)
+
+- **Grant** of either purpose enqueues `refresh_talent_profile_job` (§6.1).
+- **Withdrawal or expiry** of either purpose (the portal's consent writer and the sweeper's `expired` row, consent and privacy spec §7.4, §7.8) enqueues `purge_talent_data` (candidate ID) in the same transaction. Reads filter on both consents before it runs (§6.3).
+- **The purge is bound to grants**, as ATS-006 §7.11: in one transaction that locks the candidate `FOR UPDATE`, it reads both active grants (if any) and deletes the candidate's profile, embedding, and `suggested`, `superseded`, and `dismissed` suggestions whose stored grant of either purpose is not the active one. `added` suggestions lose their `justification` (set to `{}`), and keep their link to the application. A profile stored under grants given after the withdrawal stays; when both are active again, the same transaction enqueues a refresh. Run twice, it changes nothing the second time.
+- **Erasure** (ATS-002 S7): a provider of the candidate data registry deletes every row of the candidate in `talent_profiles`, `talent_profile_embeddings`, and `rediscovery_suggestions`, and anonymization nulls the job preferences. The AI audit payloads go with ATS-002's own erasure.
+- **Export:** the provider exports the candidate's job preferences, whether they are in the talent pool, and each suggestion (job ID, status, rank, dates, and its `AuditMatchJustification`, §6.5, never a chip or criterion text). It takes the `ExportAudience` argument of ADR 0008 §4 and reads it for the job title only:
+  - **the candidate's own export** (the portal principal) carries a suggestion's job title only when the job is `open` now, read in the export's transaction; otherwise the suggestion is listed with its job ID and no title. It never holds the text of a draft, so a job that was unpublished and edited does not show its draft title;
+  - **the staff export** (the staff principal) is unchanged: job ID and the current title of every suggestion.
+- **Candidate-safe audit weights.** The `weights` of a `talent.rediscovery` entry hold the run's `StructuredSearchFilter` (§6.6 step 5), which is job-side data. The AI audit provider of the export (`ai_evaluations`, consent and privacy spec §7.5) reads the same `ExportAudience`:
+  - **the candidate's own export** serializes a `talent.rediscovery` entry's `weights` through `ats-core::privacy::ai_audit::Weights::candidate_view()`, which keeps `RRF_K` and the fixed `kind` `rediscovery` and drops every filter value (location, postal code, radius, contract types, compensation, `experience.min_years`). Nothing else of the job's filter, criteria, or title reaches the entry. Entries of other features are serialized as today (`talent.search` already holds `kind` and `RRF_K` only, `talent.profile` holds `{}`);
+  - **the staff export** and `GET /v1/ai-audit-logs` are unchanged and show the stored `weights`;
+  - the view is computed at export time only. The stored row, its hash, and chain verification are unchanged, and the portal's `ai_evaluations` list (which shows no `weights`) is unchanged.
+
+## 8. Edition split
+
+| Requirement | Edition | Crate |
+| :--- | :--- | :--- |
+| Talent profiles, hybrid search, natural-language search, job preferences, rediscovery, every page | CE | `ats-core`, `ats-api`, `ats-workers`, `frontend/` |
+| Masked candidates, justifications, and job preferences for `client_reviewer` on the board's rediscovery column | EE (the `PiiMasker` of ATS-001) | `ats-ee` |
+
+The edition parity transcript (multi-tenant spec §9.3) gains the operations of §7 for non-external-client users in the slices that add them.
+
+## 9. Slices and acceptance criteria
+
+Each slice is one ticket and one pull request. Order: **S1 → S2**, **S1 → S3**, **(S1, S2) → S4**, **(S3, S4) → S5**. Backend engineers take S1 to S3 (S2 and S3 in parallel once S1 is merged); the frontend engineer takes S4 as soon as S2 is merged, without waiting for S3, and S5 last. Every backend slice regenerates `openapi/openapi.json` and `frontend/src/lib/api-types.gen.ts` and passes the full gate, existing E2E suite included.
+
+| Slice | Depends on | Waits for |
+| :--- | :--- | :--- |
+| S1 Talent pool index and hybrid RRF search (the API contract) | ATS-006 S3 (embeddings, `embed_for_candidate`, `vector` storage, the consent grant ID), ATS-006 S2 (postal codes, `PostalGeocoder`), ATS-011 S1 (`JobGuardrail::check_text`) | ADR: C1, C2, C3, C4, C5, C8, C9 |
+| S2 Natural-language search and job preferences | S1, ATS-003 S4 (the fake provider in the API, `ai-not-configured`) | ADR: C7 |
+| S3 Automatic talent rediscovery | S1, ATS-003 S3 (the transitions to `open`), ATS-004 S1 (applications and intake), ATS-005 S2 (`applications.source` values) | ADR: C6 |
+| S4 Talent pool search page (frontend) | S1, S2 | — |
+| S5 Rediscovery column on the board and the epic's journey (frontend) | S3, S4, ATS-004 S4 (the board page) | — |
+
+### Files and tables shared with epics in flight
+
+So engineers on different epics can work at the same time, each slice lists what it shares with ATS-003 S3, S4, S6, S7, ATS-004 S1 to S8, ATS-005 S1 to S5, ATS-006 S1 to S6, and ATS-020 S1 to S5. Rebase before the gate when one of them has merged.
+
+| Slice | Shared |
+| :--- | :--- |
+| S1 | Tables: `candidates` (job preference columns; ATS-006 S2 adds `postal_code`), `privacy_consents` (read), `resume_parses` (read; ATS-006 S1), `ai_scoring_audit_logs` (rows only, features `talent.profile` and `talent.search`; a null `usage_record_id`, ATS-006 A6), `audit_logs` (new actions). Files: the consent writer and sweeper hooks (`crates/ats-core/src/privacy/`; ATS-006 S1, S3 add their own enqueues there), the candidate data provider registry (`crates/ats-core/src/privacy/registry.rs`; ATS-002 S7, ATS-004, ATS-005, ATS-006, ATS-020), the parse commit of `parse_resume_job` (ATS-006 S1) for the refresh trigger, the gateway (`embed`, `embed_for_candidate`; ATS-006 S3), the guardrail entry point (`crates/ats-core/src/jobs/guardrail.rs`; ATS-003 S2b follow-up, ATS-011 S1 and ATS-012, which call `check_text` too), `crates/ats-workers/src/lib.rs` (ATS-004 S2, ATS-005 S2, ATS-006 S1 to S4, ATS-020 S2, S3), `crates/ats-diff-oracle/` (a `CODEOWNERS` path; ATS-006 S3 adds the reference scorer), the cross-tenant proptest harness, `openapi/openapi.json`, `frontend/src/lib/api-types.gen.ts`, a new file in `migrations/`. |
+| S2 | Tables: `candidates` (job preferences in the contract). Files: the candidate routes and response (`crates/ats-api/src/routes/candidates*`; ATS-005 S2, ATS-006 S2), `PiiMasker` and its EE implementation (`crates/ats-ee/`; ATS-004 S7, ATS-006), the LLM gateway and fake provider (`crates/ats-core/src/ai/`; ATS-003 S4, ATS-005 S1, ATS-006 S1, S2, S4, ATS-020 S2), `openapi/openapi.json`, the generated types. |
+| S3 | Tables: `applications` (`source` value; ATS-004 S1, ATS-005 S2, ATS-006 S2), `jobs` (read), `ai_scoring_audit_logs` (rows only, feature `talent.rediscovery`; a null `usage_record_id`, ATS-006 A6). Files: the job transitions to `open` (`crates/ats-core/src/jobs/`; ATS-003 S3, ATS-020 S3), the pipeline intake and the board cards (`crates/ats-core/src/pipeline/`; ATS-004 S1, S6, S7), `crates/ats-workers/src/lib.rs`, the candidate data provider registry, `openapi/openapi.json`, the generated types, a new file in `migrations/`. |
+| S4 | Files: the app shell's navigation, `/candidates` (`frontend/src/routes/_app/candidates/`; ATS-005 S5, ATS-006 S5), the candidate page (ATS-006 S5, S6), a new route `frontend/src/routes/_app/talent-pool.tsx`, the locale bundles. |
+| S5 | Files: the board page and its cards (`frontend/src/routes/_app/jobs/`; ATS-004 S4, S5, S6, S8, ATS-006 S5, S6, ATS-020 S4, S5), the locale bundles. |
+
+### S1. Talent pool index and hybrid RRF search (backend; full gate)
+
+Depends on: ATS-006 S3, ATS-006 S2, ATS-011 S1 (`JobGuardrail::check_text`). Waits for: the ADR answers to C1, C2, C3, C4, C5, C6, C8, and C9. Security-sensitive: consent filtering and candidate ranking. Delivers the API contract S4 and S5 build on. Its pull request carries no spec change; this spec's PR added the `FEATURE_MAP.md` rows and the `GLOSSARY.md` entries.
+
+1. Migration: `talent_profiles` (§5.1), `talent_profile_embeddings` (§5.2) with the HNSW indexes of C2, `talent_query_embeddings` (§5.4), and the job preference columns of §5.3, under forced row-level security. The schema test passes.
+2. `refresh_talent_profile_job` (§6.1, §6.2) with its triggers, the backfill job, and the profile text, text configuration, search document, skill keys (§6.4, with the committed vectors), and location. **Tests:** a candidate with only one of the two consents gets no profile; a grant of the second builds it; a withdrawal during the embedding call stores nothing and writes `ai.discarded_consent_changed`; unchanged inputs write nothing on a second refresh; a refresh that runs after a withdrawal and a new grant but before the purge embeds again under the new grants and never reuses the embedding stored under the old ones; **stale refresh:** two refresh jobs of one candidate, the first reading parse 1 and the second parse 2, with the older one completing last, leave the profile built from parse 2 (the older one discards and re-enqueues); an organization on the Anthropic adapter gets a profile without an embedding, found by full text; the request snapshot of `talent.embed` holds no name, email, phone, employer, or school; an AI audit row per stored embedding.
+3. The statement of §6.3 and §6.5 (C3) and the operation of §7.2 with the query guardrail (C8), the query embedding cache, the page's guarded commit with its AI audit rows (`talent.search`), the `audit_logs` row, and `PiiMasker`. **Tests:** a page of N items appends N AI audit rows, one per returned candidate, with identical `weights` (`kind` and `RRF_K`, no query digest) and the ranks and `AuditMatchJustification` in each entry's `ai_audit_payloads` outcome; **no shared fingerprint:** two entries of one page have different `input_digest` values, and after erasure of a returned candidate no value derived from the query (in `weights`, the chain columns, or the `talent_pool.searched` row) is shared by that candidate's chained row and another entry of the page; **no shared identifier:** after erasure of a returned candidate, no exported field (request ID, `usage_record_id`, or any chain column) is shared by two entries of one page, and the `talent_pool.searched` row holds no request ID of an entry; **no recruiter text in the payload:** a search with a skill chip whose text differs from the matched profile skill stores no chip text in the entry's payload, and the candidate's portal export holds the profile skill and not the chip; a refused search (`422`, `429`, `403`) appends none; a candidate whose consent is withdrawn between the read and the page's commit is dropped from the page and gets no row; erasure of a returned candidate, then chain verification, shows no rank in a chained row and no broken entry; the next page after a dropped item continues from the last selected row; **every selected row dropped:** with every candidate of a page withdrawn between the read and the commit and an eligible candidate beyond the page, the page returns no item and a non-null `next_cursor`, and the next page returns that candidate; each filter of §6.3 with included and excluded fixtures, both directions of "unknown passes"; `en-US` and `pt-BR` stemming fixtures ("engineering" finds "engineer", and the Portuguese pair in the committed fixture); a blocked query ("young", "male", and a Portuguese vector) is refused before any embedding call; a second identical search makes no provider call; an API key and an `interviewer` get `403`; a filter with `experience.max_years` returns the `talent_search.experience_cap` warning and runs; **sealed cursor:** the cursor of another filter, of another user, of another business unit, under another key, and an altered one each get `400 malformed-request`, and a cursor sealed under the previous key opens during the rotation; two sealings of one key differ; with every selected row of a page dropped, neither the cursor (opened by the test only with the key) nor any response member exposes a dropped candidate's ID or score as plain text (a canary over the response body); **whole sort key:** a filter-only search pages in `(experience_months, candidate_id)` order with no repeat or skip across pages; fused results with tied `rrf` and with tied `rrf` and best branch rank across a page boundary page with no repeat or skip; **withdrawal ahead of the cursor:** a candidate of page 1 withdraws before page 2, and page 2 holds no candidate of page 1 and exactly the recomputed rows after the cursor's key; **live paging:** a profile that becomes eligible between page 1 and page 2 with a key ahead of the cursor is not on page 2 and is on a new first page, and a page 1 candidate whose profile is refreshed between the pages to a key after the cursor appears again on page 2 with a second AI audit entry; page 2 is exactly the recomputed rows after the cursor's key in both cases; **country without a place:** a structured search with a country and no postal code returns the `talent_search.country_without_place` warning and runs, and one with a postal code and radius does not; no query text or skill name in logs or `audit_logs` (canary test).
+4. `ReferenceInMemoryHybridSearcher` in `crates/ats-diff-oracle` and the proofs of §6.8: parity on the full ordered result (at least 256 cases), the index recall test, zero unconsented candidates, RRF monotonicity, determinism, and the filter properties.
+5. The withdrawal and expiry purge, the erasure and export providers (§7.7). **Tests:** after a withdrawal of either purpose, the candidate is in no result before and after the purge; an expiry not yet swept already hides the candidate; withdraw, grant, late purge ends with a profile and an embedding stored under the new grants only; the purge run twice changes nothing; erasure, then chain verification: no chained `talent.profile` row holds candidate data, and no entry is broken.
+6. The shared schema components of §7.2.
+7. **Proptest, zero cross-tenant access** covers the new tables and the operation.
+
+### S2. Natural-language search and job preferences (backend; full gate)
+
+Depends on: S1, ATS-003 S4. Waits for: the ADR answer to C7. Security-sensitive: recruiter text sent to a provider.
+
+1. The operation of §7.3 with the translation, the server's validation and notes, both guardrail passes, and the fake provider rule of §7.6. **Tests:** the request snapshot holds the query only inside the delimiter with the label `recruiter_query`; an answer with a member outside the schema fails after the repair attempt with `talent_search.translation_invalid`; each repair of step 3 gives its note; an answer whose semantic text holds a blocked phrase is refused; a query that is blocked makes no provider call; no LLM configured gives `409 ai-not-configured`; the committed E2E queries give their committed interpretations; **proxy vectors (committed):** a demonym query ("Brazilian backend engineers", and a Portuguese one) gives a `country_code` chip with the `talent_search.country_without_place` warning naming the demonym, and the same country with a postal code and radius gives none; the structured search that re-runs the returned filter (a reload from the URL) returns the same warning, without `source_text`; an experience cap ("at most 5 years of experience") gives the `talent_search.experience_cap` warning; a natural-language search appends one `talent.search` AI audit row per returned candidate, as §7.2, and a refused or untranslatable one appends none.
+2. Job preferences in the candidate contract (§7.4), masked for `client_reviewer` (the EE masking suite), with the refresh trigger, export, and anonymization. **Tests:** the validation codes; a stated pay in another currency fails the compensation filter and an unstated one passes, through the API.
+3. **Proptest, zero cross-tenant access** covers the new operation.
+
+### S3. Automatic talent rediscovery (backend; full gate)
+
+Depends on: S1, ATS-003 S3, ATS-004 S1, ATS-005 S2. Waits for: the ADR answer to C6. Security-sensitive: AI audit rows and writes to the pipeline.
+
+1. Migration: `talent_rediscovery_runs` (§5.5) and `rediscovery_suggestions` (§5.6) under forced row-level security, and `talent_rediscovery` in the `applications.source` `CHECK`.
+2. The trigger in both transitions to `open` and `talent_rediscovery_job` per §6.6. **Tests:** approving a job enqueues one run; reopening a filled job enqueues one; a job closed before the run commits ends `skipped` with no suggestion; at most 20 suggestions, none with an application to the job, a decided suggestion, or a non-active consent; a consent withdrawn while the run waits on the embedding call drops that candidate at commit; a second run supersedes the first run's `suggested` rows and keeps `added` and `dismissed`; with no embeddings the run succeeds with `semantic = unavailable`; **criteria changed:** while the first run waits on the embedding call, the job is unpublished, a criterion is edited, and the job is approved again: the first run ends `skipped` with `job_changed` and writes no suggestion and no AI audit row, the second run commits, and the partial unique index of one pending run per job holds throughout; **query changed, criteria unchanged:** the same race where the job is unpublished and its pay, location, workplace type, or seniority level is edited with the criteria unchanged, then approved again: the first run ends `skipped` with `job_changed` and writes nothing, and the second run commits with the new query; a suggestion of a run whose criteria digest or query digest is no longer the job's is not listed, and add and dismiss on it get `409 conflict` and write nothing; one AI audit row per suggestion and none for a dropped candidate; the chained rows of one run carry identical `weights` (filter and `RRF_K`) and no rank, and the ranks and `AuditMatchJustification` are in each entry's `ai_audit_payloads` outcome; erasure of a suggested candidate, then chain verification, shows no rank in a chained row and no broken entry; two concurrent commits of one run give one set of suggestions and one audit row each; **interleaving:** a dismissal not yet committed while the run commits ends with the dismissed candidate absent from the new suggestions; the job's query snapshot holds no candidate data; **draft restored:** while a run is `pending`, the job is unpublished and its title and a criterion are edited to draft text; the run's worker starts while the draft is in place; the title and criterion are then restored to their earlier values and the job is approved again: the provider's recorded inputs hold no draft text, the first run writes no suggestion and no AI audit row, and the committed suggestions equal those ranked for the restored query. **Proptest:** the run's suggestions equal the reference searcher's first 20 for the job's derived query and exclusions.
+3. The operations of §7.5, `source` on board cards and applications, and the `audit_logs` rows. **Tests:** add creates an application in the first active stage with `source = 'talent_rediscovery'` and `automations_held = false` and sets `added`; **an added suggestion is never held:** with a `send_candidate_email` automation on the first stage and on a later stage, the add writes and queues the first stage's run, a move to the later stage writes and queues its run, and the board card and application response show no unconfirmed state; add after the candidate withdrew `talent_pool` gets `409 consent-required` (`talent_pool`); add after `ai_scoring` was withdrawn and given again (a new grant, not the suggestion's) gets `409 consent-required` (`ai_scoring`) and writes nothing; **re-grant before purge, read:** after a withdrawal of either purpose and a new grant, with the purge not yet run, `GET …/rediscovery` does not list the suggestion made under the old grant; **re-grant before purge, dismiss:** after a withdrawal of either purpose, with or without a new grant, and the purge not yet run, dismiss returns `404` with no suggestion body and the suggestion's status is unchanged; **no recruiter text in the payload:** a suggestion matched on a job criterion whose text differs from the profile skill stores no criterion text in its AI audit payload or the candidate's export; an API key gets `403` on `GET …/rediscovery`, on `add`, and on `dismiss` (one test each); add on a closed job gets `409 job-state-conflict`; concurrent add and dismiss: exactly one wins; a `client_reviewer` reads masked suggestions (EE) with the restricted justification of §7.4: the fixture puts canary values in `matched_skills`, `distance`, and `preferences`, and no canary appears in the response, while `semantic`, `text`, and `experience_years` are returned.
+4. The purge, erasure, and export of suggestions (§7.7), with the withdraw, grant, late purge test extended to them: `suggested`, `superseded`, and `dismissed` rows under the old grant are deleted, `added` rows lose their justification. **Test, unpublished job in the candidate's export:** a candidate is suggested and never added, the job is unpublished and its title edited; the portal export lists the suggestion with its job ID and no title (neither the published nor the draft title), and the staff export still lists the current title. The test inspects the whole serialized portal export, `ai_evaluations` included: the job's postal code, its seniority level's minimum years, its pay, and both titles appear nowhere in it, and the entry's `weights` equal the candidate-safe view (`kind` `rediscovery` and `RRF_K` only); the staff export of the same entry holds the stored filter.
+5. **Proptest, zero cross-tenant access** covers the new tables and operations.
+
+### S4. Talent pool search page (frontend)
+
+Depends on: S1, S2.
+
+1. `/talent-pool` (navigation entry, and a "Search the talent pool" link on `/candidates`), shown to users with `candidates.pii.read`: a natural-language search bar with a submit button and keyboard submit; while the translation runs, a pending state.
+2. **Filter chips:** one removable chip per parsed filter member (each skill, the experience range, the location with its radius and unit, the pay ceiling in the currency with `Intl`, each contract type with its pack label), the semantic text as an editable line, the `unparsed` parts and the notes as hints, and guardrail findings with their reason, on the chip they concern (the experience cap and the country without a place, §7.2, §7.3). Removing a chip re-runs `POST …/talent-pool/search` at once, with no AI call.
+3. **Results:** a `TanStack Table` with rank, candidate (link to the candidate page), latest position, experience, distance, the matched skills, and a "Why" popover with the justification (semantic rank and similarity, text rank, matched skills, preferences); a "semantic search unavailable" banner when `semantic` is `unavailable`; an empty state.
+4. **URL-synced, in the fragment only:** the semantic text, the filter, and the page live in the URL **fragment** (after `#`), never in the path or the query string, so no request line and no access log holds recruiter text (§4). Reloading or sharing the URL re-runs the structured search (`POST`, the state in the body) with no AI call and shows the same chips, findings, and order; a shared link runs with the opener's own permissions. The E2E records every request URL during a search and after a chip edit and asserts that none holds the semantic text or a chip value, while the page URL's fragment does.
+5. The candidate page gains the job preferences form (`candidates.manage`) and shows whether the candidate is in the talent pool, with the reason when not (a missing consent or no parsed resume).
+6. "How search ranks" explains RRF with its constants.
+7. Every interactive element has a deterministic `data-testid` (REL-07); semantic tokens only.
+8. Playwright E2E (`frontend/e2e/talent-pool-search.spec.ts`), with the fake provider and a seeded pool of six candidates with parsed fixture resumes (consents granted through the portal API in setup; one with `ai_scoring` only, one with `talent_pool` withdrawn): run the committed natural-language query; see its chips (two skills, minimum years, location with radius, pay ceiling, contract type) and the expected order; never see the two candidates without both consents; remove the radius chip and see a farther candidate join at its expected rank; reload and see the same chips and order; open "Why" on the first result. In `en-US` and `pt-BR`, Light and Dark.
+
+### S5. Rediscovery column on the board and the epic's journey (frontend)
+
+Depends on: S3, S4, ATS-004 S4.
+
+1. The job's board gains a leading **Sourced / Rediscovered** column, before the first stage, fed by `GET …/rediscovery`: a card per suggestion with the `talent_rediscovery` badge, the rank, and the top matched skills; the run's state (pending, the time it completed, "semantic search unavailable"); an empty state that says when the job last opened. The column refreshes while the run is `pending`.
+2. A suggestion card opens a drawer with the justification and the candidate link; **"Add to pipeline"** (`applications.manage`) asks for confirmation that names the first stage and the automations it will run, then shows the card in that stage with its `talent_rediscovery` badge; **"Dismiss"** removes it. Users without `applications.manage` see the column read-only.
+3. Pipeline cards whose `source` is `talent_rediscovery` show the badge.
+4. Every interactive element has a deterministic `data-testid` (REL-07); semantic tokens only.
+5. Playwright E2E (`frontend/e2e/talent-rediscovery.spec.ts`), the epic's verification journey in one run, with the fake provider and the S4 seed: run a natural-language search and verify the parsed filter chips and the ranking; create a job whose criteria match three of the consenting candidates, submit it, and approve it as a second user; open its board and see the Sourced / Rediscovered column populate with those candidates, in the expected order, each with the `talent_rediscovery` badge and a justification, and none of the candidates without both consents; add one to the pipeline and see it in the first stage with the badge; dismiss another; zero console errors. In `en-US` and `pt-BR`, Light and Dark.
+
+## 10. Verification gate
+
+Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its final commit, plus `cargo deny check licenses bans sources`. This epic adds no dependency (`pgvector` is already in the database image; the RRF, Haversine, and reference searcher need no new crate).
+
+- `proptest` + `ats-diff-oracle`: 100% parity of the full ordered result (and so the Top 20) between the PostgreSQL RRF statement and `ReferenceInMemoryHybridSearcher`, zero unconsented candidates, RRF monotonicity, determinism, filters (S1, extended by S2 and S3); the HNSW index recall test (S1).
+- The Enterprise masking suite: a `client_reviewer` gets the restricted justification of §7.4 (`semantic`, `text`, and `experience_years` only), with canary values in each omitted member absent from the response (S3).
+- Playwright E2E per §9 S4 and S5, against the deterministic fake LLM provider and the committed postal code test table, with no real keys or accounts.
+
+| Slice | `FEATURE_MAP.md` row (Feature) | E2E spec or test command | Gate mode |
+| :--- | :--- | :--- | :--- |
+| ATS-007 S1 | Talent pool index and hybrid search: talent profiles of candidates with both `talent_pool` and `ai_scoring` consent, profile embeddings with HNSW, language-aware full-text documents, skill, experience, location and radius, pay, and contract type filters, the single RRF statement (`k = 60`), the query guardrail, the epic's shared API schemas | `cargo test -p ats-core -p ats-api -p ats-workers -p ats-diff-oracle` (RRF parity and monotonicity proptests, zero unconsented candidates, index recall, purge, cross-tenant proptest) | Full (existing E2E suite) |
+| ATS-007 S2 | Natural-language search: `POST …/talent-pool/natural-search` with `talent_search.parse`, server validation and notes, guardrail before and after translation; candidate job preferences | `cargo test -p ats-core -p ats-api` (request snapshot, translation validation, guardrail, preferences masking, cross-tenant proptest) | Full (existing E2E suite) |
+| ATS-007 S3 | Automatic talent rediscovery: `talent_rediscovery_job` on every transition to `open`, up to 20 suggestions with match justification and AI audit rows, add to pipeline with `source = 'talent_rediscovery'`, dismiss | `cargo test -p ats-core -p ats-api -p ats-workers` (trigger, consent at commit, supersede, reference parity of suggestions, cross-tenant proptest) | Full (existing E2E suite) |
+| ATS-007 S4 | Talent pool search page: natural-language search bar, removable parsed filter chips, URL-synced results table with justification, job preferences on the candidate page | `frontend/e2e/talent-pool-search.spec.ts` | Full (UI) |
+| ATS-007 S5 | Sourced / Rediscovered column on the board with `talent_rediscovery` badges, add to pipeline and dismiss, and the epic's verification journey | `frontend/e2e/talent-rediscovery.spec.ts` | Full (UI) |
+
+## 11. Decisions
+
+### 11.1 Board questions
+
+None. Every acceptance criterion of the epic is in a slice. Two limits of v1 are reported on the epic issue for the Board's information, not as questions: the 100% parity proof runs the production statement with exact vector ordering, because an HNSW index is approximate by design, and the index itself is held to a recall test (§6.8); and an organization whose provider has no embeddings (Anthropic) searches by full text and filters only until ATS-006's Phase 2 adds a separate embedding provider.
+
+### 11.2 Architecture decisions for the CTO (ADR)
+
+| ID | Decision needed | What this spec assumes | Tickets it changes |
+| :--- | :--- | :--- | :--- |
+| C1 | The talent profile and its full-text side: the refresh job and its triggers (which existing writers enqueue it), the backfill marker, the `tsvector` weights, the per-profile text configuration, how one query matches profiles of different configurations with a GIN index, and the `ts_rank_cd` normalization. | One `text_config` column and a GIN index on `search_document`; the query is `(text_config = 'english' AND search_document @@ q_en) OR (… 'portuguese' … q_pt) OR (… 'simple' … q_simple)`, each `q` an OR of the lexemes, so the planner can use the index for each branch; `ts_rank_cd` with normalization 32. | S1 |
+| C2 | The vector index: HNSW on a `vector` column without a fixed dimension (ATS-006 A4), the dimensions that get an index, `halfvec` above 2,000 dimensions, `hnsw.ef_search` and iterative scans with filters, the exact path for other dimensions, and the query embedding cache's eviction. | One partial expression index per supported dimension (`(embedding::vector(768))`, 1024, 1536, and `halfvec(3072)`), `vector_cosine_ops`, `m = 16`, `ef_construction = 64`; `hnsw.ef_search = 200` and `hnsw.iterative_scan = strict_order` set locally for the statement; other dimensions are ordered exactly. The sweeper deletes cache rows unused for 30 days. | S1 |
+| C3 | The RRF statement: one SQL statement with the eligibility predicate, the filters, the Haversine in SQL, both branches at depth 200, the integer fusion, the order, and the cursor; the clock passed as a parameter. | CTEs for eligible profiles, each branch with `row_number()`, a `FULL JOIN` for the fusion with `floor(1e9 / (60 + rank))::bigint`; the request's instant from the injectable clock as a bind parameter; the cursor is the sealed full sort key of the last selected row (§7.2: `(rrf, best branch rank, candidate_id)` or `(experience_months, candidate_id)`), bound to the organization, unit, user, and filter digest, and the statement is re-computed per page with the key as a bind parameter (no `OFFSET` on a table); the AEAD crate is chosen under `cargo-deny`, as ADR 0009 does. | S1 |
+| C4 | The parity harness: the inputs the reference receives (the `ts_rank_cd` values from PostgreSQL), how the parity run forces exact vector ordering on the same statement, the generator's boundary avoidance, and the recall test's dataset. | The test session sets `enable_indexscan = off` for the vector branch only (or the statement has an exact mode used only by tests, with identical SQL otherwise); the generator rejects cases with cosines or distances within `1e-9`; the recall dataset is seeded and committed as a generator, not as data. | S1 |
+| C5 | Consent for two purposes: one guard step for `talent_pool` and `ai_scoring` together, `ConsentProof` for both, the SQL eligibility predicate equal to the guard's definition of active (including the pack's minimum notice version and expiry on the clock), and the purge triggers on withdrawal and on the sweeper's `expired` row. | A guard that takes a set of purposes and returns one proof per purpose in the same transaction; the minimum notice versions written to a reference table at startup from the packs, read by a SQL function `talvoro_consent_active(candidate_id, purpose, grant_id, at)`; the purge as its own job, enqueued by the consent writer and the sweeper. | S1, S3 |
+| C6 | Rediscovery: the enqueue in the transitions to `open` (with the run's `criteria_digest` and `query_digest`, and the `job_changed` skip of a pending run with another digest), the run's commit (candidates `FOR SHARE` in ascending ID order, then the job, then the run with its digest and latest-run check), supersede, and the AI audit rows of `talent.rediscovery`, `talent.search`, and `talent.profile` (no per-candidate provider call for a suggestion or a search result; `weights` content and encoding). | Enqueue with `enqueue_using` in the transition's transaction; a null `usage_record_id` (ATS-006 A6's nullable usage record) and a request ID unique to the entry for `talent.rediscovery` and `talent.search`, with the query embedding's provider usage in the erasable payload; `weights` gains a `talent_search` member (`#[serde(default)]`) in the encoding version A6 introduces, so earlier rows stay verifiable; it holds the run's filter and `RRF_K` only for `talent.rediscovery`, `kind` and `RRF_K` only for `talent.search` (no query digest; the query is bound per entry through `input_digest` under the entry's salt, §7.2), and `{}` for `talent.profile`; the candidate's own export shows a `talent.rediscovery` entry's `weights` through `ats-core::privacy::ai_audit::Weights::candidate_view()` (`kind` and `RRF_K`, no filter value, §7.7), the stored row unchanged; and every per-candidate value (branch ranks, `rrf`, rank, the `AuditMatchJustification` of §6.5, the profile text digest) is in the erasable `ai_audit_payloads` outcome. The run row is locked `FOR UPDATE` after the job and before the chain head. A search page locks its candidates `FOR SHARE`, then the chain head (§7.2). | S1, S3 |
+| C7 | Rule-based fake answers for `talent_search.parse` (ATS-006 A9's `respond_with`). | The committed fixtures by query digest of §7.6, installed with `LLM_PROVIDER=fake`. | S2 |
+| C8 | The guardrail on free text outside a job: an entry point that checks one text field with the phrase rules of a pack and the `generic` pack, in both languages, and returns findings with a caller's pointer. | `JobGuardrail::check_text(text: &str, country: CountryCode, kind: FieldKind, language: JobLanguage) -> Vec<Finding>` in `crates/ats-core/src/jobs/guardrail.rs`, the one text-level function ATS-011 and ATS-012 use too, delivered by ATS-011 S1 (§11.4): the phrase rules of the country's pack and `generic` whose scope applies to `kind`, in `language`, with the same matcher as job content (ADR 0005 §4) and the look-alike folding when ATS-003 S2b's follow-up is on `main`. Findings carry `start` and `end` in `text` and no pointer; the caller sets the pointer and calls it once per language. It never runs the pay rule. | S1, S2 |
+| C9 | Skill keys: the tokenizer, the n-gram limit, and the index on `skill_keys`. | §6.4 as written; a GIN index on `skill_keys`; one Rust function used by the refresh, the filter, the justification, and the reference. | S1 |
+
+### 11.3 Made in this spec (product)
+
+| ID | Decision |
+| :--- | :--- |
+| P1 | A candidate is searchable and can be rediscovered only while both `talent_pool` (kept for future roles) and `ai_scoring` (AI processing) consents are active, checked at the instant of every read, not only when the index was built. |
+| P2 | Rediscovery suggests; a person adds. A suggestion is not an application: it creates no stage history, sends no email, and appears in no candidate-facing list until a person adds it to the pipeline. |
+| P3 | Every AI ranking of a candidate is recorded in the AI audit log, so the candidate sees it in the privacy portal and can ask for a human review: one entry per rediscovery suggestion (`talent.rediscovery`, §6.6) and one entry per candidate on each returned search page (`talent.search`, §7.2). The chained rows hold no person's data; ranks and justifications are in the erasable payloads. A search stores no query text and no shared fingerprint of it: the chained rows hold constants only, each entry's `input_digest` is keyed by its own erasable salt, and the `audit_logs` row keeps the returned candidate IDs, with no digest, for accountability. No payload or export holds a recruiter's chip or criterion text. |
+| P4 | Search queries pass the same legal guardrail as job content, before and after the AI translation. The structured filter has no member that names a protected characteristic, but two can act as a proxy for one: an experience cap (age) and a country stated without a place (nationality). Both run with a `warn` finding the recruiter sees on the chip; neither is ever set by rediscovery from anything but the job. |
+| P5 | Pay and contract type filter only on what staff stated for the candidate; an unstated preference never hides a candidate. AI never infers a candidate's pay expectation. |
+| P6 | The match justification is computed by Talvoro from the ranking itself (branch ranks, matched skills, distance, preferences), never written by an AI, so it cannot be invented. |
+| P7 | A job's rediscovery uses only the job (title, criteria, location, contract type, pay, seniority): its criteria rank candidates, they never exclude them. |
+| P8 | The talent pool is one business unit's candidates, because each unit may be a different controller. |
+
+### 11.4 Assumptions on unmerged contracts
+
+| Contract | Delivered by | Used by |
+| :--- | :--- | :--- |
+| `resume_parses` with `parsed_profile_json`, `source_text`, `received_on`, the latest parse of a candidate, `experience_months`, the parse commit where the refresh is enqueued, the consent grant ID of a stored AI result (A3), `FakeProvider::respond_with` (A9) | ATS-006 S1 | S1, S2 |
+| `candidates.postal_code`, `PostalGeocoder` with `FixturePostalGeocoder`, the per-pack postal code normalization, Haversine (ATS-006 §6.5) | ATS-006 S2 | S1 |
+| `embed_for_candidate`, `vector` storage without a fixed dimension (A4), the text normalization (§6.6), the seniority levels of the match settings (§6.6), the withdrawal purge pattern (§7.11), the nullable usage record and encoding version of the AI audit (A6) | ATS-006 S3 | S1, S3 |
+| The fake provider installed in the API with `LLM_PROVIDER=fake` (ADR 0005 §5), and the `ai-not-configured` problem type | ATS-003 S4 | S2 |
+| The transitions `pending_approval → open` and `filled → open` | ATS-003 S3 | S3 |
+| `applications`, the intake function with dispatch `Enqueue`, its locks and errors, the board cards and application response (ADR 0008 §3, §5) | ATS-004 S1 | S3 |
+| The `applications.source` `CHECK` with ATS-005's values | ATS-005 S2 | S3 |
+| "Held" and "unconfirmed" apply to the public intake only: an application created by staff, including an added suggestion, has `automations_held = false` and is never shown as unconfirmed (ATS-005 §7.6, revision 5) | ATS-005 S2, ATS-004 S2 | S3, S5 |
+| `ExportAudience` on `CandidateDataProvider::export` (ADR 0008 §4) | ATS-004 S3 | S1, S3 (whichever merges after it takes the argument) |
+| The board page | ATS-004 S4 | S5 |
+| Target criteria | ATS-020 S3 | S3 (reads the job's own criteria until it is on `main`; not a blocker) |
+| `JobGuardrail::check_text(text, country, kind, language) -> Vec<Finding>` in `crates/ats-core/src/jobs/guardrail.rs`, on the `FieldKind` and rule scopes of ATS-003 S2b (ATS-011 spec §5.1.2, §11.4) | ATS-011 S1 (`talvoro-bnr`) | S1, S2 |
+| The look-alike letter folding of the guardrail's matcher | ATS-003 S2b follow-up | S1 (applied when present; not a blocker) |
+
+The specs of ATS-006 (pull request #69), ATS-005 (pull request #68), and ATS-011 (pull request #76) are not on `main` yet; their links resolve when those pull requests merge. The ATS-004 spec is on `main`. The contracts above are read from them as they stand, and the CTO re-checks each on `main` before assigning a slice that uses it.
+
+Already on `main`: the LLM gateway with `complete`, `embed`, labelled untrusted inputs, and the fake provider (ATS-000); `AuthContext`, `TenantTx`, the role matrix with `candidates.pii.read`, `PiiMasker`, the Country Packs with distance units and contract types (ATS-001, ATS-003 S1); `candidates` with `country_code` and `locale`, the consent ledger with the `talent_pool` and `ai_scoring` purposes, `require_active_consent`, `ConsentProof`, the sweeper, `audit_logs`, the AI audit log (ATS-002); the erasure registry (ATS-002 S7); `jobs` with criteria, contract type, workplace type, and salary, and the legal guardrail (ATS-003 S1, S2, S2b).
+
+## 12. Phase 2
+
+Beyond the epic's acceptance criteria; none of these is a slice of this epic.
+
+- Adding a candidate to a job, or to several, from the search page.
+- Saved searches, alerts when a new candidate matches, and a manual "run rediscovery again" on an open job.
+- A candidate's own job preferences in the privacy portal, and pay conversion between currencies.
+- Search across business units of one controller.
+- An AI-written explanation of a search result, with verified citations (as ATS-006's).
+- A separate embedding provider, so organizations on Anthropic get the semantic branch.
+- Tuning `RRF_K`, the branch depth, and the rediscovery limit per organization, and learning from added and dismissed suggestions.
+- A latency budget and volume run for the search statement on large pools.
+
+## 13. Glossary additions
+
+Added to `GLOSSARY.md` by this spec's pull request, in a new "Talent pool search and rediscovery" section.
+
+- **Talent pool**: the candidates of a business unit whose `talent_pool` and `ai_scoring` consents are both active; the only candidates search and rediscovery can return.
+- **Talent profile**: the searchable, derived record of a candidate in the talent pool: a full-text document, skill keys, experience, location, and a profile embedding, rebuilt from the latest parse.
+- **Hybrid search**: one ranking of the talent pool that fuses a semantic (vector) ranking and a full-text ranking with Reciprocal Rank Fusion, under deterministic filters.
+- **Reciprocal Rank Fusion (RRF)**: the fusion of several rankings by the sum of `1 / (k + rank)` over the rankings that contain a candidate, with `k = 60`.
+- **Natural-language search**: a recruiter's question translated by AI into a structured filter and a semantic text.
+- **Structured search filter**: the skills, experience, location and radius, pay ceiling, and contract types a search applies; shown as removable chips.
+- **Semantic text**: the part of a query compared by meaning, through its embedding.
+- **Skill key**: a normalized run of one to four words of a skill name, matched exactly by a skill filter.
+- **Job preferences**: the pay and contract types staff recorded that a candidate wants; they filter only on a known mismatch.
+- **Match justification**: the reasons, computed by Talvoro, that a candidate appears in a search or a rediscovery: branch ranks, matched skills, experience, distance, and preferences.
+- **Talent rediscovery**: the automatic search for consenting past candidates that runs when a job opens.
+- **Rediscovery suggestion**: a candidate placed in a job's Sourced / Rediscovered column by talent rediscovery, until a person adds or dismisses it. It is not an application.
+- **Sourced / Rediscovered column**: the column before the first stage of a job's board that lists its rediscovery suggestions.
