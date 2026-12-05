@@ -63,6 +63,7 @@ Everything in §4 of the shared core spec, the multi-tenant spec, the consent an
 
 | Type slug | Status | When |
 | :--- | :--- | :--- |
+| `tax-id-held` | 409 | A staff write of a tax ID that another non-anonymized candidate of the unit holds (§5.4). The body names that candidate's ID only. |
 | `career-site-conflict` | 409 | A publish names an `expected_published_revision_id` that is no longer the published one (another person published first); a slug change after the first publish; a publish without a slug. `detail` names the rule. |
 | `unsupported-file` | 422 | The resume's magic bytes are not PDF, DOCX, JPEG, or PNG, or it is larger than 10 MiB. `detail` names the rule, never the file name. |
 
@@ -105,10 +106,12 @@ Stored in `career_site_schema_json`; the full contract is §6.
 | :--- | :--- | :--- |
 | `tax_id_kind` | text, nullable | A person tax ID kind of the Country Packs (for example `cpf`, `ssn`). Set together with `tax_id_digest`. |
 | `tax_id_digest` | bytea, nullable | A keyed digest of the normalized tax ID (A3). The tax ID itself is never stored. Unique per unit among non-anonymized candidates. Null after anonymization. |
+| `tax_id_source` | text, nullable | `staff` or `application` (unproven: given on a public form). Set together with `tax_id_digest`. |
 
 - `created_by` also accepts `{ kind: "candidate", id }`, the candidate's own ID, for a candidate created by a public application (the `CHECK` changes).
-- Staff set the tax ID with `POST` and `PATCH …/candidates` (`tax_id: { country_code, value }`, validated by the Country Pack's person tax ID rule; `422 tax_id.*` otherwise). The candidate response gains `tax_id: { kind, on_file: true } | null`, never the value or the digest.
-- A public application stores a tax ID only on a candidate it creates, and only when no other non-anonymized candidate of the unit holds the same digest. Otherwise the tax ID is not stored, and the submission's duplicate hint names the holder (§7.8).
+- Staff set the tax ID with `POST` and `PATCH …/candidates` (`tax_id: { country_code, value }`, validated by the Country Pack's person tax ID rule; `422 tax_id.*` otherwise). The candidate response gains `tax_id: { kind, on_file: true, source } | null`, never the value or the digest.
+- **A tax ID held by another candidate.** A staff `POST` or `PATCH` whose tax ID another non-anonymized candidate of the unit holds gets `409 tax-id-held` with that candidate's ID (staff read it with `candidates.read`), never the value. When the holder's tax ID came from a public application (`source = 'application'`), possibly someone else's, staff clear it with `PATCH …/candidates/{holder_id}` `{ tax_id: null }` (`candidates.manage`, `candidate.tax_id_cleared` in `audit_logs`) and then set it on the right candidate.
+- A public application stores a tax ID only on a candidate it creates (`tax_id_source = 'application'`), and only when no other non-anonymized candidate of the unit holds the same digest. Otherwise the tax ID is not stored, and the submission's duplicate hint names the holder (§7.8).
 - The candidate data provider of ATS-002 S2 erases both columns.
 
 ### 5.5 `candidate_documents` (CE, S2)
@@ -228,7 +231,7 @@ CareerSiteDocument = {
 | `theme_mode` | `light` or `dark`: the site's look for every visitor. |
 | `brand_primary_color` | `#RRGGBB`, as the person or the model chose it. |
 | `font_pair` | `talvoro` (the app's bundled fonts), `system_sans`, or `system_serif` (serif headings on the system sans body). No font is loaded from outside the app. |
-| `logo_url` | Null, or an absolute `https://` URL of at most 2,048 characters, without user information, rendered only as an `<img src>` with `referrerpolicy="no-referrer"`. Set only by a person, in a manual save; generation and refinement copy it from the parent (§7.4). |
+| `logo_url` | Null, or an absolute `https://` URL of at most 2,048 characters, without user information, rendered only as an `<img src>` with `referrerpolicy="no-referrer"`. Set only by a person, in a manual save; generation and refinement copy it from the parent (§7.4). The logo's host sees the IP address of every visitor of the site; the theme control says so, and A10 decides the image sources the content security policy allows. |
 
 The resolved palette (§6.4) is not stored; every response computes it from the tokens.
 
@@ -441,7 +444,7 @@ Each slice is one ticket and one pull request. Order: **S1 → (S2, S4)**, **S2 
 
 | Slice | Depends on | Waits for |
 | :--- | :--- | :--- |
-| S1 Career site builder API (the API contract) | ATS-003 S3 (public job reads, `PublicReadTx`), ATS-003 S4 (the fake provider's marker fixtures) | ADR: A6, A7 |
+| S1 Career site builder API (the API contract) | ATS-003 S3 (public job reads, `PublicReadTx`), ATS-003 S4 (the fake provider's marker fixtures) | ADR: A6, A7, A10 |
 | S2 Fast Apply and identity resolution | S1, ATS-004 S1 (`applications`), ATS-002 S7 (erasure outbox) | ADR: A1, A2, A3, A4, A5, A9 |
 | S3 Job distribution and referral links | S2 | ADR: A8 |
 | S4 Career site builder and public site pages | S1, ATS-003 S6 (public job pages) | — |
@@ -461,7 +464,7 @@ So engineers on different epics can work at the same time, each slice lists what
 
 ### S1. Career site builder API (backend; full gate)
 
-Depends on: ATS-003 S3, ATS-003 S4. Waits for: the ADR answers to A6 and A7. Delivers the API contract S4 builds on. Its pull request carries no spec change; this spec's PR added the `FEATURE_MAP.md` rows and the `GLOSSARY.md` entries.
+Depends on: ATS-003 S3, ATS-003 S4. Waits for: the ADR answers to A6, A7, and A10. Delivers the API contract S4 builds on. Its pull request carries no spec change; this spec's PR added the `FEATURE_MAP.md` rows and the `GLOSSARY.md` entries.
 
 1. Migration: `career_site_revisions` (§5.1) under forced row-level security with the partial unique index on `published`; `business_units.career_site_slug` and `jobs.department` (§5.2). The schema test passes.
 2. The block document types, `validate` (§6.3), and the JSON Schema the gateway uses, generated from the same Rust types (A6). **Proptest:** the injection and round-trip properties of §6.3.
@@ -489,7 +492,7 @@ Depends on: S1, ATS-004 S1, ATS-002 S7. Waits for: the ADR answers to A1, A2, A3
 11. **Limits (tests, on the injectable clock):** the per-IP limit answers `429` before the body is read; the per-(organization, email) limit counts only submissions that store something new and drops the rest with the same `202`, incrementing the job's `job_intake_drops` row for `limit` (and a sixth submission to one application for `cap`); `GET …/jobs/{job_id}/intake-drops` returns the counts with no candidate, email, or IP; **a legitimate submission after someone else's five** is dropped with the same `202`, and the same person's submission after the window is stored and sends its email; at most one confirmation email per (unit, email) per 24 hours, and a submission inside that window sends none and is not confirmed by the outstanding link; `Origin` checked; the job `404` for a job that is not `open`, including one closed between the form read and the submit (test with the job locked).
 12. Concurrency: two simultaneous applications with the same email to two jobs create one candidate and two applications; the tax ID race of §7.8 (tests).
 13. The confirmation email through `RecordingEmailSender` and Mailpit, in both locales, with the idempotency key; captured logs contain no submitted name, email, phone, or file name (canary test).
-14. Staff reads: `intake` with its submissions, duplicate hints, and confirmation states on the application response (§7.6), the intake drops of a job (§7.6), the document list and download (§7.9), `PiiMasker` on `submitted_contact` and `file_name` in both editions, `tax_id` on `POST`/`PATCH …/candidates` (§5.4).
+14. Staff reads: `intake` with its submissions, duplicate hints, and confirmation states on the application response (§7.6), the intake drops of a job (§7.6), the document list and download (§7.9), `PiiMasker` on `submitted_contact` and `file_name` in both editions, `tax_id` on `POST`/`PATCH …/candidates` (§5.4), including `409 tax-id-held` naming the holder and, for a holder whose tax ID came from a public application, clearing it and setting it on the right candidate (test).
 15. The candidate data provider for `candidate_documents`, `application_submissions`, and the new columns: export lists the documents with signed URLs and the submissions; erasure nulls the tax ID digest, deletes the submission and document rows, and queues each object once (test with two rows sharing one object).
 16. **Proptest, zero cross-tenant access** covers `candidate_documents`, `application_submissions`, and the new operations, and the public operations with one organization's slug and another's job ID.
 
@@ -561,7 +564,7 @@ Every other acceptance criterion of the epic is in a slice. The Enterprise items
 
 | ID | Decision needed | What this spec assumes | Tickets it changes |
 | :--- | :--- | :--- | :--- |
-| A1 | The first unauthenticated write of tenant data: the transaction type of the public application intake, what it may write, and how a route gets it; and the confirmation that grants pending consents. | A `PublicIntakeTx` like ADR 0005 §2's `PublicReadTx` (slug resolved by a named system-scope lookup, `talvoro.organization_id` set, row-level security on) with a `pub(crate)` constructor, accepted only by the intake functions of `candidates::identity`, the pipeline intake (with its first-stage automations held), `candidate_documents`, `application_submissions`, `job_intake_drops`, `object_deletions`, the `application_confirmation` row of `portal_links`, the confirmation email's outbox row, and `audit_logs`. The intake writes no consent and enqueues no automation: confirming a submission does both, in a `PortalContext` transaction (its own link's redeem path, consent spec §7.3, or the portal confirmation operation), which proves control of the address. | S2 |
+| A1 | The first unauthenticated write of tenant data: the transaction type of the public application intake, what it may write, and how a route gets it; and the confirmation that grants pending consents. | A `PublicIntakeTx` like ADR 0005 §2's `PublicReadTx` (slug resolved by a named system-scope lookup, `talvoro.organization_id` set, row-level security on) with a `pub(crate)` constructor, accepted only by the intake functions of `candidates::identity`, the pipeline intake (with its first-stage automations held), `candidate_documents`, `application_submissions`, `job_intake_drops`, `object_deletions`, the `application_confirmation` row of `portal_links`, the confirmation email's outbox row, the rate-limit counters of A9, and `audit_logs`. The intake writes no consent and enqueues no automation: confirming a submission does both, in a `PortalContext` transaction (its own link's redeem path, consent spec §7.3, or the portal confirmation operation), which proves control of the address. | S2 |
 | A2 | The lock order of an intake with identity resolution: how two concurrent submissions with the same key serialize before a candidate row exists, and how that fits ADR 0004 §1 (candidate first) and the pipeline spec's order (candidate, application, job `FOR SHARE`). | Transaction-scoped advisory locks on the digests of the normalized email and, when given, the tax ID, in ascending order, then the candidate row, then the job `FOR SHARE`, then the application. | S2 |
 | A3 | The tax ID digest: algorithm, key source and per-organization derivation, and rotation. | HMAC-SHA-256 under a key derived per organization from a new secret (`IDENTITY_DIGEST_KEY`); startup refuses a missing key when any digest exists; rotation is a documented re-key job, out of this epic. | S2 |
 | A4 | E.164 normalization: a dependency (`phonenumber`, MIT or Apache-2.0) or an in-repo normalizer with calling codes and trunk prefixes in `countries.tsv`. | The dependency, if `cargo deny` accepts it and it builds without OpenSSL; otherwise the in-repo normalizer. | S2 |
@@ -570,6 +573,7 @@ Every other acceptance criterion of the epic is in a slice. The Enterprise items
 | A7 | Publish serialization: what row a publish locks, and the database invariant for one published revision per unit. | The business unit row locked `FOR UPDATE` by publish and slug changes; the partial unique index as the backstop. | S1 |
 | A8 | XML and JSON-LD serialization: a writer dependency or in-repo escaping, and the conforming parser the round-trip test uses (a dev-dependency). Whether search engines need a server-rendered page beyond the SPA's JSON-LD (ADR 0001). | In-repo escaping for the writer and `quick-xml` (MIT) as a dev-dependency for the test; JSON-LD written by the SPA, which Google reads from rendered pages, with no change to ADR 0001. | S3 |
 | A9 | Public rate limits: the keys and windows of the intake limits on the counters of ADR 0003 §2. | Their own key prefixes, SHA-256 of `(organization, email)` and of the IP, never in clear. The per-IP limit runs before the body is read; the per-email limit runs inside the intake transaction, counts only submissions that store something new, and never answers `429`; a dropped submission increments `job_intake_drops`; one confirmation email per (unit, email) per 24 hours. | S2 |
+| A10 | The public career site's content security policy for images: which hosts `img-src` allows for `logo_url`, or whether the logo is fetched and served by Talvoro. | `img-src` allows `'self'` and `https:` on the public site pages only, with `referrerpolicy="no-referrer"`; proxying or uploading the logo is Phase 2 (§12). | S1 |
 
 ### 11.3 Made in this spec (product)
 
@@ -597,7 +601,7 @@ Every other acceptance criterion of the epic is in a slice. The Enterprise items
 | `applications` and `stage_transitions` with `source` and the principal `CHECK`, the pipeline intake function (first stage, first transition, automations enqueued, or held for a public application and enqueued by a later call), `application-exists`, `GET …/candidates/{candidate_id}/applications` | ATS-004 S1 | S2 |
 | A unit permission never granted to an API key (`scorecards.read_all`) | ATS-004 S3, or S1 here, whichever lands first | S1, S3 |
 | The application drawer | ATS-004 S4 | S5 |
-| The `object_deletions` outbox, the providers' erase, and `privacy.delete_objects` | ATS-002 S7 | S2 criterion 12 |
+| The `object_deletions` outbox, the providers' erase, and `privacy.delete_objects` | ATS-002 S7 | S2 criteria 10 and 15 |
 
 Already on `main`: `ObjectStore` with magic-byte validation and signed URLs, the LLM gateway with structured output and the fake provider, `EmailSender` with Mailpit (ATS-000); `AuthContext`, `TenantTx`, the role matrix, `PiiMasker`, the counters of ADR 0003 §2, the person tax ID rules of the Country Packs (ATS-001); `candidates`, the consent ledger, the portal links and their redeem path, the privacy notices and profiles, `audit_logs`, the candidate data provider registry and export (ATS-002 S1 to S6); `jobs` with knockout questions and the job editor (ATS-003 S1, S2, S5).
 
