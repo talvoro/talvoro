@@ -13,4 +13,4 @@ license located at the repository root.
 3. Open-Source Separation: The Community Edition of Talvoro compiles and runs
    cleanly without `crates/ats-ee/` via `cargo build --no-default-features`.
 
-For enterprise licensing inquiries, contact: licensing@talvoro.ai
+For enterprise licensing inquiries, contact: licensing@talvoro.app
