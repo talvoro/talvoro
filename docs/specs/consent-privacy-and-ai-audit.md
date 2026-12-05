@@ -1,6 +1,6 @@
 # Consent-First Privacy Engine, Candidate Privacy Portal, and Immutable AI Audit Log
 
-- **Status:** Final (revision 6: the CTO's check of B1, B4, and B5 against ADR 0004 is folded into S3 and S5). Every slice is filed (§9). The Board answered Q1 and Q2 and reviewed ADR 0004 (§11.1, B1 to B5). The CTO answered the architecture decisions A1 to A8 in ADR 0004 (`docs/adr/0004-consent-erasure-and-ai-audit.md`, merged), and this spec follows it (§11.2).
+- **Status:** Final (revision 7: the Board's owner requirement of 2026-12-05 makes a candidate's email optional. A candidate is identified by an email, a phone, a person tax ID, or a LinkedIn profile URL, and the portal, the privacy notice, consent and data subject requests each have a path for a candidate without an email. This revision follows ADR 0010 (`docs/adr/0010-candidate-identity-keys-and-proof-of-control.md`) and adds the identity slices I1 to I5, §9.1. Revision 6 folded the CTO's check of B1, B4, and B5 against ADR 0004 into S3 and S5). Every slice S1 to S10 is filed (§9). The Board answered Q1 and Q2 and reviewed ADR 0004 (§11.1, B1 to B5). The CTO answered the architecture decisions A1 to A8 in ADR 0004 (`docs/adr/0004-consent-erasure-and-ai-audit.md`, merged), and this spec follows it (§11.2).
 - **Edition:** Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`) for everything except the compliance export packs, which are Enterprise (**EE**, `crates/ats-ee`, composed only by the `talvoro-ee` binary, ADR 0003 §5). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
 - **Epic:** ATS-002 + ATS-017. Depends on ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003) and ATS-000 (`docs/specs/shared-core-infrastructure.md`).
 
@@ -24,8 +24,8 @@ This epic builds the engine every later AI feature must pass through. It ships n
 4. **Consent guard (CE).** `require_active_consent(candidate_id, purpose)`, which every AI scoring and recording path must pass before it reads candidate data or calls the LLM gateway.
 5. **AI audit log (CE).** `ai_scoring_audit_logs`, append-only and hash-chained: model, provider, weights, salted digests of the inputs and the outcome, and the consent that authorized it; the outcome itself in an erasable payload.
 6. **Compliance audit trail (CE).** `audit_logs`, an append-only record of every privacy-relevant action by staff, candidates, and the system.
-7. **Candidate privacy portal (CE).** Magic-link sign-in by email, the consent receipt, granting and withdrawing consent, a JSON export, review requests (human review of an AI evaluation, or a dispute of inaccurate data), and right-to-erasure anonymization that keeps funnel counts.
-8. **Staff privacy operations (CE).** Resolving review requests, the privacy request register, the audit trail and AI audit log reads with chain verification, staff-initiated export and erasure, and per-unit retention settings.
+7. **Candidate privacy portal (CE).** Sign-in by an email magic link, or by a one-time code sent to the phone where the organization has a code channel (§7.3), the consent receipt, granting and withdrawing consent, a JSON export, review requests (human review of an AI evaluation, or a dispute of inaccurate data), and right-to-erasure anonymization that keeps funnel counts.
+8. **Staff privacy operations (CE).** Resolving review requests, recording a privacy notice given outside Talvoro, recording a data subject request or a consent withdrawal that arrived outside the portal (§7.11), the privacy request register, the audit trail and AI audit log reads with chain verification, staff-initiated export and erasure, and per-unit retention settings.
 9. **Retention sweeper (CE).** A daily Underway job that expires consents, runs scheduled erasures, and anonymizes candidates whose retention has ended.
 10. **Compliance export packs (EE).** Packaged exports for a data protection officer and for the EU AI Act; the FCRA pack moves to the background check epic (decision Q2, §11.1).
 
@@ -34,22 +34,22 @@ This epic builds the engine every later AI feature must pass through. It ships n
 - Any AI scoring, matching, interview recording, or screening feature. Later epics build them on the guard and the audit log of this epic.
 - Applications, jobs, pipeline stages, and funnel reports. This epic keeps candidate rows after erasure so that the funnel counts those epics build stay correct (§5.8).
 - Collecting consent in an application form or on a career site (ATS-005). Here, consent is given only in the privacy portal.
-- Recording consent on a candidate's behalf. Staff can never grant consent; only the candidate can (decision P2).
+- Recording a consent grant on a candidate's behalf. Staff can never grant consent; only the candidate can (decision P2). Staff may record a withdrawal the candidate asked for (§7.11).
 - Background checks and consumer reports, and with them FCRA disclosure, authorization, and adverse action notices.
 - The FCRA compliance export pack. It moves to the background check epic, because Talvoro holds no consumer reports before then (decision Q2). That epic adds `fcra` to the `pack` values of §7.9 behind the same extension trait.
 - City- and state-level AI hiring rules (for example New York City's automated employment decision tool notice). A later Country Pack change adds them.
 - The per-job toggle that shows candidates a summary of the scoring criteria (ATS-006). Here the candidate sees that an AI evaluation happened and can request a human review; the evaluation's outcome is in their JSON export (decision P7).
 - Custom consent purposes, custom notice texts per organization, and a consent text editor.
 - Deleting organizations or business units, and erasing staff users' personal data.
-- Data subject requests that arrive outside Talvoro (email, letter) beyond staff-initiated export and erasure.
+- Proving control of a tax ID or a LinkedIn profile, a second factor on a portal session, and merging two candidates (ADR 0010, **Not covered**).
 - Legal advice. The Country Pack values in §6 are product defaults that an operator's counsel should review.
 
 ## 4. Conventions for every slice
 
 Everything in §4 of the shared core spec and §4 of the multi-tenant spec applies: typed configuration, `Secret` types, no PII in logs, the injectable clock, no `sleep`, tenant-owned tables under forced row-level security with the schema test, `TenantTx` only through `AuthContext` (or the portal context, §7.3), the cross-tenant proptest extended in every slice that adds a tenant table or an operation, `404` for another organization's IDs, and `403` inside the caller's organization. In addition:
 
-- **Typed IDs.** `CandidateId`, `ConsentId`, `PrivacyRequestId`, `AiAuditEntryId`, `AuditLogId`, and `PortalSessionId` are distinct newtypes over UUID.
-- **Candidate PII** is the candidate's name, email, phone, free text the candidate writes, free text staff write about the candidate, and every stored file about the candidate. It never appears in logs, metrics labels, Problem Details, audit trail details, job payloads, or object keys. `CandidateId` is not PII.
+- **Typed IDs.** `CandidateId`, `ConsentId`, `PrivacyRequestId`, `AiAuditEntryId`, `AuditLogId`, `PortalSessionId`, and `IdentityChallengeId` are distinct newtypes over UUID.
+- **Candidate PII** is the candidate's name, every identity key (email, phone, person tax ID and its digest, LinkedIn profile URL), free text the candidate writes, free text staff write about the candidate, and every stored file about the candidate. It never appears in logs, metrics labels, Problem Details, audit trail details, job payloads, or object keys. `CandidateId` is not PII.
 - **Business-unit-owned.** Candidates and everything about them belong to one business unit and live under `/v1/business-units/{business_unit_id}/…` (multi-tenant spec P3). Repository functions take `(&mut TenantTx, BusinessUnitId, …)` and filter on both columns (REL-01).
 - **Masking.** Every candidate PII field in a staff response passes through `PiiMasker` (multi-tenant spec §9.1). A `client_reviewer` (EE) sees the masked view.
 - **Candidate-facing legal texts.** Notices and the portal's email texts live in `crates/ats-core/src/country_packs/<id>/notices/` in `en-US` and `pt-BR` (the only place outside `frontend/src/locales/` where non-English text is allowed, `CLAUDE.md` §1). The `en-US` file is the fallback. Portal UI strings live in the locale bundles as usual.
@@ -66,7 +66,10 @@ Everything in §4 of the shared core spec and §4 of the multi-tenant spec appli
 | `notice-changed` | 409 | A consent grant names a notice version or hash that is no longer current. |
 | `recent-sign-in-required` | 403 | A portal erasure request comes from a portal session created more than 15 minutes ago. |
 | `candidate-anonymized` | 410 | A write or a portal sign-in targets an anonymized candidate. |
+| `candidate-key-held` | 409 | A candidate create or update names an identity key that another non-anonymized candidate of the unit holds. The body lists every colliding key (§7.1). Replaces the email `409 conflict` of revision 6. |
+| `identity-key-not-configured` | 409 | A write carries a tax ID, or a phone code is requested, on an installation without `IDENTITY_DIGEST_KEY` (ADR 0010 §2). Nothing is stored. |
 
+- **Validation codes added by this revision** (`422 validation-failed`, per field): `candidate.identity_required` (no identity key left), `phone.country_required`, `phone.invalid`, `linkedin_url.invalid`, `tax_id.*` (from the Country Pack's validator), and `code.invalid` (§7.3).
 - **Existing types reused:** `unauthenticated` (portal session missing or expired), `invalid-token` (magic link unknown, expired, or used), `csrf-rejected` (every unsafe portal request without a matching `Origin`), `rate-limited`, `conflict`, `forbidden`, `not-found`, `enterprise-feature`.
 
 ## 5. Data model
@@ -81,15 +84,24 @@ Column lists are the product contract. Columns that depend on an open architectu
 | `organization_id` | uuid | Foreign key; row-level security. |
 | `business_unit_id` | uuid | Composite foreign key `(organization_id, business_unit_id)`. The unit is fixed after creation. |
 | `full_name` | text, nullable | 1 to 200 characters after trimming. Null only after anonymization. |
-| `email` | text, nullable | Valid address, lowercased. Unique per business unit among non-anonymized candidates. Null only after anonymization. |
-| `phone` | text, nullable | E.164 when set. |
+| `email` | text, nullable | Identity key. Normalized as the multi-tenant spec's `normalize_email`. Unique per business unit among non-anonymized candidates. Optional. |
+| `phone` | text, nullable | Identity key. E.164, normalized by ADR 0010 §2. Unique per business unit among non-anonymized candidates. Optional. |
+| `tax_id_kind` | text, nullable | Identity key, with `tax_id_digest`. A person tax ID kind of a Country Pack (for example `cpf`). Set and cleared together with the digest. |
+| `tax_id_digest` | bytea, nullable | The keyed digest of the normalized person tax ID (ADR 0010 §2). The value itself is never stored. Unique per business unit among non-anonymized candidates. |
+| `linkedin_url` | text, nullable | Identity key. The canonical form `https://www.linkedin.com/in/<slug>` (ADR 0010 §2). Unique per business unit among non-anonymized candidates. Talvoro never requests it. |
 | `country_code` | text, nullable | Country of residence, ISO 3166-1 alpha-2. Selects the second privacy profile (§6.3). |
 | `locale` | text | `en-US` or `pt-BR`; the language of the candidate's emails and notices. Default `en-US`. |
 | `created_by` | jsonb | The principal that created it: `{ kind: "user" \| "api_key", id }`. |
 | `last_activity_at` | timestamptz | Set at creation; updated by staff changes to the record and by later epics' hiring events. Portal actions do not update it, so a candidate checking their data never extends its retention. |
 | `retention_until` | timestamptz | Derived (§6.4), recomputed whenever an input changes. |
-| `anonymized_at` | timestamptz, nullable | Set once by erasure; never cleared. |
+| `anonymized_at` | timestamptz, nullable | Set once by erasure; never cleared. The only thing that makes a candidate anonymized. |
+| `privacy_notice_status` | text, nullable | `sent`, `undelivered`, or `recorded` (§7.12). Null for a candidate whose data was collected from them (a public form, ATS-005). |
+| `privacy_notice_outcome` | text, nullable | For `sent`: `email` or `phone`. For `undelivered`: `no_address` or `channel_unavailable`. For `recorded`: `in_person`, `phone_call`, `letter`, or `other`. A closed value: never an address or a text. |
+| `privacy_notice_due_at` | timestamptz, nullable | `created_at` plus 30 days, set with `privacy_notice_status` (§7.12). |
+| `privacy_notice_at` | timestamptz, nullable | When the notice was sent, or the date staff recorded that it was given. |
 | `created_at` | timestamptz | |
+
+**The identity rule (ADR 0010 §1).** A candidate who is not anonymized has a `full_name` and at least one identity key: `email`, `phone`, `tax_id_digest`, or `linkedin_url`. A check constraint enforces it, and a second one enforces that an anonymized candidate holds no name and no key. An email is never required. "Anonymized" is `anonymized_at IS NOT NULL` and nothing else: no code reads a null email, or a null value of any other key, as "erased". The same key in two business units is two candidates.
 
 A person who applies to two business units has two candidate records: each unit may be a different controller (for example two external clients of an RPO agency).
 
@@ -114,12 +126,12 @@ One row per event. The current state of a (candidate, purpose) pair is its lates
 | `notice_version` | integer | The notice's version. |
 | `notice_sha256` | text | SHA-256 of the notice text as shown, in the shown locale. |
 | `locale` | text | The locale the notice was shown in. |
-| `source` | text | `portal` in this epic; later epics add `application_form`. |
-| `evidence_message_id` | text, nullable | The Message-ID of the magic link email that opened the portal session (proof of control of the address). Null for `expired`. |
+| `source` | text | `portal`, or `staff_recorded` for a withdrawal staff recorded at the candidate's request (§7.11; never for a grant); later epics add `application_form`. |
+| `evidence_message_id` | text, nullable | The Talvoro-generated ID of the proof that opened the portal session: the Message-ID of the magic link email, or the message ID of the one-time code (ADR 0010 §7; both in one format that ADR pins). Null for `expired` and for `staff_recorded`. |
 | `expires_at` | timestamptz, nullable | For `granted` rows of purposes with a validity period. |
 | `occurred_at` | timestamptz | |
 
-No PII: the candidate is referenced by ID only, so rows survive erasure unchanged as proof that past processing was lawful. The evidence of a consent is the notice identity, the time, and `evidence_message_id`, which proves the session was opened from a link sent to the candidate's address. Talvoro does not keep the IP address or the user agent of a consent action, in this table or anywhere else, so it claims no retention exception for them after erasure (GDPR Art. 17(3)(e)). A later change that wants to keep either one must first justify that retention in this spec (decision B2).
+No PII: the candidate is referenced by ID only, so rows survive erasure unchanged as proof that past processing was lawful. The evidence of a consent is the notice identity, the time, and `evidence_message_id`, which proves the session was opened by a link sent to the candidate's email or by a code sent to the candidate's phone. The ledger gains no column for the phone path. A `staff_recorded` withdrawal has its evidence in `audit_logs` (the recording user, `received_via`, and the identity statement, §7.11). Talvoro does not keep the IP address or the user agent of a consent action, in this table or anywhere else, so it claims no retention exception for them after erasure (GDPR Art. 17(3)(e)). A later change that wants to keep either one must first justify that retention in this spec (decision B2).
 
 ### 5.4 `ai_scoring_audit_logs` (CE, append-only, hash-chained, S5)
 
@@ -187,8 +199,11 @@ Erasure deletes the candidate's payloads. The chained rows stay unchanged and st
 | `resolution` | text, nullable | `confirmed`, `changed`, or `not_applicable` for review requests. |
 | `response` | text, nullable | Staff's answer to the candidate, 1 to 4,000 characters. Erased by anonymization. |
 | `resolved_by` | uuid, nullable | The user who resolved it. |
-| `requested_by` | text | `candidate` or `staff`. |
-| `due_at` | timestamptz | Creation time plus the effective profile's deadline for that right (§6.2). |
+| `requested_by` | text | `candidate` (in the portal) or `staff` (a staff export or erasure, or a request staff recorded, §7.11). |
+| `received_via` | text, nullable | For a request staff recorded: `in_person`, `phone_call`, `letter`, or `other`. Null otherwise. |
+| `received_on` | date, nullable | For a request staff recorded: the day it arrived. `due_at` counts from it. |
+| `identity_checked_by` | uuid, nullable | For a request staff recorded: the user who stated that they checked the person's identity (required, §7.11). |
+| `due_at` | timestamptz | Creation time, or `received_on` for a recorded request, plus the effective profile's deadline for that right (§6.2). |
 | `execute_after` | timestamptz, nullable | For `scheduled` erasures: the end of the legal hold. |
 | `created_at`, `completed_at` | timestamptz | |
 
@@ -197,7 +212,9 @@ Erasure deletes the candidate's payloads. The chained rows stay unchanged and st
 Tokens are stored as ADR 0003 stores invitation and session tokens (32 random bytes, SHA-256 only, looked up by indexed equality). Both tables are under row-level security; expired rows are deleted by the existing purge job (ADR 0004 §6). Product rules are in §7.3.
 
 - **`portal_links`**: `id`, `organization_id`, `business_unit_id`, `candidate_id`, `token_sha256` (unique), `message_id` (the Message-ID Talvoro generated for the email), `created_at`, `expires_at` (24 hours), `used_at`.
-- **`portal_sessions`**: `id`, `organization_id`, `business_unit_id`, `candidate_id`, `token_sha256` (unique), `evidence_message_id` (copied from the link), `created_at`, `idle_expires_at`, `absolute_expires_at`. The idle expiry is extended at most once per minute, as for staff sessions.
+- **`portal_sessions`**: `id`, `organization_id`, `business_unit_id`, `candidate_id`, `token_sha256` (unique), `evidence_message_id` (copied from the link or the code challenge), `created_at`, `idle_expires_at`, `absolute_expires_at`. The idle expiry is extended at most once per minute, as for staff sessions.
+- **`identity_challenges`** (I3): the one-time codes of ADR 0010 §5, for `portal_sign_in` here and `submission_confirm` in the career site spec. The ADR gives the columns. It stores no phone number and no code, only a keyed digest of the code.
+- **Bound to the proven key (ADR 0010 §6, I1 and I3).** Every link, challenge, and session also records the kind of key it proved (`email` or `phone`) and a keyed digest of that key. A link, a code, or a session stops working, with the same answer as an invalid token, when the candidate no longer holds that key. A write that changes or clears a key deletes the links, challenges, and sessions issued under it.
 
 ### 5.7.1 `object_deletions` (CE, S7)
 
@@ -205,7 +222,7 @@ The erasure outbox: `id`, `organization_id`, `erasure_request_id`, `object_key`,
 
 ### 5.8 What erasure keeps
 
-Anonymization keeps every row that a count depends on: the candidate row (with `business_unit_id`, `created_at`, `anonymized_at`), the consent ledger, the privacy requests (without `message` and `response`), the compliance audit trail, and the AI audit log rows (which hold no PII). The AI audit payloads are deleted (§5.4.1). Later epics' tables that reference `candidates` (applications, stage transitions) never cascade a delete from it and keep their rows. Everything else about the candidate is gone: PII columns, free text, and stored objects.
+Anonymization keeps every row that a count depends on: the candidate row (with `business_unit_id`, `created_at`, `anonymized_at`), the consent ledger, the privacy requests (without `message` and `response`), the compliance audit trail, and the AI audit log rows (which hold no PII). The AI audit payloads are deleted (§5.4.1). Every identity key becomes null with the name, so the unique indexes release them; the candidate's identity challenges are deleted. Later epics' tables that reference `candidates` (applications, stage transitions) never cascade a delete from it and keep their rows. Everything else about the candidate is gone: PII columns, free text, and stored objects.
 
 ## 6. Country Pack privacy profiles (CE)
 
@@ -272,14 +289,18 @@ It is commutative in every field except notices, idempotent, and never weaker th
 
 | Operation | Permission | Request | Success | Errors |
 | :--- | :--- | :--- | :--- | :--- |
-| `POST /v1/business-units/{bu}/candidates` | `candidates.manage` | `{ full_name, email, phone?, country_code?, locale? }` | `201` candidate | `409 conflict` (email already used by a non-anonymized candidate in this unit), `422` |
+| `POST /v1/business-units/{bu}/candidates` | `candidates.manage` | `{ full_name, email?, phone?, phone_country_code?, tax_id?: { kind, value }, linkedin_url?, country_code?, locale? }` | `201` candidate | `409 candidate-key-held`, `409 identity-key-not-configured`, `422` |
 | `GET /v1/business-units/{bu}/candidates` | `candidates.read` | `?cursor&limit` (max 100, default 50), `?include_anonymized=true` | `200 { items, next_cursor }` | |
 | `GET /v1/business-units/{bu}/candidates/{id}` | `candidates.read` | — | `200` candidate | `404` |
-| `PATCH /v1/business-units/{bu}/candidates/{id}` | `candidates.manage` | any field of `POST` | `200` | `409`, `410 candidate-anonymized`, `422` |
+| `PATCH /v1/business-units/{bu}/candidates/{id}` | `candidates.manage` | any field of `POST`; `null` clears a key | `200` | `409 candidate-key-held`, `409 identity-key-not-configured`, `410 candidate-anonymized`, `422` |
 
-The candidate response is `{ id, business_unit_id, full_name, email, phone, country_code, locale, created_at, last_activity_at, retention_until, anonymized_at, consents, masked_fields }`. `consents` (from S3) is `{ ai_scoring, interview_recording, talent_pool }`, each `{ status: "active" | "withdrawn" | "expired" | "none", since, expires_at }`. An anonymized candidate has every PII field `null`. PII fields pass through `PiiMasker`. There is no `DELETE`: removing a candidate's data is erasure (§7.6).
+**Identity keys (ADR 0010).** A create needs `full_name` and at least one of `email`, `phone`, `tax_id`, and `linkedin_url`; with none, it answers `422 candidate.identity_required`. An update may clear any key while another remains; an update that would leave none answers the same `422`. Each key is normalized before it is compared or stored (ADR 0010 §2): `phone_country_code` (ISO 3166-1 alpha-2) helps normalize a national phone number and is not stored; `tax_id.kind` is a person tax ID kind of a Country Pack and `tax_id.value` is validated by that pack (`422 tax_id.*`) and never stored or returned. Staff, API keys, and imports need no proof of control of a key, only the uniqueness rule.
 
-From S3, creating a candidate sends the privacy notice email (§7.3), because the candidate's data was not collected from them (GDPR Art. 14).
+**`409 candidate-key-held`** lists every key of the write that another non-anonymized candidate of the unit holds, as `conflicts: [ { key: "email" | "phone" | "tax_id" | "linkedin_url", candidate_id? } ]`. `candidate_id` is present only when the caller sees that candidate's keys unmasked (`PiiMasker`, `candidates.read`); otherwise the body lists the keys alone, and when the caller cannot see a key's field it lists no key and the body is a generic conflict (ADR 0010 §3; the exact rule follows the ADR). A `409` changes nothing. Two writes at the same moment get the same answer from the unique indexes.
+
+The candidate response is `{ id, business_unit_id, full_name, email, phone, tax_id, linkedin_url, country_code, locale, created_at, last_activity_at, retention_until, anonymized_at, privacy_notice, consents, masked_fields }`. `email`, `phone`, and `linkedin_url` are null when unset. `tax_id` is `{ kind, on_file: true }` or null, and is shown only to a viewer who sees the candidate unmasked. `privacy_notice` is `{ status, outcome, due_at, at }` or null (§7.12). `consents` (from S3) is `{ ai_scoring, interview_recording, talent_pool }`, each `{ status: "active" | "withdrawn" | "expired" | "none", since, expires_at }`. An anonymized candidate has every PII field `null`. PII fields pass through `PiiMasker`: a masked viewer gets `email`, `phone`, `linkedin_url`, and `tax_id` as `null`, listed in `masked_fields`. There is no `DELETE`: removing a candidate's data is erasure (§7.6).
+
+From S3, creating a candidate gives the privacy notice, because the candidate's data was not collected from them (GDPR Art. 14, LGPD Art. 9). Since I1, it is given by the first available channel, and a candidate without one shows an outcome that staff must act on (§7.12).
 
 ### 7.2 Consent guard (CE, S5)
 
@@ -315,7 +336,10 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
 
 | Operation | Request | Success | Errors |
 | :--- | :--- | :--- | :--- |
+| `GET /v1/portal/capabilities` | `?organization_slug` | `200 { phone_sign_in }` | `422` |
 | `POST /v1/portal/links` | `{ organization_slug, email }` | `202`, always the same body | `403 csrf-rejected`, `422`, `429 rate-limited` (per IP) |
+| `POST /v1/portal/codes` (I3) | `{ organization_slug, phone, phone_country_code? }` | `202 { challenge_token }`, always the same shape | `403 csrf-rejected`, `422`, `429 rate-limited` (per IP) |
+| `POST /v1/portal/codes/verify` (I3) | `{ challenge_token, code }` | `200 PortalMe`, `Set-Cookie: __Host-talvoro_portal` | `403 csrf-rejected`, `410 candidate-anonymized`, `422 code.invalid` |
 | `POST /v1/portal/sessions` | `{ token }` | `200 PortalMe`, `Set-Cookie: __Host-talvoro_portal` | `400 invalid-token`, `403 csrf-rejected`, `410 candidate-anonymized` |
 | `DELETE /v1/portal/sessions/current` | — | `204`, cookie cleared | `403 csrf-rejected` |
 | `GET /v1/portal/me` | — | `200 PortalMe` | `401 unauthenticated` |
@@ -326,13 +350,18 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
   - the response time does not depend on the account: the handler validates the body, checks the per-IP limit and `Origin`, and answers; the lookup (`candidates_for_link`), the link creation, and the emails run after the response, as `POST /v1/auth/password-reset` does (ATS-001 S6);
   - only the per-IP limit (`429`), `Origin` (`403`), and a malformed body (`422`) answer differently, and none depends on the account;
   - no log line, metric label, or `audit_logs` row written on this path names the email; a `portal.link_sent` row is written per candidate actually emailed, with the candidate ID only.
-- **Privacy notice email.** Creating a candidate sends the privacy notice with a link, the same way.
+- **Two ways to sign in (ADR 0010 §4, §5).** A candidate proves control of a key in one of two ways: the magic link sent to their email, or the one-time code sent to their phone. A candidate who has both may use either. No other key opens the portal: a tax ID or a LinkedIn profile URL is never proof. A candidate whose only keys are a tax ID or a profile URL cannot sign in; staff serve their requests (§7.11).
+- **Phone sign-in is available only where the organization has a code channel.** `GET /v1/portal/capabilities` answers `phone_sign_in: true` when the organization has a messaging account for the code channel (ADR 0010 §5, **Availability**). It answers `false` for an unknown organization slug, with the same status and body shape, so it reveals no more than the link request does. The sign-in page offers the phone only when it is `true`; otherwise it says that a candidate without an email can contact the organization (the unit's `privacy_contact_email`, when set) and have staff record the request.
+- **One-time codes (I3).** For each non-anonymized candidate that holds the phone in that organization, one message in the candidate's locale, naming the unit's display name, with a 6-digit code valid for 10 minutes and single use. The limits are those of ADR 0010 §5: wrong guesses per challenge, requests per (organization, phone) per hour, per IP, and a daily send ceiling per organization; over any of them the request still answers `202` and sends nothing. The code never appears in a log line, a metric label, a Problem Details body, or `audit_logs`.
+- **No candidate enumeration for codes either (decision B1, ADR 0010 §5).** `POST /v1/portal/codes` answers the same `202` with a `challenge_token` of the same shape whether or not any candidate holds the number, the organization exists, or a limit is reached; the lookup and the sending run after the response. `POST /v1/portal/codes/verify` answers the same `422 code.invalid` for a wrong code, an expired or used challenge, and a token issued for a number nobody holds, after the same work. The counters are keyed on the submitted values, never on whether a candidate exists.
+- **Privacy notice.** Creating a candidate gives the privacy notice by the delivery rule of §7.12.
 - **Single use.** Redeeming a link marks it used in one statement, so two requests with the same token at the same moment open at most one session (ADR 0004 §6).
 - **Principal.** A portal request is authenticated by `PortalContext`, which reads only the `__Host-talvoro_portal` cookie and refuses a request that carries a Bearer key; `ats-core` mints its tenant scope from the session, as for staff. Every `/v1/portal/*` route takes `PortalContext`, and no other route does. Portal repository functions filter on the organization, the business unit, and the candidate.
-- **Evidence.** Each link email has a Message-ID that Talvoro generates and stores on the link; the session copies it, and each consent the session writes stores it as `evidence_message_id`.
-- **Session.** The cookie `__Host-talvoro_portal` has the same attributes as the staff session cookie. A portal session belongs to exactly one candidate, lasts at most 2 hours, and ends after 30 minutes without activity. It gives access only to `/v1/portal/*`. A staff session never opens the portal, and a portal session never opens a staff route.
+- **Evidence.** Each link email has a Message-ID that Talvoro generates and stores on the link, and each code message has a message ID that Talvoro generates and stores on the challenge, in the same format (ADR 0010 §7). The session copies it, and each consent the session writes stores it as `evidence_message_id`. A `portal.signed_in` row records the proof kind (`email_link` or `phone_code`), never the address.
+- **Bound to the key.** A link, a code, and a session work only while the candidate still holds the key they were issued for (§5.7, ADR 0010 §6). Changing or clearing that key ends them at once.
+- **Session.** The cookie `__Host-talvoro_portal` has the same attributes as the staff session cookie. A session opened by a code is a portal session like one opened by a link, with the same limits, including the 15-minute recent sign-in that erasure requires (§7.6). A portal session belongs to exactly one candidate, lasts at most 2 hours, and ends after 30 minutes without activity. It gives access only to `/v1/portal/*`. A staff session never opens the portal, and a portal session never opens a staff route.
 - **CSRF.** Every unsafe portal request needs `Origin` equal to `PUBLIC_ORIGIN`, as for staff requests.
-- `PortalMe` = `{ candidate: { full_name, email, locale }, controller: { organization_name, business_unit_name, country_code, privacy_contact_email }, profile: { response_days, retention_until, legal_hold_until }, notices: { privacy, ai_scoring, interview_recording, talent_pool } (each `{ version, sha256, text }` in the candidate's locale), consents: { <purpose>: { status, since, expires_at, receipt_id } }, ai_evaluations: [ { id, occurred_at, purpose, feature, provider, model } ], requests: [ { id, kind, status, created_at, due_at, completed_at, has_response } ] }`.
+- `PortalMe` = `{ signed_in_with: "email_link" | "phone_code", candidate: { full_name, email, phone, locale }` (`email` and `phone` may be null), ` controller: { organization_name, business_unit_name, country_code, privacy_contact_email }, profile: { response_days, retention_until, legal_hold_until }, notices: { privacy, ai_scoring, interview_recording, talent_pool } (each `{ version, sha256, text }` in the candidate's locale), consents: { <purpose>: { status, since, expires_at, receipt_id } }, ai_evaluations: [ { id, occurred_at, purpose, feature, provider, model } ], requests: [ { id, kind, status, created_at, due_at, completed_at, has_response } ] }`. No portal page assumes an email.
 
 ### 7.4 Consent in the portal (CE, S3)
 
@@ -344,7 +373,8 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
 - **Grant** writes a `granted` row with the notice the candidate saw and the session's evidence; for `talent_pool` it sets `expires_at`. Granting an already active purpose with the current notice is idempotent (no new row) and returns the existing receipt.
 - **Withdraw** writes a `withdrawn` row and takes effect at once for every new guard check. Withdrawing is as easy as granting (one action, no reason asked). Withdrawing a purpose that is not active is idempotent.
 - **Receipt** = `{ consent_id, purpose, action, occurred_at, expires_at, organization_name, business_unit_name, notice: { pack, version, locale, sha256, text } }`: everything the candidate needs to prove what they agreed to.
-- Staff cannot call these operations; there is no staff route that writes the ledger (decision P2).
+- Staff cannot call these operations. The only staff route that writes the ledger records a withdrawal the candidate asked for (§7.11); no staff route records a grant (decision P2, ADR 0010 §7).
+- **A candidate who cannot sign in has no consent.** A grant comes only from the candidate. A candidate with no proven key (for example, only a LinkedIn profile URL) has no active consent, every AI feature refuses them through the guard (§7.2), and the staff candidate page says why ("No consent: this candidate has no email or phone to sign in with").
 
 ### 7.5 Export and review requests (CE, S6)
 
@@ -359,7 +389,7 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
 | `GET /v1/privacy-requests` | `privacy.read` | `?status&kind&business_unit_id&overdue=true` | `200` the register | |
 
 - **Export** is synchronous and versioned: `{ format: "talvoro.candidate-export", version: 1, generated_at, controller, candidate, consents (full ledger), ai_evaluations (with weights and outcome), requests, files: [ { kind, size_bytes, url, expires_at } ] }`. Each section comes from a registered `CandidateDataProvider` (§7.6). `ai_evaluations` includes each entry's payload while it exists. `files` carries 1-hour signed URLs for every stored object about the candidate (none in this epic; later epics register theirs). Each export writes `export.generated` to `audit_logs` and a completed `export` privacy request.
-- **Review requests.** `human_review` asks a person to review an AI evaluation (GDPR Art. 22, LGPD Art. 20, the AI Act's human oversight); `dispute` says the data is wrong. Creating one emails the candidate a confirmation with a portal link. Resolving it stores the outcome, emails the candidate a portal link (never the answer itself, which stays behind the sign-in), and writes `audit_logs`. A request past `due_at` is flagged as overdue in both lists.
+- **Review requests.** `human_review` asks a person to review an AI evaluation (GDPR Art. 22, LGPD Art. 20, the AI Act's human oversight); `dispute` says the data is wrong. Creating one emails the candidate a confirmation with a portal link. Resolving it stores the outcome, emails the candidate a portal link (never the answer itself, which stays behind the sign-in), and writes `audit_logs`. Without an email, both messages follow the delivery rule of §7.12 (a phone message with the portal address, else an outcome shown on the request); the answer of a request staff recorded is given to the person by staff, who record how (§7.11). A request past `due_at` is flagged as overdue in both lists.
 - **Integrity signals never auto-reject.** A review request never changes anything automatically; only the resolving person acts.
 
 ### 7.6 Erasure (CE, S7)
@@ -381,7 +411,7 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
 - `GET /v1/ai-audit-logs` (`privacy.read`, S5): `?candidate_id&business_unit_id&cursor`.
 - `POST /v1/ai-audit-logs/verify` (`privacy.manage`, S5): recomputes the organization's hash chain in `chain_seq` order and returns `{ verified: bool, entries, erased_entries, head: { chain_seq, row_hash }, first_broken_entry_id?, broken_reason? }`; writes `ai_audit.chain_verified`. `broken_reason` is one of `sequence_gap` (reported at the first row after the gap), `prev_hash_mismatch`, `row_hash_mismatch`, `payload_mismatch`, `payload_missing` (an entry without a payload whose candidate is not anonymized), or `head_mismatch` (the last row is not the head; `first_broken_entry_id` is absent). An entry without a payload whose candidate is anonymized counts in `erased_entries`, not as broken (ADR 0004 §4, §5).
 - **Restricted, because it reads a whole organization chain (decision B4).** Verification needs `privacy.manage` (owner and admin users, never an API key), not `privacy.read`. It is limited to 5 runs per organization per hour, counted with the PostgreSQL fixed-window counters of ADR 0003 §2 under their own key prefix, on the injectable clock; the next run gets `429 rate-limited` with `Retry-After` until the window ends, and writes no `ai_audit.chain_verified` row. An `eu_ai_act` compliance export (§7.9) runs a verification and counts toward the same limit. `GET /v1/ai-audit-logs` stays on `privacy.read`, because it is paginated.
-- Actions written to `audit_logs`: `candidate.created`, `candidate.updated`, `consent.granted`, `consent.withdrawn`, `consent.expired`, `portal.link_sent`, `portal.signed_in`, `export.generated`, `privacy_request.created`, `privacy_request.resolved`, `erasure.scheduled`, `erasure.completed`, `retention.anonymized`, `ai.skipped_no_consent`, `ai.discarded_consent_changed`, `ai_audit.chain_verified`, `business_unit.retention_changed`. Details are IDs, purposes, versions, and outcomes; never PII.
+- Actions written to `audit_logs`: `candidate.created`, `candidate.updated`, `consent.granted`, `consent.withdrawn`, `consent.expired`, `portal.link_sent`, `portal.code_sent`, `portal.signed_in`, `privacy_notice.sent`, `privacy_notice.undelivered`, `privacy_notice.recorded`, `privacy_message.undelivered`, `export.generated`, `privacy_request.created`, `privacy_request.resolved`, `erasure.scheduled`, `erasure.completed`, `retention.anonymized`, `ai.skipped_no_consent`, `ai.discarded_consent_changed`, `ai_audit.chain_verified`, `business_unit.retention_changed`. Details are IDs, purposes, versions, and outcomes; never PII.
 
 ### 7.8 Retention sweeper (CE, S7)
 
@@ -413,6 +443,37 @@ Each step works in batches of at most 100 rows, each its own transaction, select
 
 Resolving review requests uses the existing `candidates.manage` in the candidate's unit (owner, admin, recruiter): the people who make the hiring decision review it. The slice that adds these permissions updates the multi-tenant spec's matrix, `GET /v1/roles`, and its snapshot test.
 
+### 7.11 Requests, withdrawals, and notices given outside the portal (CE; the notice record in I1, requests and withdrawals in I3)
+
+A candidate without an email, or without a code channel, cannot sign in, and any candidate may prefer to ask by phone, in person, or by letter. Such a request is recorded, never lost (ADR 0010 §7).
+
+| Operation | Permission | Request | Success | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST /v1/business-units/{bu}/candidates/{id}/privacy-requests` | `privacy.manage` | `{ kind: "export" \| "erasure" \| "human_review" \| "dispute", received_via, received_on, identity_checked: true, ai_audit_entry_id?, message? }` | `201` request | `404`, `410 candidate-anonymized`, `422` |
+| `POST /v1/business-units/{bu}/candidates/{id}/consents/{purpose}/withdrawal` | `privacy.manage` | `{ received_via, received_on, identity_checked: true }` | `200` the consent state | `404`, `410`, `422` |
+| `POST /v1/business-units/{bu}/candidates/{id}/privacy-notice` | `candidates.manage` | `{ received_via, given_on }` | `200` candidate | `404`, `409 conflict` (the notice was already sent or recorded), `410`, `422` |
+
+- `received_via` is `in_person`, `phone_call`, `letter`, or `other`. `received_on` and `given_on` are dates no later than today and no earlier than the candidate's creation (`422` otherwise).
+- **Identity statement.** `identity_checked` must be `true` (`422` otherwise): the recording user states that they checked the person's identity. It is stored as the user's ID in `identity_checked_by` and as a closed value in `audit_logs`, never as text.
+- **A recorded request is a privacy request like any other.** It has `requested_by: staff`, its `due_at` counts from `received_on` with the effective profile's deadline, and it appears, with overdue flags, in the unit's list and in the register (§7.5). `message` is an optional staff summary, erased by anonymization like the candidate's own words.
+- **How each kind completes.** `export`: the staff export of §7.5 with `{ privacy_request_id }` completes it, and staff hand the file to the person. `erasure`: the staff erasure of §7.6 with `{ privacy_request_id }` completes or schedules it, with the same legal hold rule. `human_review` and `dispute`: resolved as in §7.5; staff give the answer to the person outside Talvoro. Sending a candidate message for a recorded request follows §7.12 only when the candidate has an email or a reachable phone.
+- **Withdrawal.** Writes a `withdrawn` row with `source: staff_recorded` and no `evidence_message_id`, under the candidate lock, effective at once for every guard check; idempotent when the purpose is not active. `audit_logs` records the user, `received_via`, and `identity_checked`. There is no staff-recorded grant.
+- **No PII in `audit_logs`.** `privacy_request.created` and `consent.withdrawn` rows for these operations carry IDs, the kind, `received_via`, `requested_by`, and `identity_checked: true`, never the staff summary.
+
+### 7.12 Delivering a candidate message without an email (CE, I1 and I3)
+
+A **candidate message** of this epic is the privacy notice on creation, the confirmation of a review request, and the notice that a request was answered. Each is delivered by the first channel that works, and never skipped silently:
+
+1. the candidate's email, by `EmailSender` (unchanged);
+2. else the candidate's phone, by a short message through the code channel (ADR 0010 §5, §7) with the unit's display name and the address of the portal (`/privacy/{organization_slug}`), never a token, when the organization's `phone_sign_in` is `true` (from I3);
+3. else nothing is sent, and the outcome is recorded: `no_address` (no email and no phone) or `channel_unavailable` (a phone, but no code channel).
+
+- **The outcome is visible.** For the privacy notice, the candidate record holds it (§5.1, `privacy_notice`), and the staff candidate page shows a warning: "Privacy notice not delivered: no email or phone" or "Privacy notice not delivered: phone messages are not set up", the due date, and a "Record notice given" action (§7.11). For a review request message, the request in both lists shows "Candidate not notified: no email" with the same reason. An `audit_logs` row records each outcome as a closed value (`privacy_notice.sent` with `channel`, `privacy_notice.undelivered` or `privacy_message.undelivered` with `outcome`), never an address.
+- **The notice is due in 30 days.** `privacy_notice_due_at` is the candidate's creation plus 30 days, the latest date GDPR Art. 14(3)(a) allows, used for every pack. An undelivered notice past its due date is flagged as overdue on the candidate page and in the candidate list until it is recorded.
+- **A key added later delivers a pending notice.** While the notice is `undelivered`, an update that adds an email, or a phone where `phone_sign_in` is `true`, sends it by the new channel and sets `sent`. A notice already `sent` or `recorded` is never sent again by a key change.
+- **Only staff, API, and import creation owe this notice.** A candidate created by a public form gave their data themselves; the career site's form shows the notice before submission (ATS-005), and `privacy_notice` stays null.
+- **Other epics.** Every later candidate-facing delivery (assessments, scheduling, offers and e-sign, interviewer invitations, integrity verification, sourcing, automations) states its no-email behavior in its own spec: an alternative channel or the user-visible outcome "Unavailable: no email". None may require an email to create or keep a candidate.
+
 ## 8. Edition split
 
 | Requirement | Edition | Crate |
@@ -441,6 +502,8 @@ Each slice is one ticket and one pull request. Order: **S1 → S2 → S3 → (S4
 | S8 Portal export, review, and erasure pages | S4, S6, S7 |
 | S9 Staff candidate and privacy pages (Board Q1 = A) | S2, S4, S6, ATS-001 S5 (merged), ATS-001 S10 |
 | S10 Compliance export packs, EE (Board Q2 = A) | S5, S7, ATS-001 S10 |
+
+Revision 7 adds the identity slices I1 to I5 (§9.1). Where a criterion of S1 to S10 pins the email as required or as the only key (S2 criterion 4, S3 criteria 3 and 4, S4 criterion 1, S9 criteria 1 and 3), the identity slices change it and its tests; the criterion otherwise stands.
 
 ### S1. Country Pack privacy profiles (backend; full gate)
 
@@ -571,6 +634,68 @@ Board decision Q2 = A: `dpo` and `eu_ai_act` now; `fcra` with the background che
 4. No pack contains candidate PII; candidates appear by ID only (test).
 5. The `FEATURE_MAP.md` row for this slice is added.
 
+### 9.1 Identity slices (revision 7, ADR 0010)
+
+The order is ADR 0010 §9. Every ticket of another epic that reads or writes a candidate lists I1 as a prerequisite.
+
+| Slice | Depends on |
+| :--- | :--- |
+| I1 Candidate identity keys (backend) | ADR 0010 (merged), ATS-002 S7 (PR #70), the slice that binds portal links and sessions to the email (ADR 0010 §6, §9) |
+| I2 Candidate create dialog and pages without an email (frontend) | I1, S9 |
+| I3 Portal sign-in by code and the no-mailbox privacy paths (backend) | I1, this revision merged |
+| I4 Portal code sign-in pages and staff recording forms (frontend) | I3, I2, S8 |
+| I5 Production code channel | I3, ATS-008 S1a (the `MessagingChannel` trait and accounts) and its WhatsApp or SMS adapter on `main` |
+
+#### I1. Candidate identity keys (backend; full gate)
+
+1. The migration of ADR 0010 §1 and §3: `tax_id_kind`, `tax_id_digest`, `linkedin_url`, and the `privacy_notice_*` columns of §5.1; the identity check and the anonymized check; one partial unique index per key per business unit among non-anonymized candidates. The migration refuses to run when a unit already holds one phone on two non-anonymized candidates, naming the unit and the count and no number (migration test).
+2. The normalizers of ADR 0010 §2 in `ats_core::candidates::identity`, each pure and idempotent (**proptest**: `normalize(normalize(x)) == normalize(x)`, and equal inputs in any accepted spelling give one stored value: phone with spaces, dashes, `00` prefix, or a national number with `phone_country_code`; LinkedIn URL with a country subdomain, `http`, a query, a trailing slash, or a locale suffix). `IDENTITY_DIGEST_KEY` with the startup rule and `409 identity-key-not-configured` of ADR 0010 §2.
+3. The create and update contract of §7.1: a candidate with each key alone is created (four tests); no key answers `422 candidate.identity_required`; clearing the last key answers the same `422`; clearing one key while another remains succeeds.
+4. **`409 candidate-key-held` lists every colliding key** (a create colliding on email and phone with two different candidates lists both, with their IDs for an unmasked caller and without them for a masked one); a `409` changes nothing; two concurrent creates with the same phone create one candidate and the other gets the `409` (tests). The same key in two units creates two candidates.
+5. **"Anonymized" is `anonymized_at` only.** A live candidate without an email reads as live in update, the portal overview, the export, and `privacy::ai_inputs` (one test each), and no code path reads a null key as erased. The erasure provider nulls the three new columns, the unique indexes release every key, and the S7 PII canary proptest covers the phone, the LinkedIn URL, and the tax ID (no raw tax ID anywhere, and no digest after erasure).
+6. The tax ID is never stored or returned: a canary tax ID value is found in no table, log line, or response (test); the response shows `tax_id: { kind, on_file: true }` to an unmasked viewer and `null` in `masked_fields` to a masked one (both editions).
+7. **The privacy notice outcome of §7.12, for the email channel:** creating a candidate with an email sends the notice (Mailpit) and sets `sent`/`email`; creating one without an email sets `undelivered` with `no_address` (no phone) or `channel_unavailable` (a phone; no code channel exists before I3), with `privacy_notice_due_at` 30 days later; adding an email to an `undelivered` candidate sends it once; `POST …/privacy-notice` records it (`recorded`, `received_via`), and a second record answers `409`. Each outcome writes its `audit_logs` row without PII.
+8. Portal links and sessions record the kind and the keyed digest of the key they proved (ADR 0010 §6), generalizing the email binding of the follow-up slice it builds on: changing or clearing the candidate's email makes an open link answer `400 invalid-token` and an open session `401`, in the same transaction as the change (test).
+9. OpenAPI: `email` is optional in `CreateCandidate`, `ExportCandidate`, `PortalCandidateBody`, and the portal overview; the new fields, `candidate-key-held`, and `identity-key-not-configured` are documented; the generated frontend API types are regenerated. The tests that pinned the email as required (`candidates_repo.rs`, `tests/candidates.rs`) now pin the identity rule.
+10. Logs captured over the suite contain no candidate phone, LinkedIn URL, or tax ID (test); **proptest, zero cross-tenant access** covers the new operation; the edition parity scenario creates a candidate without an email.
+11. The `FEATURE_MAP.md` row `ATS-002 I1` moves to `Active`.
+
+#### I2. Candidate create dialog and pages without an email (frontend)
+
+1. The create dialog asks for a name and at least one key (email, phone with a country, tax ID with its kind from the unit's Country Pack, LinkedIn profile URL), shows a translated error when none is given, and shows the `409 candidate-key-held` per key ("This phone belongs to another candidate", with a link to that candidate when the response names it).
+2. The candidate list and detail pages show each key that is set and the tax ID as "On file"; no page renders an empty email or assumes one.
+3. The detail page shows the privacy notice outcome of §7.12: the warning with its reason and due date, overdue in red past it, and "Record notice given" (`received_via`, date); and "No consent: this candidate has no email or phone to sign in with" where it applies.
+4. Playwright E2E (`frontend/e2e/candidate-identity.spec.ts`): create a candidate with only a phone, then one with only a LinkedIn URL, see the undelivered notice and record it as given in person; a create that reuses the phone shows the per-key conflict; edit a candidate to remove its email while a phone remains. In `en-US` and `pt-BR`, Light and Dark. `frontend/e2e/candidate-privacy.spec.ts` no longer requires an email to create a candidate.
+5. The `FEATURE_MAP.md` row `ATS-002 I2` moves to `Active`.
+
+#### I3. Portal sign-in by code and the no-mailbox privacy paths (backend; full gate)
+
+1. `identity_challenges`, `POST /v1/portal/codes`, `POST /v1/portal/codes/verify`, and `GET /v1/portal/capabilities` per §7.3 and ADR 0010 §5: the code's length, lifetime, single use, attempt bound, request limits, and daily send ceiling, on the injectable clock; `CodeChannel` with `UnavailableCodeChannel` (the Community default) and `RecordingCodeChannel` (tests and the local inspector). Two concurrent verifications of one code open at most one session (test).
+2. **No candidate enumeration (B1) for codes:** the same status, headers apart from `Date` and the trace ID, and body shape for an unknown organization, an unknown number, an anonymized candidate's number, a number held in two units, and a pair over its limit; the `202` arrives before a held `RecordingCodeChannel` is released; `verify` answers the same `422 code.invalid` for a wrong code, an expired code, a used code, and a token for an unknown number; `capabilities` answers the same shape for an unknown organization (tests).
+3. The binding of §5.7 for the phone: changing or clearing the phone ends its open challenges and sessions (test); a session opened by a code carries `signed_in_with: phone_code`, its consents store the challenge's message ID as `evidence_message_id`, and a grant through it produces a receipt (test through to the stored receipt).
+4. A session opened by a code can export and erase under the same rules as a link session, including the 15-minute recent sign-in (test).
+5. The delivery rule of §7.12 for the phone: with `phone_sign_in` true, a candidate with only a phone gets the notice and the review request messages by `RecordingCodeChannel` with the portal address and no token; with it false, the outcome is `channel_unavailable`; adding a phone to an `undelivered` candidate once the channel exists sends it.
+6. The operations of §7.11: a recorded request of each kind, with `received_via`, `received_on`, and the identity statement (`422` without it); its `due_at` from `received_on` (a BR candidate's request received 10 days ago is due in 5); completion of `export` and `erasure` through the staff operations with `privacy_request_id`; a staff-recorded withdrawal writes `withdrawn` with `source: staff_recorded` and makes the guard refuse at once; there is no staff route that writes `granted` (test over the OpenAPI document).
+7. **No PII in append-only tables:** the S3 canary test covers the code flow (phone canary) and the recorded requests and withdrawals (canary in the staff summary): none in `privacy_consents` or `audit_logs`, and no code in any log line.
+8. **Proptest, zero cross-tenant access** covers `identity_challenges` and the new operations; a code session of one organization cannot read another's candidate.
+9. The `FEATURE_MAP.md` row `ATS-002 I3` moves to `Active`.
+
+#### I4. Portal code sign-in pages and staff recording forms (frontend)
+
+1. `/privacy/{organization_slug}` offers "Email me a link" and, only when `phone_sign_in` is true, "Text me a code"; the code page takes 6 digits, shows one translated message for every failure, and signs in; without `phone_sign_in`, the page tells a person without an email how to reach the organization.
+2. The portal home shows the candidate's email or phone, whichever exist, and never an empty email.
+3. On the staff candidate page, users with `privacy.manage` record a request (kind, how it arrived, date, the identity statement as a required checkbox) and a consent withdrawal; recorded requests appear in the register with "Recorded by staff" and how they arrived.
+4. Playwright E2E (`frontend/e2e/privacy-portal-phone.spec.ts`), the code read from the `RecordingCodeChannel` inspector: a phone-only candidate requests a code, signs in, grants `ai_scoring`, sees the receipt, withdraws it, downloads the export; a wrong code shows the generic message. And (`frontend/e2e/privacy-recorded-requests.spec.ts`): a recruiter creates a candidate with only a LinkedIn URL, an admin records an erasure request received by phone call, sees it with its due date in the register, and completes it. In `en-US` and `pt-BR`, Light and Dark.
+5. The `FEATURE_MAP.md` row `ATS-002 I4` moves to `Active`.
+
+#### I5. Production code channel (backend; full gate)
+
+1. The `CodeChannel` adapter over the `MessagingChannel` trait of ATS-008: WhatsApp with the approved authentication template where the Country Pack prefers it, else SMS; the message text from a Country Pack template in `en-US` and `pt-BR`; selected when the organization has a messaging account, which sets `phone_sign_in` to true.
+2. Contract tests against the ATS-008 adapter's recorded fixtures; no test needs a provider account. The code appears in no log line or metric label (test).
+3. The `FEATURE_MAP.md` row `ATS-002 I5` moves to `Active`.
+
+**If I5 is not on `main` by 2026-12-31 (ADR 0010 §9).** A candidate without an email can still be created, found, deduplicated, given the notice by a recorded path, and served a request by staff, but cannot sign in to the portal on their own. The fix is then one standalone SMS adapter slice, a spend the Board decides when it is needed.
+
 ## 10. Verification gate
 
 Every slice passes the repository gate (`.claude/skills/verify/SKILL.md`) on its final commit, plus `cargo deny check licenses bans sources`. No new dependency is expected (`sha2` and `hmac` are already in `ats-core`); any that a slice needs goes to the CTO before it lands.
@@ -593,6 +718,11 @@ Gate mode: every slice runs the full gate. A slice without pages still changes `
 | ATS-002 S8 | Privacy portal export, review request, and erasure pages | `frontend/e2e/privacy-portal-rights.spec.ts` | Full (UI) |
 | ATS-002 S9 | Staff candidate and privacy pages, candidate PII masking in the browser | `frontend/e2e/candidate-privacy.spec.ts`, `frontend/e2e/candidate-masking.spec.ts` | Full (UI) |
 | ATS-002 S10 | Compliance export packs (EE) | Community and Enterprise test runs (export packs against committed expected documents) | Full (existing E2E suite) |
+| ATS-002 I1 | Candidate identity keys: email optional, phone, person tax ID digest, and LinkedIn URL as unique keys per unit, `409 candidate-key-held` per key, anonymized by `anonymized_at` only, the privacy notice outcome without an email | `cargo test -p ats-core -p ats-api` (identity normalizer proptests, per-key conflicts, null-email readers, notice outcome with Mailpit, PII canary, cross-tenant proptest) | Full (existing E2E suite) |
+| ATS-002 I2 | Candidate create dialog and pages without an email, the undelivered privacy notice and its record | `frontend/e2e/candidate-identity.spec.ts` | Full (UI) |
+| ATS-002 I3 | Portal sign-in by one-time phone code, phone delivery of candidate messages, staff-recorded privacy requests and withdrawals | `cargo test -p ats-core -p ats-api` (code sign-in, no enumeration, key binding, recorded requests, no-PII canary, cross-tenant proptest) | Full (existing E2E suite) |
+| ATS-002 I4 | Portal code sign-in pages and the staff forms for recorded requests and withdrawals | `frontend/e2e/privacy-portal-phone.spec.ts`, `frontend/e2e/privacy-recorded-requests.spec.ts` | Full (UI) |
+| ATS-002 I5 | Production code channel over the messaging channels (WhatsApp, else SMS) | `cargo test -p ats-core` (code channel contract fixtures) | Full (existing E2E suite) |
 
 ## 11. Decisions
 
@@ -630,6 +760,18 @@ ADR 0004 (`docs/adr/0004-consent-erasure-and-ai-audit.md`, merged on `main` on 2
 | A7 | The retention sweeper. | One `privacy.sweep_organization` job per organization with due work; batches of 100 with `FOR UPDATE SKIP LOCKED` selected by state, each committed on its own; the same erasure function as a request; re-enqueues stale outbox rows (§7.8). | S7 |
 | A8 | The compliance export seam. | A `ComplianceExporter` trait in `Extensions`; the route and its permission in `ats-api`; data from public `ats-core` `privacy::reports::*`; the Enterprise side only assembles the document (§7.9). | S10 |
 
+### 11.2a Answered by ADR 0010 (revision 7)
+
+ADR 0010 answers the identity questions of the Board's owner requirement of 2026-12-05; this spec follows it. ADR 0010 amends ADR 0004 §6 (sign-in and evidence by email only).
+
+| Question | Answer | Where |
+| :--- | :--- | :--- |
+| What identifies a candidate | A name and at least one of email, phone, person tax ID, LinkedIn profile URL; each normalized and unique per unit among non-anonymized candidates; anonymized is `anonymized_at` only (ADR 0010 §1 to §3). | §5.1, §7.1, I1 |
+| What proves control | The email link or the one-time phone code; a tax ID and a profile URL never (ADR 0010 §4, §5). | §7.3, I3 |
+| Portal sign-in without a mailbox | `POST /v1/portal/codes` and `/verify`, only where the organization has a code channel (ADR 0010 §5). | §7.3, I3, I4, I5 |
+| Proof bound to its key | Links, codes, and sessions end when their key changes (ADR 0010 §6). | §5.7, I1, I3 |
+| Privacy without an email | The notice by another channel or a visible, recorded outcome; no staff-recorded grant; staff-recorded withdrawals and requests with an identity statement (ADR 0010 §7). | §7.11, §7.12, I1, I3 |
+
 ### 11.3 Made in this spec (product)
 
 | ID | Decision |
@@ -643,6 +785,10 @@ ADR 0004 (`docs/adr/0004-consent-erasure-and-ai-audit.md`, merged on `main` on 2
 | P7 | The portal shows that an AI evaluation happened and offers a human review; the evaluation's criteria, weights, and scores are in the export (right of access). The criteria summary per job stays in ATS-006. |
 | P8 | A candidate-created review request never changes a hiring outcome automatically. |
 | P9 | Portal links last 24 hours and are single-use; portal sessions last 2 hours with a 30-minute idle timeout; erasure needs a session created in the last 15 minutes. |
+| P10 | The privacy notice owed on staff, API, and import creation is due 30 days after creation in every pack (GDPR Art. 14(3)(a)), and an undelivered notice stays visible as overdue until staff record it. |
+| P11 | Every candidate message of this epic goes by email, else by a phone message with the portal address where the organization has a code channel, else records a visible outcome. A key added later delivers a pending notice once. |
+| P12 | `GET /v1/portal/capabilities` answers `phone_sign_in: false` for an unknown organization, with the same shape, so it reveals no more than the link request. |
+| P13 | Recording a request or a withdrawal on a candidate's behalf needs `privacy.manage`, as erasure does; recording that a notice was given needs `candidates.manage`, because recruiters create candidates. |
 
 ### 11.4 Assumptions about ATS-001 contracts not yet on `main`
 
@@ -651,6 +797,15 @@ ADR 0004 (`docs/adr/0004-consent-erasure-and-ai-audit.md`, merged on `main` on 2
 | The fragment-token page pattern (`#token=…`) on public pages | ATS-001 S7 |
 | `PiiMasker` in `Extensions`, the `client_reviewer` role, and the edition parity transcript runner | ATS-001 S10 |
 | Organization-wide admin API keys, which this epic excludes from `privacy.manage` | ATS-001 S8a |
+
+Revision 7 relies on contracts not yet on `main`:
+
+| Contract | Delivered by |
+| :--- | :--- |
+| ADR 0010, its key normalizers, `IDENTITY_DIGEST_KEY`, the challenge design, and the proof binding | ADR 0010 (PR #88), then I1 and I3 |
+| The erasure provider and the PII canary proptest that I1 extends | ATS-002 S7 (PR #70) |
+| The binding of portal links and sessions to the email, which I1 generalizes | The follow-up slice the CTO names (ADR 0010 §9) |
+| The `MessagingChannel` trait, messaging accounts, and a WhatsApp or SMS adapter | ATS-008 S1a and its adapter slice (PR #75) |
 
 Already on `main`: `AuthContext`, sessions, `TenantTx` and `SystemTx`, forced row-level security and its schema test (ATS-001 S1); the Country Pack engine and `GET /v1/countries` (ATS-001 S3); `BusinessUnitScope`, the role matrix with `candidates.read`, `candidates.manage`, `candidates.pii.read`, API key grants, `PATCH /v1/business-units/{id}`, and the cross-tenant proptest harness (ATS-001 S4); the business unit switcher, settings navigation by permission, and the `403` page (ATS-001 S5); public unsafe routes with tokens in the request body, `Origin` checks on them, per-address and per-IP email throttling, the response-after-lookup pattern of password reset, and `EmailSender` use with an idempotency key (ATS-001 S6); `EmailSender` with the Mailpit harness, `ObjectStore::delete_permanently`, and the LLM gateway with the fake provider (ATS-000).
 
@@ -674,8 +829,14 @@ Added to `GLOSSARY.md` by S1, in a new "Privacy and AI audit" section.
 - **Hash chain**: the link from each AI audit row to the previous one of its organization by hash, so a changed, removed, or inserted row is detectable.
 - **Candidate data provider**: a module's registered export and erase functions for the tables where it stores candidate data.
 - **Compliance audit trail (`audit_logs`)**: the append-only record of privacy-relevant actions by staff, candidates, and the system.
-- **Privacy portal**: the candidate's self-service pages at `/privacy/{organization_slug}`, reached by magic link.
+- **Privacy portal**: the candidate's self-service pages at `/privacy/{organization_slug}`, reached by magic link or by one-time code.
 - **Magic link**: a single-use, 24-hour email link that opens a portal session for one candidate.
+- **Identity key**: one of a candidate's email, phone, person tax ID, or LinkedIn profile URL; a live candidate has at least one, and each is unique per business unit among non-anonymized candidates.
+- **Proof of control**: evidence that a person controls an identity key: the magic link for an email, the one-time code for a phone. Only a proven key opens the portal.
+- **One-time code**: a single-use, 10-minute, 6-digit code sent to a candidate's phone that opens a portal session or confirms a submission.
+- **Code channel**: the organization's messaging account that sends one-time codes and phone messages; without it, phone sign-in is unavailable.
+- **Privacy notice outcome**: whether the notice owed on staff, API, or import creation was sent (by email or phone), not delivered (no address, or no code channel), or recorded as given another way.
+- **Recorded request**: a data subject request that reached staff outside the portal, recorded with how it arrived and a statement that the person's identity was checked.
 - **Portal session**: a candidate's sign-in to the privacy portal, separate from staff sessions.
 - **Privacy request**: an export, erasure, human review, or dispute request, with a due date from the effective profile.
 - **Human review request**: a candidate's request that a person review an AI evaluation about them.
