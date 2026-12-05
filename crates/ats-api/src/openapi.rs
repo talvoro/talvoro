@@ -26,7 +26,7 @@ use crate::error::{PROBLEM_JSON, ProblemDetails};
 use crate::health;
 use crate::routes::{
     ai_audit_logs, audit_logs, auth, business_units, candidate_exports, candidates, countries,
-    files, invitations, jobs, llm_credentials, organization, password_reset, portal,
+    erasure, files, invitations, jobs, llm_credentials, organization, password_reset, portal,
     privacy_requests, roles, users,
 };
 
@@ -133,6 +133,8 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(privacy_requests::resolve_request))
         .routes(routes!(candidate_exports::portal_export))
         .routes(routes!(candidate_exports::staff_export))
+        .routes(routes!(erasure::portal_erasure))
+        .routes(routes!(erasure::staff_erasure))
         .routes(routes!(
             llm_credentials::get_llm_credentials,
             llm_credentials::put_llm_credentials,
