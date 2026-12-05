@@ -488,9 +488,10 @@ async fn only_organizations_with_due_work_get_a_sweep() {
     );
 }
 
-/// AC 6: two sweeps at once, and a sweep that crashes in the middle of a batch followed by a
-/// second one, leave the result of one clean sweep: each candidate anonymized once, with one
-/// request and one `retention.anonymized`.
+/// AC 6: two sweeps at once, a sweep that crashes in the middle of its first batch, and one that
+/// crashes after its first batch committed, each followed by a second sweep, leave the result of
+/// one clean sweep: each candidate anonymized once, with one request and one
+/// `retention.anonymized`, without skipping or repeating work.
 #[tokio::test]
 async fn concurrent_and_crashed_sweeps_leave_the_result_of_one_clean_sweep() {
     let (_db, pool, root) = database().await;
@@ -499,7 +500,7 @@ async fn concurrent_and_crashed_sweeps_leave_the_result_of_one_clean_sweep() {
     // More than one batch of candidates whose retention ended.
     const DUE: usize = 130;
     let mut worlds = Vec::new();
-    for slug in ["clean", "concurrent", "crashed"] {
+    for slug in ["clean", "concurrent", "crashed", "crashed-late"] {
         let world = World::new(&pool, slug, root.clone()).await;
         let mut ids = Vec::new();
         for _ in 0..DUE {
@@ -541,6 +542,30 @@ async fn concurrent_and_crashed_sweeps_leave_the_result_of_one_clean_sweep() {
     assert_eq!(
         sweep_at(crashed, now).await.retention_anonymized,
         DUE as u64
+    );
+
+    // Batches run in ID order: the 121st candidate fails in the second batch, after the first
+    // one committed.
+    let (late, ids) = &worlds[3];
+    let first_batch = sweep::BATCH_SIZE as usize;
+    late.failing.fail_for(ids[first_batch + 20]);
+    assert!(
+        sweep::sweep_organization(&late.erasure, late.org, now)
+            .await
+            .is_err()
+    );
+    for (index, id) in ids.iter().enumerate() {
+        assert_eq!(
+            anonymized_at(late, late.eu, *id).await.is_some(),
+            index < first_batch,
+            "only the committed first batch is done (candidate {index})"
+        );
+    }
+    late.failing.disarm();
+    assert_eq!(
+        sweep_at(late, now).await.retention_anonymized,
+        (DUE - first_batch) as u64,
+        "the second sweep does only the rest"
     );
 
     for (world, ids) in &worlds {

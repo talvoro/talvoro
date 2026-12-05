@@ -874,8 +874,10 @@ export interface paths {
          *     (`409 notice-changed` otherwise); a `talent_pool` grant expires after the pack's talent pool
          *     validity. Granting a purpose that is already active under the same notice changes nothing and
          *     returns the existing receipt. `withdraw` takes effect at once; withdrawing a purpose that is
-         *     not active changes nothing. Only the candidate can do this: no staff route writes consent.
-         *     The request must carry `Origin` equal to the public origin.
+         *     not active changes nothing. While the candidate's erasure is scheduled behind a legal hold, a
+         *     grant is refused (`409 erasure-scheduled`) and a withdrawal still works. Only the candidate
+         *     can do this: no staff route writes consent. The request must carry `Origin` equal to the
+         *     public origin.
          */
         put: operations["putPortalConsent"];
         post?: never;
@@ -5931,7 +5933,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Notice Changed: the grant names a notice version or hash that is not the current one. */
+            /** @description Notice Changed: the grant names a notice version or hash that is not the current one. Erasure Scheduled: a grant while the candidate's erasure is scheduled behind a legal hold. */
             409: {
                 headers: {
                     [name: string]: unknown;

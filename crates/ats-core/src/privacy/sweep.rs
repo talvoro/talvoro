@@ -1,7 +1,8 @@
 //! The retention sweeper (consent and privacy spec §7.8; ADR 0004 §7).
 //!
 //! [`organizations_due`] is the one system-scope read: it lists the organizations with due work.
-//! [`sweep_organization`] then works inside one organization, under row-level security, in four
+//! It spans every organization by design (ADR 0004 §7), so it lives here, outside `repo/` and its
+//! tenant-scoped query tests, and returns organization IDs only. [`sweep_organization`] then works inside one organization, under row-level security, in four
 //! steps. Each step locks at most [`BATCH_SIZE`] candidates per transaction, selected by state
 //! with `FOR UPDATE SKIP LOCKED`, and repeats until a batch comes back empty. Finished work no
 //! longer matches, so a second run changes nothing, two runs split the work, and a run that

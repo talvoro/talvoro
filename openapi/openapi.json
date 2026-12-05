@@ -8121,7 +8121,7 @@
     },
     "/v1/portal/consents/{purpose}": {
       "put": {
-        "description": "`grant` records the purpose's notice the candidate saw, which must be the current one\n(`409 notice-changed` otherwise); a `talent_pool` grant expires after the pack's talent pool\nvalidity. Granting a purpose that is already active under the same notice changes nothing and\nreturns the existing receipt. `withdraw` takes effect at once; withdrawing a purpose that is\nnot active changes nothing. Only the candidate can do this: no staff route writes consent.\nThe request must carry `Origin` equal to the public origin.",
+        "description": "`grant` records the purpose's notice the candidate saw, which must be the current one\n(`409 notice-changed` otherwise); a `talent_pool` grant expires after the pack's talent pool\nvalidity. Granting a purpose that is already active under the same notice changes nothing and\nreturns the existing receipt. `withdraw` takes effect at once; withdrawing a purpose that is\nnot active changes nothing. While the candidate's erasure is scheduled behind a legal hold, a\ngrant is refused (`409 erasure-scheduled`) and a withdrawal still works. Only the candidate\ncan do this: no staff route writes consent. The request must carry `Origin` equal to the\npublic origin.",
         "operationId": "putPortalConsent",
         "parameters": [
           {
@@ -8193,7 +8193,7 @@
                 }
               }
             },
-            "description": "Notice Changed: the grant names a notice version or hash that is not the current one."
+            "description": "Notice Changed: the grant names a notice version or hash that is not the current one. Erasure Scheduled: a grant while the candidate's erasure is scheduled behind a legal hold."
           },
           "410": {
             "content": {

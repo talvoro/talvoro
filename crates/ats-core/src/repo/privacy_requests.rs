@@ -255,6 +255,26 @@ pub(crate) async fn erasure_request(
         .transpose()
 }
 
+/// Whether the candidate's erasure is `scheduled`: a legal hold delays it, and until it runs the
+/// candidate can grant no consent and no AI processing happens (consent and privacy spec §7.6).
+/// The caller holds the candidate's row, so a scheduling erasure cannot slip in between.
+pub(crate) async fn erasure_scheduled(
+    tx: &mut TenantTx,
+    unit: BusinessUnitId,
+    candidate: CandidateId,
+) -> Result<bool, DbError> {
+    const SCHEDULED: &str = "SELECT EXISTS (
+        SELECT 1 FROM privacy_requests
+        WHERE /*tenant*/organization_id = $1 AND business_unit_id = $2 AND candidate_id = $3
+          AND kind = 'erasure' AND status = 'scheduled')";
+    Ok(sqlx::query_scalar(&tenant_sql(SCHEDULED))
+        .bind(tx.organization_id().as_uuid())
+        .bind(unit.as_uuid())
+        .bind(candidate.as_uuid())
+        .fetch_one(tx.conn())
+        .await?)
+}
+
 /// Marks a scheduled erasure completed at `now`. The caller holds the candidate's row.
 pub(crate) async fn complete_erasure(
     tx: &mut TenantTx,

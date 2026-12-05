@@ -273,6 +273,100 @@ async fn a_staff_erasure_needs_privacy_manage_and_waits_for_a_legal_hold() {
     );
 }
 
+/// Spec §7.6: under a legal hold no AI processing happens. While the candidate's erasure is
+/// `scheduled`, the portal refuses a grant (`409 erasure-scheduled`), the consent guard refuses
+/// even a grant that reached the ledger, and a withdrawal still works.
+#[tokio::test]
+async fn a_scheduled_erasure_refuses_new_consent_and_ai_processing() {
+    let app = AuthApp::new().await;
+    let org = org(&app, "erase-hold-consent").await;
+    let id = candidate(
+        &app,
+        &org,
+        json!({ "full_name": "Hal Hold", "email": "hal.hold@example.com", "country_code": "US" }),
+    )
+    .await;
+    let session = portal_session(&app, &org, id).await;
+    let me = portal_call(&app.router, "GET", "/v1/portal/me", &session, None).await;
+    assert_eq!(me.status, 200, "{}", me.text);
+    let notice = me.json()["notices"]["ai_scoring"].clone();
+    let decide = |action: &'static str| {
+        let session = session.clone();
+        let notice = notice.clone();
+        let router = app.router.clone();
+        async move {
+            portal_call(
+                &router,
+                "PUT",
+                "/v1/portal/consents/ai_scoring",
+                &session,
+                Some(json!({
+                    "action": action,
+                    "notice_version": notice["version"],
+                    "notice_sha256": notice["sha256"],
+                })),
+            )
+            .await
+        }
+    };
+    let granted = decide("grant").await;
+    assert_eq!(granted.status, 200, "{}", granted.text);
+
+    let erased = portal_call(
+        &app.router,
+        "POST",
+        "/v1/portal/erasure",
+        &session,
+        Some(json!({ "confirm": true })),
+    )
+    .await;
+    assert_eq!(erased.status, 200, "{}", erased.text);
+    assert_eq!(erased.json()["status"], "scheduled");
+
+    // The same session cannot grant again while the erasure waits for the hold.
+    assert_problem(&decide("grant").await, 409, "erasure-scheduled");
+    let record = get_candidate(&app, &org, id).await;
+    assert_eq!(record["consents"]["ai_scoring"]["status"], "withdrawn");
+    assert_eq!(audit_actions(&app, &org, "consent.granted").await.len(), 1);
+
+    // A grant that reaches the ledger anyway gives the guard no consent: no AI call is made.
+    append_consent(
+        &app.pool,
+        org.id,
+        org.unit,
+        id,
+        Purpose::AiScoring,
+        ConsentAction::Granted,
+        1,
+        None,
+        app.clock.now(),
+    )
+    .await;
+    let fake = Arc::new(FakeProvider::new());
+    let feature = ScoringFeature::new(
+        app.pool.clone(),
+        ai_feature::fake_gateway(fake.clone(), app.clock.clone()),
+        app.clock.clone(),
+    );
+    assert!(matches!(
+        feature
+            .score(org.id, org.unit, id, Actor::System)
+            .await
+            .unwrap(),
+        ScoreOutcome::Skipped
+    ));
+    assert!(fake.requests().is_empty(), "no LLM call under a legal hold");
+
+    // Withdrawing that grant still works.
+    let withdrawn = decide("withdraw").await;
+    assert_eq!(withdrawn.status, 200, "{}", withdrawn.text);
+    assert_eq!(withdrawn.json()["status"], "withdrawn");
+    assert_eq!(
+        get_candidate(&app, &org, id).await["consents"]["ai_scoring"]["status"],
+        "withdrawn"
+    );
+}
+
 /// AC 7: `retention_days` stays inside the unit's bounds (`422` outside them), recomputes the
 /// retention date of the unit's candidates within each one's effective bounds, and writes
 /// `business_unit.retention_changed`.
