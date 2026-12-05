@@ -195,6 +195,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Calibration criterion**: an inferred criterion that was submitted with its weight and approved by a second person.
 - **Calibration submission**: the selection, weights, and share a user submits for approval; a different user with `jobs.approve` approves or rejects exactly that submission.
 - **Calibration share**: the part of the target weight that calibration criteria carry against the job's own criteria.
+- **Effective share**: the part of the target weight the calibration criteria really carry after weight normalization; it can be lower than the calibration share when the job has many criteria of its own.
 - **Target criteria**: the criteria the match score uses: the job's own and its approved calibration criteria. With their embeddings they form the job's **target vector**.
 - **Calibration version**: a counter on the job that changes on every approval or removal of a calibration; it invalidates the job's explanations.
 - **Ranking diff**: the job's ranking just before an approval compared with the ranking after the re-score.
