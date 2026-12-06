@@ -122,25 +122,22 @@ releases. Drain in-flight work or stop it with its database work rolled back and
 unacknowledged jobs retained for retry. Runner ingress in maintenance returns the retry
 response specified in ATS-011 §7.5.
 
-For an emergency pause, use the interruption procedure in ATS-011 §7.6. Quiesce
-scoring and progression for open attempts at the durable pause boundary. After the
-privilege checks pass, prepare serving ingress and API replicas, commit opening the
-shared reads and saves gate with a new serving generation, and confirm both paths
-through serving ingress for that generation. Take a database timestamp immediately
-before each probe dispatch. Each confirmation is valid for less than five seconds
-from dispatch, checked using database time and the same controller's monotonic
-clock. A delayed response cannot extend that window. Serialize route changes and
-controller generation changes with release under the maintenance fence. Use the
-durable transition as the release boundary. Keep starts and scoring paused unless
-the release authority can establish that both confirmations were still fresh at that
-transition for the current serving generation. A pre-commit check or a transaction
-timeout does not establish this guarantee. Missing, expired, or failed evidence,
-unavailable clocks, a controller restart, a closed path, or uncertain commit timing
-leaves the generation ineligible. Fence out unfinished work and reopen with a new
-generation before probing both paths again. Every scoring
-path checks the boundary and cancels an interrupted attempt whose editing deadline
-was reached by that time, even if the receipt grace period is still open. A replica
-restart cannot authorize resumption or move a recorded boundary. Keep the overdue
+For an emergency pause, use the interruption procedure in ATS-011 §7.6. Close
+the durable assessment gate under the exclusive fence. If the outage prevents that
+write, keep runner ingress and scoring consumers stopped during recovery until the
+closed gate is confirmed. Record the incident identifier. Cancel all remaining
+started attempts through tenant-scoped cancellation, without scoring them. Preserve
+terminal results. Keep runner requests and signing-dependent work paused through
+the privilege checks below.
+
+Restore and validate the serving routes while maintenance mode still controls
+traffic. The deployment operator then explicitly opens the recorded incident. The
+database checks its identity and the absence of started attempts under the exclusive
+fence in the opening transaction. A restart leaves an incident closed until that
+operation commits. If the result is uncertain, read back the durable state before
+lifting maintenance mode. A request for an older incident cannot open a newer
+one. Resume ingress and consumers only after the checks pass and the gate reads
+open. Keep the overdue
 monitor and its independent stale-sample alert running throughout maintenance.
 Verify that the alert expires health during database unavailability without another
 database read.

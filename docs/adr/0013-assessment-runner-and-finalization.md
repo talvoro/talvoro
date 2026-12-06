@@ -54,32 +54,33 @@ Before either request takes the signing-generation lock, pause an already regist
 
 Planned maintenance closes the durable database start gate exclusively before counting
 started attempts. An admitted start holds the shared fence through transaction completion.
-Existing attempts keep access to runner and finalization paths during the drain. An
-emergency pause records a durable boundary shared by all replicas and finalization paths.
-Open runner reads and saves under one durable serving generation. Confirm both paths
-through serving ingress for that generation. Each confirmation expires five seconds
-after its probe is dispatched. Record database time immediately before dispatch and
-cap the elapsed time with the same controller's monotonic clock. A delayed result
-cannot extend the deadline, and a restarted controller cannot reuse confirmations.
-Serialize route changes, controller generation changes, and release under the
-maintenance fence. The authority that commits release must enforce the serving
-generation and both probe deadlines through the durable transition. The release
-boundary is the database-time instant of that transition. A successful check before
-commit is insufficient. A transaction or statement timeout also does not establish
-when a commit became durable. Keep starts and scoring fenced unless the release
-mechanism can establish that it committed within both database-time and monotonic
-bounds for the current generation. Closure, failure, missing or expired evidence,
-an unavailable clock, a controller restart, or an uncertain commit leaves the
-generation ineligible for release. Fence out any unfinished work for that generation.
-Reopen with a new generation and probe both paths again. A valid committed release
-is immutable.
-While fenced, a late save
-returns the maintenance 503 with Retry-After and writes neither answers nor results.
-A timely save can commit through the open save path under the usual checks. Each scoring path must cancel an interrupted attempt whose
-editing deadline is at or before that boundary, including during receipt grace. A
-reconciliation pass may cancel the same attempts under the guarded locks. Preserve
-results committed before the pause and original deadlines for attempts that still had
-editing time at release. A separate operational monitor checks overdue work even while
+Existing attempts keep access to runner and finalization paths during the drain.
+
+Emergency maintenance uses a durable closed gate with a unique incident identifier.
+Runner writes and every scoring path take the shared maintenance fence before tenant
+row locks and hold it through transaction completion. The operator closes the gate under
+the exclusive fence before an emergency service interruption. For an unplanned outage,
+keep ingress and scoring consumers stopped on recovery until the gate is confirmed
+closed. Once closed, the gate allows cancellation and denies runner writes and scoring
+on every replica. Results committed before closure remain valid.
+
+Cancel every attempt still started at closure, including attempts with editing time
+left. Cancel under the shared fence and the normal guarded locks, checking the closed
+incident identifier before acting.
+Use the existing cancellation transaction with reason `maintenance_interrupted`.
+An authorized staff member can issue a fresh invitation. Recovery never scores
+partial answers from the incident.
+
+After cancellation and the deployment checks, the operator explicitly reopens the
+current incident under the exclusive fence. The reopening transaction takes the exclusive fence at READ COMMITTED, then
+checks the incident identifier and verifies there are no started attempts across
+organizations in a statement started after acquiring the fence. With starts fenced, no attempt can enter that
+set between verification and commit. Run cancellation in tenant-scoped transactions,
+and use a deployment-only existence check that returns a boolean without candidate
+data to the operator. If the commit outcome is unknown, read the durable gate before
+taking further action and keep service paused while it cannot be read. A controller
+restart never opens the gate. A stale request from an earlier incident cannot reopen
+a newer one. Once reopened, only newly started attempts can reach scoring. A separate operational monitor checks overdue work even while
 all finalization jobs and sweeps are stopped. Its aggregate carries the database time
 of observation. Publish only fresh, increasing observations from successful reads. Report unknown
 freshness if the evaluator cannot read database time. Keep a watchdog that expires
