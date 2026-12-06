@@ -109,10 +109,12 @@ Create or replace registry routines and apply their restrictive grants in the sa
 transaction. No committed definition may grant rotation to a runtime role.
 
 For a planned upgrade, reject new starts across all replicas with the maintenance retry
-response. Keep saves, submits, status reads, and finalization available for existing
-attempts, including untimed ones. Wait until all started attempts have reached a terminal
-state and their admitted writes have finished. Defer the planned upgrade if the drain
-cannot finish in the maintenance window.
+response. Close the durable start gate under the exclusive database fence described in
+ATS-011 §7.6 before counting active attempts. The fence waits for previously admitted
+starts to commit or roll back. Keep saves, submits, status reads, and finalization
+available for existing attempts, including untimed ones. Wait until all started attempts
+have reached a terminal state and their admitted writes have finished. If the drain cannot
+finish in the maintenance window, defer the upgrade and reopen the gate under the fence.
 
 Before changing the schema or reapplying grants, pause runner requests, invitation
 issuance, and every signing-dependent worker across all replicas, including previous
@@ -122,8 +124,11 @@ response specified in ATS-011 §7.5.
 
 For an emergency pause, use the interruption procedure in ATS-011 §7.6. Quiesce
 scoring and progression for open attempts at the pause boundary. Record the pause
-durably and finish cancelling interrupted attempts before resuming runner traffic or
-finalization. Restarting or replacing a replica cannot authorize resumption.
+durably and finish cancelling interrupted attempts whose editing deadline has been
+reached before resuming runner traffic or finalization. An attempt in its receipt grace
+period also requires cancellation. Restarting or replacing a replica cannot authorize
+resumption. Keep the overdue monitor and its independent stale-sample alert running
+throughout maintenance.
 
 After fresh setup and each upgrade, compare effective privileges with an allowlist for
 every deployed API and worker identity. Enumerate the registry schema's routines by
