@@ -284,4 +284,5 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Profile consistency check**: the comparison of interview statements with the application's parsed resume, field by field, logging each exact mismatch.
 - **Network country**: the country inferred from the network used for a Fast Apply submission.
 - **Identity verifier**: the pluggable adapter of a regional identity verification provider, chosen per Country Pack and used only when the candidate opts in.
+- **Mailbox revision**: the per-candidate version of the normalized email address. Changing, clearing, or restoring the address advances the revision and invalidates unfinished identity verifications bound to the previous revision.
 - **Zero auto-rejection**: the guarantee, proven by a source test and a property test, that no integrity signal, review, or verification ever changes an application's stage.
