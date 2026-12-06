@@ -51,6 +51,11 @@ SELECT id FROM organizations
 WHERE /*tenant*/id = $1
 FOR NO KEY UPDATE";
 
+const KEY_SHARE: &str = "\
+SELECT id FROM organizations
+WHERE /*tenant*/id = $1
+FOR KEY SHARE";
+
 /// Renames the transaction's organization. `name` is already validated. Returns whether it
 /// changed.
 pub async fn rename(tx: &mut TenantTx, name: &str) -> Result<bool, DbError> {
@@ -74,4 +79,20 @@ pub async fn lock(tx: &mut TenantTx) -> Result<(), DbError> {
         .fetch_optional(tx.conn())
         .await?;
     Ok(())
+}
+
+/// Locks the transaction's organization row `FOR KEY SHARE` until the transaction ends, and
+/// returns whether the organization exists.
+///
+/// This is the lock that inserting a row which references the organization takes anyway. A
+/// transaction that will lock one of the organization's rows and then insert such a row takes
+/// it first, so it waits for a [`lock`] holder (which goes on to update those rows) instead of
+/// holding a row that holder needs: the organization row comes before its users' rows.
+pub async fn key_share(tx: &mut TenantTx) -> Result<bool, DbError> {
+    let organization_id = tx.organization_id();
+    let row = sqlx::query(&tenant_sql(KEY_SHARE))
+        .bind(organization_id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await?;
+    Ok(row.is_some())
 }
