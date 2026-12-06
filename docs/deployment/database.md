@@ -10,10 +10,11 @@ records), and decision B5 of the consent and privacy spec (`docs/specs/consent-p
    superuser and does not have `BYPASSRLS` (ADR 0003). The API checks this at startup and refuses
    to start otherwise, unless `DATABASE_ALLOW_RLS_BYPASS=true` is set, in which case it logs a
    warning on every start. Production and staging leave that variable unset.
-2. **In production, the API does not own the tables.** A production deployment uses two roles:
+2. **In production, the API does not own the tables.** A production deployment uses these two application roles:
    - an **owner role** (below, `talvoro_owner`) that owns the schema and runs the migrations;
    - an **API role** (below, `talvoro_api`) that the API and the job workers connect as. It
      owns nothing and holds only `SELECT` and `INSERT` on the append-only tables.
+   Deployments that enable the assessment runner also need the registry roles described below.
 3. **The append-only tables accept `INSERT` and `SELECT` only.** They are:
    - `privacy_consents`, the consent ledger;
    - `audit_logs`, the compliance audit trail;
@@ -75,7 +76,7 @@ After the migrations, and again after any upgrade, run these statements as `talv
 are idempotent:
 
 ```sql
--- Every table: read and write for the API.
+-- Application tables in public: read and write for the API.
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO talvoro_api;
 
 -- The append-only tables: SELECT and INSERT only.
@@ -93,6 +94,24 @@ TALVORO_MIGRATE_ON_START=false
 Erasure and the retention sweeper (consent and privacy spec §7.6, §7.8) only insert into the
 append-only tables: they write `withdrawn` and `expired` consent rows and audit rows, and never
 change or delete one. They need no privilege beyond the ones above.
+
+### Assessment signing registry
+
+When the assessment runner is enabled, provision the signing registry as specified in
+[ADR 0013 §A1](../adr/0013-assessment-runner-and-finalization.md#a1-a-credential-for-one-submission).
+Keep its tables and routines in their own non-public schema, owned by a dedicated non-login
+role. The bulk and default grants above apply to `public` only. Never extend them to the
+registry schema. Revoke public privileges on that schema and its objects, including default
+public execution on registry routines. Grant schema usage and execution of the fixed
+lock-and-read routine to the API and worker roles. Reserve rotation for the operator maintenance
+role. Runtime roles cannot inherit or assume either the owner or maintenance role.
+
+After fresh setup and after each upgrade, apply the application grants above and check
+effective privileges using the deployed API and worker identities. Confirm that they can
+call the lock-and-read routine but cannot write registry tables, create registry objects,
+execute rotation, or assume either privileged role. Check that the designated operator
+can rotate. To enable the runner on a single-role installation, first configure separate
+runtime, registry owner, and maintenance roles.
 
 ## Connections
 
