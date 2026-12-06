@@ -142,8 +142,9 @@ For an emergency pause, use the interruption procedure in ATS-011 §7.6. Close
 the durable assessment gate under the exclusive fence. If the outage prevents that
 write, keep runner ingress and scoring consumers stopped during recovery until the
 closed gate is confirmed. Record the incident identifier. Cancel all remaining
-started attempts through tenant-scoped cancellation, without scoring them. Preserve
-terminal results. Keep runner requests and signing-dependent work paused through
+started attempts through tenant-scoped cancellation, without scoring them. Revoke
+runner access immediately. Answers protected by a legal hold stay stored until
+normal scheduled erasure. Preserve terminal results. Keep runner requests and signing-dependent work paused through
 the privilege checks below.
 
 Restore and validate the serving routes while maintenance mode still controls
