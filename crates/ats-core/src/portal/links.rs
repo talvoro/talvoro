@@ -286,7 +286,7 @@ pub async fn redeem(
     clock: &dyn Clock,
     trace_id: Option<TraceId>,
 ) -> Result<Redeemed, RedeemError> {
-    let mut tx = SystemTx::begin(pool).await?;
+    let mut tx = SystemTx::begin_read_committed(pool).await?;
     let token_sha256 = token.hash();
     let candidate = sqlx::query(LOCK_CANDIDATE)
         .bind(&token_sha256[..])

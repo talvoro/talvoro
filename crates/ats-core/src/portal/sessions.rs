@@ -62,7 +62,7 @@ pub async fn authenticate(
     token: &SessionToken,
     clock: &dyn Clock,
 ) -> Result<Option<PortalPrincipal>, DbError> {
-    let mut tx = SystemTx::begin(pool).await?;
+    let mut tx = SystemTx::begin_read_committed(pool).await?;
     let token_sha256 = token.hash();
     let Some(candidate) = sqlx::query(LOCK_CANDIDATE)
         .bind(&token_sha256[..])

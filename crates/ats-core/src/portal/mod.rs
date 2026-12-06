@@ -109,7 +109,7 @@ impl PortalPrincipal {
         access: PortalAccess,
         clock: &dyn Clock,
     ) -> Result<Option<TenantTx>, DbError> {
-        let mut tx = TenantTx::begin(pool, self.scope()).await?;
+        let mut tx = TenantTx::begin_read_committed(pool, self.scope()).await?;
         if !crate::repo::portal::session_is_current(&mut tx, self, access, clock).await? {
             return Ok(None);
         }

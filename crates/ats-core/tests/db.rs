@@ -214,6 +214,100 @@ async fn migrating_existing_portal_credentials_revokes_them_and_accepts_new_link
 }
 
 #[tokio::test]
+async fn guarded_portal_operations_use_read_committed_with_a_repeatable_read_role_default() {
+    use ats_core::ai::clock::ManualClock;
+    use ats_core::ids::UserId;
+    use ats_core::{portal, repo, testing};
+
+    let test_db = TestDatabase::create().await;
+    let pool = db::connect(&test_db.settings()).await.unwrap();
+    db::migrate(&pool).await.unwrap();
+
+    // Limit the role setting to this test's database. It takes effect on new connections.
+    let set_role_default: String = sqlx::query_scalar(
+        "SELECT format('ALTER ROLE CURRENT_USER IN DATABASE %I
+                        SET default_transaction_isolation TO %L',
+                       current_database(), 'repeatable read')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(&set_role_default).execute(&pool).await.unwrap();
+
+    // Assert isolation from inside the transactions that the public portal operations open.
+    sqlx::raw_sql(
+        "CREATE FUNCTION assert_portal_read_committed() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF current_setting('transaction_isolation') <> 'read committed' THEN
+                 RAISE EXCEPTION 'expected read committed, got %',
+                     current_setting('transaction_isolation');
+             END IF;
+             IF TG_OP = 'DELETE' THEN
+                 RETURN OLD;
+             END IF;
+             RETURN NEW;
+         END;
+         $$;
+         CREATE TRIGGER portal_link_isolation BEFORE UPDATE ON portal_links
+             FOR EACH ROW EXECUTE FUNCTION assert_portal_read_committed();
+         CREATE TRIGGER portal_session_isolation BEFORE UPDATE OR DELETE ON portal_sessions
+             FOR EACH ROW EXECUTE FUNCTION assert_portal_read_committed();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let pool = db::connect(&test_db.settings()).await.unwrap();
+    let default_isolation: String = sqlx::query_scalar("SHOW default_transaction_isolation")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(default_isolation, "repeatable read");
+
+    let now = "2026-12-12T10:00:00Z".parse().unwrap();
+    let (org, unit) = testing::create_organization(&pool, "portal-isolation").await;
+    let candidate = testing::insert_candidate(
+        &pool,
+        org,
+        unit,
+        UserId::new(),
+        "Ana Example",
+        "ana@example.com",
+        now,
+    )
+    .await;
+    let mut tx = testing::tenant_tx(&pool, org).await;
+    let link = portal::links::create_for_candidate(&mut tx, unit, candidate, now, "example.com")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let clock = ManualClock::new(now);
+    let opened = portal::links::redeem(&pool, &link.token, &clock, None)
+        .await
+        .expect("link redemption runs at read committed");
+    // Move the clock past the extension interval to exercise the session update.
+    clock.advance(portal::EXTEND_INTERVAL + Duration::from_secs(1));
+    let principal = portal::sessions::authenticate(&pool, &opened.token, &clock)
+        .await
+        .expect("session authentication runs at read committed")
+        .expect("the session is current");
+    let mut tx = principal
+        .begin(&pool, portal::PortalAccess::Write, &clock)
+        .await
+        .unwrap()
+        .expect("the guarded transaction opens");
+    assert!(
+        repo::portal::delete_session(&mut tx, unit, candidate, principal.session_id)
+            .await
+            .expect("the guarded transaction runs at read committed")
+    );
+    tx.commit().await.unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn concurrent_runners_both_succeed_and_apply_each_migration_once() {
     let test_db = TestDatabase::create().await;
     let first = db::connect(&test_db.settings())
