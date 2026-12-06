@@ -133,6 +133,10 @@ impl SystemTx {
         Ok(self.tx.commit().await?)
     }
 
+    pub(crate) async fn rollback(self) -> Result<(), DbError> {
+        Ok(self.tx.rollback().await?)
+    }
+
     pub(crate) fn conn(&mut self) -> &mut PgConnection {
         &mut self.tx
     }

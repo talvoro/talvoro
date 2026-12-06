@@ -66,14 +66,35 @@ pub async fn authenticate(
     clock: &dyn Clock,
 ) -> Result<Option<PortalPrincipal>, DbError> {
     let mut tx = SystemTx::begin_read_committed(pool).await?;
+    // With one connection there is no spare slot to reserve for unrelated requests.
+    let lock_timeout = if pool.options().get_max_connections() == 1 {
+        "1ms"
+    } else {
+        "1s"
+    };
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(lock_timeout)
+        .execute(tx.conn())
+        .await?;
     let token_sha256 = token.hash();
-    let Some(candidate) = sqlx::query(LOCK_CANDIDATE)
+    let candidate = sqlx::query(LOCK_CANDIDATE)
         .bind(&token_sha256[..])
         .bind(micros(clock.now()))
         .fetch_optional(tx.conn())
-        .await?
-    else {
-        return Ok(None);
+        .await;
+    let candidate = match candidate {
+        Ok(Some(candidate)) => candidate,
+        Ok(None) => {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        Err(err) => {
+            tx.rollback().await?;
+            if err.as_database_error().and_then(|db| db.code()).as_deref() == Some("55P03") {
+                return Err(DbError::Unavailable(err));
+            }
+            return Err(err.into());
+        }
     };
     let organization_id = OrganizationId::from_uuid(candidate.try_get("organization_id")?);
     let business_unit_id = BusinessUnitId::from_uuid(candidate.try_get("business_unit_id")?);

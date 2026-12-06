@@ -17,6 +17,7 @@ use axum::http::header::{AUTHORIZATION, COOKIE};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue};
 use sqlx::PgPool;
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::app::AppState;
 use crate::error::ApiError;
@@ -62,6 +63,8 @@ pub struct PortalContext {
     pub principal: PortalPrincipal,
     pool: PgPool,
     clock: Arc<dyn Clock>,
+    // Hold admission through the guarded handler transaction as well as authentication.
+    _admission: Arc<OwnedSemaphorePermit>,
 }
 
 impl fmt::Debug for PortalContext {
@@ -109,12 +112,18 @@ pub async fn optional_portal_session(
     let Some(token) = portal_token(headers) else {
         return Ok(None);
     };
+    let admission = state
+        .portal_admission
+        .clone()
+        .try_acquire_owned()
+        .map_err(ApiError::service_unavailable)?;
     let principal =
         portal::sessions::authenticate(&state.pool, &token, state.clock.as_ref()).await?;
     Ok(principal.map(|principal| PortalContext {
         principal,
         pool: state.pool.clone(),
         clock: state.clock.clone(),
+        _admission: Arc::new(admission),
     }))
 }
 
