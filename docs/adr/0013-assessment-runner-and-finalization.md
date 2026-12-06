@@ -77,8 +77,9 @@ transaction (§7.10 of the assessment spec) clears them when policy permits. Rev
 and withhold interrupted answers from assessment reads regardless of retention.
 Both assembled privacy export paths omit interrupted answers and their saved
 timestamp, including for shared invitations without a recipient binding. The
-normal authorization and current-recipient checks still apply to the lifecycle
-metadata included in an export (§7.10).
+export provider checks authorization and current-recipient eligibility before
+projecting any fields. If the recipient digest does not match the current
+address, both exports omit the entire submission (§7.10).
 An authorized staff member can issue a fresh invitation. Recovery never scores
 partial answers from the incident.
 
