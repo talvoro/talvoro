@@ -25,9 +25,13 @@ pub mod throttle;
 use std::time::Duration;
 
 use jiff::Timestamp;
+use sqlx::PgPool;
+
+use crate::ai::Clock;
+use crate::db::DbError;
 
 use crate::ids::{BusinessUnitId, CandidateId, OrganizationId, PortalSessionId};
-use crate::tenancy::TenantScope;
+use crate::tenancy::{TenantScope, TenantTx};
 
 /// How long a magic link works (decision P9).
 pub const LINK_VALIDITY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -72,6 +76,15 @@ pub fn new_message_id(domain: &str) -> String {
     format!("{}@{domain}", uuid::Uuid::new_v4().simple())
 }
 
+/// The candidate lock needed by a portal operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalAccess {
+    /// Shares the candidate lock with other readers.
+    Read,
+    /// Takes the exclusive lock up front so writes never need to upgrade a shared lock.
+    Write,
+}
+
 /// An authenticated portal session: the candidate it belongs to and the scope to open tenant
 /// transactions with. Only this module creates one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +101,21 @@ pub struct PortalPrincipal {
 }
 
 impl PortalPrincipal {
+    /// Opens a tenant transaction if this session is unexpired and proves the current email.
+    /// The candidate stays locked until the operation commits or rolls back.
+    pub async fn begin(
+        &self,
+        pool: &PgPool,
+        access: PortalAccess,
+        clock: &dyn Clock,
+    ) -> Result<Option<TenantTx>, DbError> {
+        let mut tx = TenantTx::begin_read_committed(pool, self.scope()).await?;
+        if !crate::repo::portal::session_is_current(&mut tx, self, access, clock).await? {
+            return Ok(None);
+        }
+        Ok(Some(tx))
+    }
+
     pub fn scope(&self) -> &TenantScope {
         &self.scope
     }

@@ -243,6 +243,16 @@ async fn creating_a_candidate_emails_the_privacy_notice_with_a_working_link() {
 }
 
 #[tokio::test]
+async fn malformed_and_unknown_portal_links_return_invalid_token() {
+    let app = AuthApp::new().await;
+    let unknown = ats_core::auth::link_token::LinkToken::generate();
+    for token in ["malformed", unknown.expose()] {
+        let refused = redeem(&app.router, token).await;
+        common::team::assert_problem(&refused, 400, "invalid-token");
+    }
+}
+
+#[tokio::test]
 async fn links_last_24_hours_and_sessions_follow_the_clock() {
     let sender = Arc::new(RecordingEmailSender::new());
     let app = AuthApp::with_email(sender.clone()).await;
@@ -287,6 +297,301 @@ async fn links_last_24_hours_and_sessions_follow_the_clock() {
     }
     app.clock.advance(Duration::from_secs(5 * 60));
     assert_eq!(me(cookie.clone()).await, 401);
+}
+
+#[tokio::test]
+async fn the_handler_transaction_rechecks_expiry_after_authentication() {
+    use ats_api::auth::portal::optional_portal_session;
+    use ats_api::error::ApiError;
+    use ats_core::portal::{PortalAccess, SESSION_IDLE_TIMEOUT};
+
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    candidate(&app, &acme, acme.unit, &unique_email("expiry")).await;
+    let opened = redeem(&app.router, &last_token(&sender, "acme")).await;
+    let request = portal_request(
+        "GET",
+        "/v1/portal/me",
+        Some(&opened.portal_cookie()),
+        None,
+        common::PEER,
+    );
+    let state = common::state(app.pool.clone()).with_clock(app.clock.clone());
+    let ctx = optional_portal_session(request.headers(), &state)
+        .await
+        .unwrap()
+        .expect("the freshly opened session authenticates");
+
+    app.clock
+        .advance(SESSION_IDLE_TIMEOUT - Duration::from_secs(1));
+    ctx.tenant_tx(PortalAccess::Read)
+        .await
+        .unwrap()
+        .commit()
+        .await
+        .unwrap();
+    app.clock.advance(Duration::from_secs(1));
+    assert!(matches!(
+        ctx.tenant_tx(PortalAccess::Read).await,
+        Err(ApiError::Unauthenticated)
+    ));
+}
+
+#[test]
+fn correcting_the_email_revokes_both_credentials_even_if_the_address_returns() {
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestRunner};
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (sender, app, acme) = runtime.block_on(async {
+        let sender = Arc::new(RecordingEmailSender::new());
+        let app = AuthApp::with_email(sender.clone()).await;
+        let acme = org(&app, "acme").await;
+        (sender, app, acme)
+    });
+    let mut runner = TestRunner::new(Config {
+        cases: 8,
+        failure_persistence: None,
+        ..Default::default()
+    });
+    runner
+        .run(
+            &proptest::collection::vec(any::<u16>(), 1..=3),
+            |suffixes| {
+                runtime.block_on(assert_email_corrections(&app, &acme, &sender, &suffixes));
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
+async fn assert_email_corrections(
+    app: &AuthApp,
+    acme: &Org,
+    sender: &RecordingEmailSender,
+    suffixes: &[u16],
+) {
+    let original = unique_email("original");
+    let id = candidate(app, acme, acme.unit, &original).await;
+    let notice = last_token(sender, "acme");
+    let opened = redeem(&app.router, &notice).await;
+    assert_eq!(opened.status, 200, "{}", opened.text);
+    let cookie = opened.portal_cookie();
+    assert_eq!(
+        request_link(app, "acme", &original, &next_peer())
+            .await
+            .status,
+        202
+    );
+    let unused = last_token(sender, "acme");
+
+    let path = format!("/v1/business-units/{}/candidates/{id}", acme.unit);
+    let unchanged = common::call(
+        &app.router,
+        "PATCH",
+        &path,
+        &acme.owner_token,
+        Some(json!({ "email": original.to_uppercase(), "full_name": "Ana Example" })),
+    )
+    .await;
+    assert_eq!(unchanged.status, 200, "{}", unchanged.text);
+    let me = portal_call(&app.router, "GET", "/v1/portal/me", &cookie, None).await;
+    assert_eq!(me.status, 200, "{}", me.text);
+
+    let corrected = suffixes
+        .iter()
+        .enumerate()
+        .map(|(i, suffix)| unique_email(&format!("corrected-{i}-{suffix}")));
+    for email in corrected.chain([original]) {
+        let changed = common::call(
+            &app.router,
+            "PATCH",
+            &path,
+            &acme.owner_token,
+            Some(json!({ "email": email })),
+        )
+        .await;
+        assert_eq!(changed.status, 200, "{}", changed.text);
+        let me = portal_call(&app.router, "GET", "/v1/portal/me", &cookie, None).await;
+        common::team::assert_problem(&me, 401, "unauthenticated");
+        let refused = redeem(&app.router, &unused).await;
+        common::team::assert_problem(&refused, 400, "invalid-token");
+
+        assert_eq!(
+            request_link(app, "acme", &email, &next_peer()).await.status,
+            202
+        );
+        let fresh = redeem(&app.router, &last_token(sender, "acme")).await;
+        assert_eq!(fresh.status, 200, "{}", fresh.text);
+        assert_eq!(fresh.json()["candidate"]["email"], email.as_str());
+    }
+}
+
+#[tokio::test]
+async fn spent_and_expired_links_do_not_wait_for_the_candidate_lock() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let email = unique_email("invalid-link");
+    let id = candidate(&app, &acme, acme.unit, &email).await;
+
+    assert_eq!(
+        request_link(&app, "acme", &email, &next_peer())
+            .await
+            .status,
+        202
+    );
+    let expired = last_token(&sender, "acme");
+    app.clock.advance(Duration::from_secs(24 * 3600));
+    assert_eq!(
+        request_link(&app, "acme", &email, &next_peer())
+            .await
+            .status,
+        202
+    );
+    let spent = last_token(&sender, "acme");
+    assert_eq!(redeem(&app.router, &spent).await.status, 200);
+
+    let mut holder = testing::tenant_tx(&app.pool, acme.id).await;
+    testing::try_execute(
+        &mut holder,
+        "SELECT 1 FROM candidates WHERE organization_id = $1 AND id = $2 FOR UPDATE",
+        acme.id.as_uuid(),
+        uuid::Uuid::parse_str(&id).unwrap(),
+    )
+    .await
+    .expect("lock the candidate");
+    let pid = testing::backend_pid(&mut holder).await;
+
+    for (kind, token) in [("spent", spent), ("expired", expired)] {
+        let response = tokio::select! {
+            response = redeem(&app.router, &token) => response,
+            () = testing::until_someone_waits_on(&app.pool, pid) => {
+                panic!("{kind} link waits for the candidate lock");
+            }
+        };
+        common::team::assert_problem(&response, 400, "invalid-token");
+    }
+    holder.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_expired_session_is_refused_during_a_candidate_write() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let id = candidate(&app, &acme, acme.unit, &unique_email("expired-session")).await;
+    let opened = redeem(&app.router, &last_token(&sender, "acme")).await;
+    assert_eq!(opened.status, 200, "{}", opened.text);
+    let cookie = opened.portal_cookie();
+    app.clock.advance(ats_core::portal::SESSION_IDLE_TIMEOUT);
+
+    let mut writer = testing::tenant_tx(&app.pool, acme.id).await;
+    testing::try_execute(
+        &mut writer,
+        "UPDATE candidates SET full_name = 'Updated Name' WHERE organization_id = $1 AND id = $2",
+        acme.id.as_uuid(),
+        uuid::Uuid::parse_str(&id).unwrap(),
+    )
+    .await
+    .expect("update the candidate");
+    let pid = testing::backend_pid(&mut writer).await;
+
+    let response = tokio::select! {
+        response = portal_call(&app.router, "GET", "/v1/portal/me", &cookie, None) => response,
+        () = testing::until_someone_waits_on(&app.pool, pid) => {
+            panic!("expired session waits for the candidate write");
+        }
+    };
+    common::team::assert_problem(&response, 401, "unauthenticated");
+    writer.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn portal_session_authentication_times_out_and_can_be_retried() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let id = candidate(&app, &acme, acme.unit, &unique_email("contended-session")).await;
+    let opened = redeem(&app.router, &last_token(&sender, "acme")).await;
+    assert_eq!(opened.status, 200, "{}", opened.text);
+    let cookie = opened.portal_cookie();
+    let mut writer = testing::tenant_tx(&app.pool, acme.id).await;
+    testing::try_execute(
+        &mut writer,
+        "UPDATE candidates SET full_name = 'Updated Name' WHERE organization_id = $1 AND id = $2",
+        acme.id.as_uuid(),
+        uuid::Uuid::parse_str(&id).unwrap(),
+    )
+    .await
+    .expect("update the candidate");
+
+    let response = tokio::time::timeout(
+        Duration::from_secs(5),
+        portal_call(&app.router, "GET", "/v1/portal/me", &cookie, None),
+    )
+    .await
+    .expect("authentication returns while the writer still holds the lock");
+    common::team::assert_problem(&response, 503, "service-unavailable");
+    writer.commit().await.unwrap();
+
+    let retry = portal_call(&app.router, "GET", "/v1/portal/me", &cookie, None).await;
+    assert_eq!(retry.status, 200, "{}", retry.text);
+    assert_eq!(retry.json()["candidate"]["full_name"], "Updated Name");
+}
+
+#[tokio::test]
+async fn portal_session_authentication_leaves_pool_capacity_for_unrelated_requests() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let id = candidate(&app, &acme, acme.unit, &unique_email("portal-capacity")).await;
+    let opened = redeem(&app.router, &last_token(&sender, "acme")).await;
+    assert_eq!(opened.status, 200, "{}", opened.text);
+    let cookie = opened.portal_cookie();
+
+    // The writer and lock observation use separate connections from the two-slot API pool.
+    let mut settings = app.test_db.settings();
+    settings.max_connections = 2;
+    let pool = ats_core::db::connect(&settings).await.unwrap();
+    let router = ats_api::app::router(
+        common::state(pool).with_clock(app.clock.clone()),
+        ats_api::app::LayerConfig::default(),
+    );
+    let mut writer = testing::tenant_tx(&app.pool, acme.id).await;
+    testing::try_execute(
+        &mut writer,
+        "UPDATE candidates SET full_name = 'Updated Name' WHERE organization_id = $1 AND id = $2",
+        acme.id.as_uuid(),
+        uuid::Uuid::parse_str(&id).unwrap(),
+    )
+    .await
+    .expect("update the candidate");
+    let pid = testing::backend_pid(&mut writer).await;
+
+    let first = portal_call(&router, "GET", "/v1/portal/me", &cookie, None);
+    tokio::pin!(first);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            response = &mut first => panic!("first request completed early: {}", response.text),
+            () = testing::until_someone_waits_on(&app.pool, pid) => {}
+        }
+        tokio::select! {
+            response = &mut first => panic!("pool capacity was not demonstrated before timeout: {}", response.text),
+            () = async {
+                let excess = portal_call(&router, "GET", "/v1/portal/me", &cookie, None).await;
+                common::team::assert_problem(&excess, 503, "service-unavailable");
+                let ready = common::get(&router, "/readyz").await;
+                assert_eq!(ready.status, 200, "{}", ready.text);
+            } => {}
+        }
+    })
+    .await
+    .expect("excess portal work cannot take the connection reserved for other requests");
+    writer.commit().await.unwrap();
+    let response = first.await;
+    assert_eq!(response.status, 200, "{}", response.text);
 }
 
 #[tokio::test]

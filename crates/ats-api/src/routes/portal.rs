@@ -18,6 +18,7 @@ use ats_core::auth::link_token::LinkToken;
 use ats_core::auth::validate;
 use ats_core::country_packs::{NoticeKind, Purpose};
 use ats_core::ids::ConsentId;
+use ats_core::portal::PortalAccess;
 use ats_core::portal::consents::{self, ConsentError, ConsentRequest, Decision, Receipt};
 use ats_core::portal::emails::{self, PortalEmail, PortalEmailKind};
 use ats_core::portal::links::{self, LinkRequest, RedeemError};
@@ -596,14 +597,18 @@ pub async fn create_portal_session(
 ) -> Result<Response, ApiError> {
     let trace = trace_id(&request_id).to_owned();
     let token = LinkToken::parse(&request.token).ok_or(ApiError::InvalidToken)?;
-    let now = state.clock.now();
-    let redeemed = links::redeem(&state.pool, &token, now, audit_trace_id(&request_id))
-        .await
-        .map_err(|err| match err {
-            RedeemError::InvalidToken => ApiError::InvalidToken,
-            RedeemError::CandidateAnonymized { .. } => ApiError::CandidateAnonymized,
-            RedeemError::Database(err) => err.into(),
-        })?;
+    let redeemed = links::redeem(
+        &state.pool,
+        &token,
+        state.clock.as_ref(),
+        audit_trace_id(&request_id),
+    )
+    .await
+    .map_err(|err| match err {
+        RedeemError::InvalidToken => ApiError::InvalidToken,
+        RedeemError::CandidateAnonymized { .. } => ApiError::CandidateAnonymized,
+        RedeemError::Database(err) => err.into(),
+    })?;
     let principal = &redeemed.principal;
     tracing::info!(
         event = "portal.signed_in",
@@ -614,12 +619,15 @@ pub async fn create_portal_session(
         trace_id = trace,
         "security event"
     );
-    // No `PortalContext` here: the request carries no portal cookie yet, so the transaction is
-    // bound to the session `links::redeem` has just created.
-    let mut tx = ats_core::tenancy::TenantTx::begin(&state.pool, principal.scope()).await?;
-    let me = overview::overview(&mut tx, principal, now, public_origin(&state))
+    // The request carries no portal cookie yet. Revalidate the new session under the lock
+    // before loading the overview so a correction cannot change the email between these steps.
+    let mut tx = principal
+        .begin(&state.pool, PortalAccess::Read, state.clock.as_ref())
         .await?
-        .ok_or(ApiError::Unauthenticated)?;
+        .ok_or(ApiError::InvalidToken)?;
+    let me = overview::overview(&mut tx, principal, state.clock.now(), public_origin(&state))
+        .await?
+        .ok_or(ApiError::InvalidToken)?;
     tx.commit().await?;
     let mut response = (StatusCode::OK, Json(portal_me(me))).into_response();
     let response_headers = response.headers_mut();
@@ -691,7 +699,7 @@ pub async fn get_portal_me(
     State(state): State<AppState>,
     ctx: PortalContext,
 ) -> Result<Json<PortalMe>, ApiError> {
-    let mut tx = ctx.tenant_tx().await?;
+    let mut tx = ctx.tenant_tx(PortalAccess::Read).await?;
     let me = overview::overview(
         &mut tx,
         &ctx.principal,
@@ -847,7 +855,7 @@ pub async fn put_portal_consent(
         notice_version: request.notice_version,
         notice_sha256: request.notice_sha256,
     };
-    let mut tx = ctx.tenant_tx().await?;
+    let mut tx = ctx.tenant_tx(PortalAccess::Write).await?;
     let outcome = consents::decide(
         &mut tx,
         &ctx.principal,
@@ -914,7 +922,7 @@ pub async fn get_portal_consent_receipt(
     let id = Uuid::parse_str(&raw_id)
         .map(ConsentId::from_uuid)
         .map_err(|_| ApiError::NotFound)?;
-    let mut tx = ctx.tenant_tx().await?;
+    let mut tx = ctx.tenant_tx(PortalAccess::Read).await?;
     let receipt = consents::receipt(&mut tx, &ctx.principal, id, public_origin(&state)).await?;
     tx.commit().await?;
     Ok(Json(receipt_body(receipt.ok_or(ApiError::NotFound)?)))

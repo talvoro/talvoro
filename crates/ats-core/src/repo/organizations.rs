@@ -49,7 +49,7 @@ WHERE /*tenant*/id = $1";
 const LOCK: &str = "\
 SELECT id FROM organizations
 WHERE /*tenant*/id = $1
-FOR UPDATE";
+FOR NO KEY UPDATE";
 
 const KEY_SHARE: &str = "\
 SELECT id FROM organizations
@@ -70,7 +70,8 @@ pub async fn rename(tx: &mut TenantTx, name: &str) -> Result<bool, DbError> {
 
 /// Locks the transaction's organization row until the transaction ends, so that checks of an
 /// organization-wide invariant (at least one active business unit, no `client_reviewer` in a
-/// unit that stops being an external client) cannot race with each other.
+/// unit that stops being an external client) cannot race with each other. Foreign-key checks
+/// can still take key-share locks while an organization writer waits on a candidate.
 pub async fn lock(tx: &mut TenantTx) -> Result<(), DbError> {
     let organization_id = tx.organization_id();
     sqlx::query(&tenant_sql(LOCK))
