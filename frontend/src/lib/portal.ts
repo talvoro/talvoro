@@ -15,6 +15,7 @@ import type { components } from "./api-types.gen";
 import {
   announcePortalSessionChange,
   clearPortalSessionRecord,
+  forgetInMemoryPortalSessionRecord,
   readPortalSessionRecord,
   readPortalSessionVersion,
   recordPortalSession,
@@ -176,8 +177,8 @@ export async function openPortalSession(
 /**
  * Whether the session belongs to the organization of the portal's address (`organizationSlug`):
  * the session was recorded for that address at sign-in, and the overview names the same
- * controller. Without a record (another browser profile signed in, or storage is off), it cannot
- * be told, and the answer is no.
+ * controller. If storage fails, the tab that opened the session can still use its in-memory
+ * record. Without a record, the answer is no.
  */
 export function isSessionForAddress(me: PortalMe, organizationSlug: string): boolean {
   const record = readPortalSessionRecord();
@@ -221,6 +222,7 @@ export async function loadPortalMe(
   try {
     const me = await fetchPortalMe(signal, client);
     if (!signal?.aborted && cached && !isSamePortalCandidate(cached, me)) {
+      forgetInMemoryPortalSessionRecord();
       forgetPortalCandidate(queryClient);
     }
     return me;
@@ -228,8 +230,11 @@ export async function loadPortalMe(
     if (!isSignedOutOfPortal(error)) {
       throw error;
     }
-    if (!signal?.aborted && cached) {
-      forgetPortalCandidate(queryClient);
+    if (!signal?.aborted) {
+      forgetInMemoryPortalSessionRecord();
+      if (cached) {
+        forgetPortalCandidate(queryClient);
+      }
     }
     return null;
   }

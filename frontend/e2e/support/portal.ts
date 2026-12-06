@@ -3,7 +3,7 @@
  * a candidate created through the staff API, and a sign-in through the emailed magic link read from
  * the local Mailpit (`mailpit.ts`).
  */
-import type { Page } from "@playwright/test";
+import type { Page, Response } from "@playwright/test";
 
 import type { E2eAccount } from "./accounts";
 import { type AppDriver, expect, test } from "./app-test";
@@ -56,16 +56,17 @@ export async function answerTo(
   return (await answer).status();
 }
 
-/** Asks for a link on the portal's request page and checks the one confirmation every request gets. */
-export async function requestPortalLinkOnPage(app: AppDriver, email: string): Promise<void> {
+/** Asks for a link, checks the generic confirmation, and returns the API response. */
+export async function requestPortalLinkOnPage(app: AppDriver, email: string): Promise<Response> {
   const { page } = app;
+  const url = apiUrl(app, "v1/portal/links");
   await page.getByTestId("field-email").fill(email);
-  expect(
-    await answerTo(page, "POST", apiUrl(app, "v1/portal/links"), () =>
-      page.getByTestId("privacy-request-submit").click(),
-    ),
-  ).toBe(202);
+  const answer = page.waitForResponse((response) => response.url() === url && response.request().method() === "POST");
+  await page.getByTestId("privacy-request-submit").click();
+  const response = await answer;
+  expect(response.status()).toBe(202);
   await expect(page.getByTestId("privacy-request-confirmation")).toContainText(app.t("privacy.request.sentTitle"));
+  return response;
 }
 
 /**

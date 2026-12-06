@@ -24,6 +24,8 @@ export type PortalSessionRecord = {
 };
 
 let currentRecord: PortalSessionRecord | null = null;
+// A failed write or removal can leave an older record in storage.
+let useInMemoryRecord = false;
 let channel: BroadcastChannel | null | undefined;
 
 function sessionChannel(): BroadcastChannel | null {
@@ -69,7 +71,7 @@ export function readPortalSessionVersion(): string | null {
 export function subscribePortalSessionChanges(onChange: () => void): () => void {
   const broadcast = sessionChannel();
   const onMessage = () => {
-    currentRecord = null;
+    forgetInMemoryPortalSessionRecord();
     onChange();
   };
   const onStorage = (event: StorageEvent) => {
@@ -82,40 +84,57 @@ export function subscribePortalSessionChanges(onChange: () => void): () => void 
   return () => {
     broadcast?.removeEventListener("message", onMessage);
     window.removeEventListener("storage", onStorage);
+    // Outside the portal, this tab can no longer observe session changes.
+    forgetInMemoryPortalSessionRecord();
   };
 }
 
 /** Records the organization a session was just opened for. */
 export function recordPortalSession(record: PortalSessionRecord): void {
   currentRecord = record;
+  useInMemoryRecord = true;
   try {
-    storage()?.setItem(RECORD_KEY, JSON.stringify(record));
+    const local = storage();
+    if (local) {
+      local.setItem(RECORD_KEY, JSON.stringify(record));
+      useInMemoryRecord = false;
+    }
   } catch {
-    // Without a record, a page that needs it asks for a new sign-in.
+    // This tab can still use the record from its successful sign-in.
   }
+}
+
+/** Discards this tab's fallback without removing another tab's persisted record. */
+export function forgetInMemoryPortalSessionRecord(): void {
+  currentRecord = null;
 }
 
 /** Forgets the organization of a session that ended. */
 export function clearPortalSessionRecord(): void {
-  currentRecord = null;
+  forgetInMemoryPortalSessionRecord();
+  useInMemoryRecord = true;
   try {
-    storage()?.removeItem(RECORD_KEY);
+    const local = storage();
+    if (local) {
+      local.removeItem(RECORD_KEY);
+      useInMemoryRecord = false;
+    }
   } catch {
-    // Nothing to forget.
+    // Keep the cleared in-memory value instead of reading the old stored record.
   }
 }
 
 /** The organization the current session was opened for, or `null` when none was recorded. */
 export function readPortalSessionRecord(): PortalSessionRecord | null {
-  let raw: string | null | undefined;
+  const local = storage();
+  if (useInMemoryRecord || !local) {
+    return currentRecord;
+  }
+  let raw: string | null;
   try {
-    const local = storage();
-    if (!local) {
-      return currentRecord;
-    }
     raw = local.getItem(RECORD_KEY);
   } catch {
-    return null;
+    return currentRecord;
   }
   if (!raw) {
     return null;

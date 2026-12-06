@@ -23,7 +23,7 @@ import {
   signInInOtherTab,
   signInToPortal,
 } from "./support/portal";
-import { OwnerApi, uniqueEmail } from "./support/team-api";
+import { OwnerApi } from "./support/team-api";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
@@ -207,19 +207,10 @@ test.describe("Privacy portal rights", () => {
   }) => {
     test.setTimeout(240_000);
     await useOwnClientAddress(page);
-    const slug = account.organizationSlug;
     const meUrl = apiUrl(app, "v1/portal/me");
     const linksUrl = apiUrl(app, "v1/portal/links");
     const erasureUrl = apiUrl(app, "v1/portal/erasure");
     const baseRequests = [meUrl, linksUrl, apiUrl(app, "v1/portal/sessions")];
-    // A second candidate, whose link request after the erasure proves the API sent the links it had to.
-    const owner = await OwnerApi.signIn(app.monitor.appOrigin, account);
-    const witnessUnit = await owner.createUnit(`Workforce Witness ${randomUUID().slice(0, 8)}`);
-    const witness = uniqueEmail(account, "witness");
-    await owner.createCandidate(witnessUnit, { fullName: "Witness Candidate", email: witness, locale: app.locale });
-    await owner.dispose();
-    await emailedPortalLink(witness, slug, 1);
-
     const { email, me } = await signInToPortal(app, account);
     expect(me.profile.legal_hold_until ?? null, "no legal hold for this candidate").toBeNull();
 
@@ -284,13 +275,25 @@ test.describe("Privacy portal rights", () => {
     await expect(page.getByTestId("privacy-portal")).toHaveCount(0);
 
     // AC 3: a new link request for the erased email gets the same confirmation and sends no email.
-    // The witness's request, sent after it from the same page, is processed after it; once its
-    // link arrives, the erased email's count is final.
     const before = await messageCount(email);
-    await requestPortalLinkOnPage(app, email);
-    await page.reload();
-    await requestPortalLinkOnPage(app, witness);
-    await emailedPortalLink(witness, slug, 2);
+    const response = await requestPortalLinkOnPage(app, email);
+    const traceId = await response.headerValue("x-request-id");
+    expect(traceId).toBeTruthy();
+    // The 202 precedes the account lookup. Wait for this request's background outcome before
+    // checking Mailpit. The API logs not_sent once the lookup has found no links to send.
+    const apiLog = new URL("../test-results/community-api.log", import.meta.url);
+    await expect
+      .poll(
+        async () => {
+          const log = await readFile(apiLog, "utf8");
+          const outcome = log
+            .split("\n")
+            .find((line) => line.includes('event="portal.link.requested"') && line.includes(`trace_id="${traceId}"`));
+          return outcome?.match(/outcome="([^"]+)"/)?.[1];
+        },
+        { message: "background outcome of the erased candidate's link request", timeout: 20_000 },
+      )
+      .toBe("not_sent");
     expect(await messageCount(email), "emails to the erased candidate after the erasure").toBe(before);
     await app.expectGlobalCriteria("privacy.home.title", { apiRequests: [...baseRequests, erasureUrl] });
   });
@@ -542,6 +545,67 @@ test.describe("Privacy portal rights", () => {
       ],
     });
     await other.tab.close();
+  });
+
+  test("a signed-in candidate can request review and erasure when portal storage refuses writes", async ({
+    app,
+    page,
+    account,
+  }) => {
+    test.setTimeout(180_000);
+    await useOwnClientAddress(page);
+    await page.addInitScript(() => {
+      const recordKey = "talvoro.portal.session";
+      Storage.prototype.setItem.call(
+        localStorage,
+        recordKey,
+        JSON.stringify({
+          organizationSlug: "previous-organization",
+          organizationName: "Previous Organization",
+          businessUnitName: "Previous Unit",
+        }),
+      );
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (this === localStorage && key === recordKey) {
+          throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+        }
+        setItem.call(this, key, value);
+      };
+    });
+    const { email } = await signInToPortal(app, account);
+
+    await page.getByTestId("privacy-review-new").click();
+    await expect(page.getByTestId("privacy-review-form")).toBeVisible();
+    const message = "Please have a person review my application.";
+    await page.getByTestId("field-review-message").fill(message);
+    const requestsUrl = apiUrl(app, "v1/portal/requests");
+    const created = page.waitForResponse(
+      (response) => response.url() === requestsUrl && response.request().method() === "POST",
+    );
+    await page.getByTestId("privacy-review-submit").click();
+    const response = await created;
+    expect(response.status()).toBe(201);
+    const request = (await response.json()) as RequestEntry;
+    await expect(page.getByTestId("privacy-request-detail-message")).toHaveText(message);
+    await page.getByTestId("privacy-request-back").click();
+
+    await page.getByTestId("privacy-erase-open").click();
+    await page.getByTestId("privacy-erase-start").click();
+    await expect(page.getByTestId("privacy-erase-confirm-email")).toHaveText(email);
+    const erasureUrl = apiUrl(app, "v1/portal/erasure");
+    expect(await answerTo(page, "POST", erasureUrl, () => page.getByTestId("privacy-erase-confirm").click())).toBe(200);
+    await expect(page.getByTestId("privacy-erasure-receipt")).toHaveAttribute("data-status", "completed");
+    await app.expectGlobalCriteria("privacy.erase.title", {
+      apiRequests: [
+        apiUrl(app, "v1/portal/me"),
+        apiUrl(app, "v1/portal/links"),
+        apiUrl(app, "v1/portal/sessions"),
+        requestsUrl,
+        erasureUrl,
+        `${requestsUrl}/${request.id}`,
+      ],
+    });
   });
 
   test("a review draft is cleared when the session changes", async ({ app, page, account }) => {

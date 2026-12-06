@@ -13,6 +13,7 @@ import {
   getPortalSessionEpoch,
   isErasureRefused,
   isSamePortalCandidate,
+  isSessionForAddress,
   loadPortalMe,
   openPortalSession,
   PORTAL_ME_QUERY_KEY,
@@ -171,6 +172,21 @@ describe("portal caches across sessions", () => {
     cacheRequest(queryClient, "r1");
     await loadPortalMe(queryClient, undefined, client);
     expect(queryClient.getQueryData(portalRequestQueryKey("r1"))).toBeDefined();
+  });
+
+  it.each([
+    ["a different candidate", () => json(me("b@example.com"))],
+    ["an expired session", () => problem(401)],
+  ])("forgets the in-memory organization record when the overview finds %s", async (_, overview) => {
+    const { client } = fakeClient({
+      "POST /v1/portal/sessions": () => json(me("a@example.com")),
+      "GET /v1/portal/me": overview,
+    });
+    const queryClient = new QueryClient();
+    const opened = await openPortalSession(queryClient, "token", "acme", client);
+    expect(isSessionForAddress(opened, "acme")).toBe(true);
+    const current = await loadPortalMe(queryClient, undefined, client);
+    expect(isSessionForAddress(current ?? opened, "acme")).toBe(false);
   });
 
   it.each([401, 404] as const)("replaces a cached request with the refusal on %i", async (status) => {

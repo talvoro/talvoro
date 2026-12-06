@@ -92,10 +92,11 @@ function localConfig(): PlaywrightTestConfig<AppOptions> {
     use: { ...browser, baseURL, trace: "retain-on-failure" },
     webServer: [
       {
-        // The Community Edition API, built from this checkout. The first run compiles it.
-        command: "cargo run --locked --quiet -p ats-api --no-default-features",
+        // The portal erasure journey uses the API log to see when its background link request finishes.
+        command:
+          "mkdir -p frontend/test-results && bash -c 'exec cargo run --locked --quiet -p ats-api --no-default-features 2> >(tee frontend/test-results/community-api.log >&2)'",
         cwd: "..",
-        env: apiEnvironment(apiPort, new URL(baseURL).origin, smtpPort),
+        env: { ...apiEnvironment(apiPort, new URL(baseURL).origin, smtpPort), RUST_LOG: "info", NO_COLOR: "1" },
         url: `${apiOrigin}/healthz`,
         timeout: 15 * 60_000,
         reuseExistingServer: false,
