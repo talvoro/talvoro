@@ -118,6 +118,10 @@ design. Apply the same visibility rule to operator transitions under the exclusi
 fence. If a fresh read cannot be established, keep the operation paused. Runtime
 identities have no direct access to gate tables or transition routines. Grant transition execution only to the deployment
 maintenance role. Install gate routines and their restrictive grants together.
+Runner writes and scoring transactions acquire the maintenance fence and read the
+gate before taking cutoff admission or tenant row locks. They hold the fence
+through commit or rollback. The receipt and finalization transactions of a late
+write each follow this order.
 
 For a planned upgrade, reject new starts across all replicas with the maintenance retry
 response. Close the durable start gate under the exclusive database fence described in
