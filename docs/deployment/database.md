@@ -130,13 +130,14 @@ through serving ingress for that generation. Take a database timestamp immediate
 before each probe dispatch. Each confirmation is valid for less than five seconds
 from dispatch, checked using database time and the same controller's monotonic
 clock. A delayed response cannot extend that window. Serialize route changes and
-readiness invalidation with release under the maintenance fence. Under that fence,
-check both confirmations for the open generation and use the database time sampled
-for that check as the release boundary. Missing, expired, or failed evidence,
-unavailable clocks, a controller restart, or a closed path invalidates both
-confirmations. Keep starts and scoring paused and reopen with a new generation
-before probing both paths again.
-Keep new starts and scoring fenced until the release record commits. Every scoring
+controller generation changes with release under the maintenance fence. Use the
+durable transition as the release boundary. Keep starts and scoring paused unless
+the release authority can establish that both confirmations were still fresh at that
+transition for the current serving generation. A pre-commit check or a transaction
+timeout does not establish this guarantee. Missing, expired, or failed evidence,
+unavailable clocks, a controller restart, a closed path, or uncertain commit timing
+leaves the generation ineligible. Fence out unfinished work and reopen with a new
+generation before probing both paths again. Every scoring
 path checks the boundary and cancels an interrupted attempt whose editing deadline
 was reached by that time, even if the receipt grace period is still open. A replica
 restart cannot authorize resumption or move a recorded boundary. Keep the overdue

@@ -61,13 +61,19 @@ through serving ingress for that generation. Each confirmation expires five seco
 after its probe is dispatched. Record database time immediately before dispatch and
 cap the elapsed time with the same controller's monotonic clock. A delayed result
 cannot extend the deadline, and a restarted controller cannot reuse confirmations.
-Serialize route changes and readiness invalidation with release under the maintenance
-fence. Release only with two successful confirmations for the same open generation
-that are unexpired when checked under that fence. Use database time sampled by the
-release transaction for both the database-time expiry check and the release boundary.
-Closure, failed readiness, or unknown readiness (including missing or expired
-evidence) invalidates the generation and requires both probes again after reopen.
-Starts and scoring remain fenced until release commits. While fenced, a late save
+Serialize route changes, controller generation changes, and release under the
+maintenance fence. The authority that commits release must enforce the serving
+generation and both probe deadlines through the durable transition. The release
+boundary is the database-time instant of that transition. A successful check before
+commit is insufficient. A transaction or statement timeout also does not establish
+when a commit became durable. Keep starts and scoring fenced unless the release
+mechanism can establish that it committed within both database-time and monotonic
+bounds for the current generation. Closure, failure, missing or expired evidence,
+an unavailable clock, a controller restart, or an uncertain commit leaves the
+generation ineligible for release. Fence out any unfinished work for that generation.
+Reopen with a new generation and probe both paths again. A valid committed release
+is immutable.
+While fenced, a late save
 returns the maintenance 503 with Retry-After and writes neither answers nor results.
 A timely save can commit through the open save path under the usual checks. Each scoring path must cancel an interrupted attempt whose
 editing deadline is at or before that boundary, including during receipt grace. A
