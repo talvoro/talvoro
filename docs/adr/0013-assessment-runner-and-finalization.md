@@ -75,6 +75,10 @@ scheduled erasure under the consent spec §7.6. Preserve held answers and their
 saved timestamp even before an erasure request exists. The normal erasure
 transaction (§7.10 of the assessment spec) clears them when policy permits. Revoke runner access
 and withhold interrupted answers from assessment reads regardless of retention.
+Both assembled privacy export paths omit interrupted answers and their saved
+timestamp, including for shared invitations without a recipient binding. The
+normal authorization and current-recipient checks still apply to the lifecycle
+metadata included in an export (§7.10).
 An authorized staff member can issue a fresh invitation. Recovery never scores
 partial answers from the incident.
 
