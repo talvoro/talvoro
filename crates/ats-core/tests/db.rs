@@ -5,9 +5,14 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
+use ats_core::auth::{link_token::LinkToken, sessions::SessionToken};
 use ats_core::config::{ConfigError, DatabaseSettings};
 use ats_core::db::{self, DbError};
-use ats_core::testing::TestDatabase;
+use ats_core::ids::{BusinessUnitId, CandidateId, OrganizationId, UserId};
+use ats_core::testing::{self, TestDatabase};
+use jiff::Timestamp;
+use sqlx::migrate::Migrator;
+use sqlx::{PgPool, Postgres, Transaction};
 
 async fn applied_versions(pool: &sqlx::PgPool) -> Vec<(i64, i64)> {
     sqlx::query_as(
@@ -86,17 +91,19 @@ async fn migrate_applies_every_migration_and_enables_vector() {
     pool.close().await;
 }
 
-#[tokio::test]
-async fn migrating_existing_portal_credentials_revokes_them_and_accepts_new_links() {
-    use ats_core::ai::clock::ManualClock;
-    use ats_core::auth::{link_token::LinkToken, sessions::SessionToken};
-    use ats_core::ids::UserId;
-    use ats_core::portal;
-    use ats_core::testing;
-    use sqlx::migrate::Migrator;
+struct LegacyPortalCredentials {
+    org: OrganizationId,
+    unit: BusinessUnitId,
+    candidate: CandidateId,
+    link: LinkToken,
+    session: SessionToken,
+}
 
-    let test_db = TestDatabase::create().await;
-    let pool = db::connect(&test_db.settings()).await.expect("connect");
+/// Simulate a legacy API transaction using the schema before email binding.
+async fn legacy_portal_writer(
+    pool: &PgPool,
+    now: Timestamp,
+) -> (LegacyPortalCredentials, Transaction<'_, Postgres>) {
     let previous = Migrator {
         migrations: Cow::Owned(
             db::MIGRATOR
@@ -107,12 +114,11 @@ async fn migrating_existing_portal_credentials_revokes_them_and_accepts_new_link
         ),
         ..Migrator::DEFAULT
     };
-    previous.run(&pool).await.unwrap();
+    previous.run(pool).await.unwrap();
 
-    let now = "2026-12-12T10:00:00Z".parse().unwrap();
-    let (org, unit) = testing::create_organization(&pool, "portal-migration").await;
+    let (org, unit) = testing::create_organization(pool, "portal-migration").await;
     let candidate = testing::insert_candidate(
-        &pool,
+        pool,
         org,
         unit,
         UserId::new(),
@@ -171,6 +177,35 @@ async fn migrating_existing_portal_credentials_revokes_them_and_accepts_new_link
     .unwrap();
     assert_eq!(correction.rows_affected(), 1);
 
+    (
+        LegacyPortalCredentials {
+            org,
+            unit,
+            candidate,
+            link,
+            session,
+        },
+        tx,
+    )
+}
+
+#[tokio::test]
+async fn migrating_existing_portal_credentials_revokes_them_and_accepts_new_links() {
+    use ats_core::ai::clock::ManualClock;
+    use ats_core::portal;
+
+    let test_db = TestDatabase::create().await;
+    let pool = db::connect(&test_db.settings()).await.expect("connect");
+    let now = "2026-12-12T10:00:00Z".parse().unwrap();
+    let (legacy, mut tx) = legacy_portal_writer(&pool, now).await;
+    let LegacyPortalCredentials {
+        org,
+        unit,
+        candidate,
+        link,
+        session,
+    } = legacy;
+
     // The migration must wait for the legacy transaction to commit, then delete its credentials.
     let writer_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *tx)
@@ -211,6 +246,117 @@ async fn migrating_existing_portal_credentials_revokes_them_and_accepts_new_link
         .expect("the session opened after the migration authenticates");
     assert_eq!(principal.candidate_id, candidate);
     pool.close().await;
+}
+
+#[tokio::test]
+async fn portal_credentials_after_a_stop_then_start_upgrade() {
+    use ats_core::ai::clock::ManualClock;
+    use ats_core::candidates::{CandidateDraft, validate};
+    use ats_core::portal::links::LinkRequest;
+    use ats_core::{portal, repo};
+
+    let test_db = TestDatabase::create().await;
+    let settings = test_db.settings();
+    let now = "2026-12-12T10:00:00Z".parse().unwrap();
+    let clock = ManualClock::new(now);
+    let old_api = db::connect(&settings).await.unwrap();
+    let (legacy, in_flight) = legacy_portal_writer(&old_api, now).await;
+    in_flight.commit().await.unwrap();
+    old_api.close().await;
+
+    let migrator = db::connect(&settings).await.unwrap();
+    db::migrate(&migrator).await.unwrap();
+    migrator.close().await;
+
+    let new_api = db::connect(&settings).await.unwrap();
+    let LegacyPortalCredentials {
+        org,
+        unit,
+        candidate,
+        link,
+        session,
+    } = legacy;
+    assert!(matches!(
+        portal::links::redeem(&new_api, &link, &clock, None).await,
+        Err(portal::links::RedeemError::InvalidToken)
+    ));
+    assert!(
+        portal::sessions::authenticate(&new_api, &session, &clock)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let mut tx = testing::tenant_tx(&new_api, org).await;
+    let sign_in = portal::links::create_for_candidate(&mut tx, unit, candidate, now, "example.com")
+        .await
+        .unwrap();
+    let pending = portal::links::create_for_candidate(&mut tx, unit, candidate, now, "example.com")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let opened = portal::links::redeem(&new_api, &sign_in.token, &clock, None)
+        .await
+        .unwrap();
+    assert_eq!(opened.principal.candidate_id, candidate);
+    assert!(
+        portal::sessions::authenticate(&new_api, &opened.token, &clock)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let corrected_email = "current@example.com";
+    let corrected = validate(CandidateDraft {
+        full_name: "Ana Example".to_owned(),
+        email: corrected_email.to_owned(),
+        phone: None,
+        country_code: None,
+        locale: None,
+    })
+    .unwrap();
+    let mut tx = testing::tenant_tx(&new_api, org).await;
+    let updated = repo::candidates::update(&mut tx, unit, candidate, &corrected, now, now)
+        .await
+        .unwrap()
+        .expect("the email correction succeeds");
+    assert_eq!(updated.email.as_deref(), Some(corrected_email));
+    tx.commit().await.unwrap();
+
+    assert!(matches!(
+        portal::links::redeem(&new_api, &pending.token, &clock, None).await,
+        Err(portal::links::RedeemError::InvalidToken)
+    ));
+    assert!(
+        portal::sessions::authenticate(&new_api, &opened.token, &clock)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let LinkRequest::Prepared(links) = portal::links::request(
+        &new_api,
+        "portal-migration",
+        corrected_email,
+        now,
+        "example.com",
+    )
+    .await
+    .unwrap() else {
+        panic!("the corrected address can request a fresh link");
+    };
+    let [fresh] = links.as_slice() else {
+        panic!("the corrected address has one matching candidate");
+    };
+    let opened = portal::links::redeem(&new_api, &fresh.token, &clock, None)
+        .await
+        .unwrap();
+    let principal = portal::sessions::authenticate(&new_api, &opened.token, &clock)
+        .await
+        .unwrap()
+        .expect("sign-in works after the email correction");
+    assert_eq!(principal.candidate_id, candidate);
+    new_api.close().await;
 }
 
 #[tokio::test]
