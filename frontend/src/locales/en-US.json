@@ -1319,6 +1319,7 @@
   },
   "privacy": {
     "request": {
+      "organizationMismatch": "This link is for another organization. Request a new sign-in link for this portal below.",
       "title": "Your privacy",
       "description": "Enter the email you applied with. We will email you a link to see your privacy notice and manage your consents.",
       "emailHint": "The link works once, for 24 hours.",
@@ -1360,7 +1361,7 @@
       "noticeTitle": "Privacy notice",
       "noticeDescription": "How your application data is used, for how long, and your rights.",
       "candidateChangedTitle": "Someone else signed in",
-      "candidateChangedDescription": "Another privacy portal link was opened in this browser, so this page now shows the record it signed in to. Nothing was erased."
+      "candidateChangedDescription": "Another privacy portal link was opened in this browser, so this page now shows the record it signed in to."
     },
     "consents": {
       "title": "Your consents",
@@ -1469,6 +1470,7 @@
       }
     },
     "review": {
+      "sessionChanged": "Your sign-in changed and the draft was cleared. Open the privacy overview to start a new request.",
       "title": "Ask for a review",
       "description": "Your request changes nothing by itself. A person at the organization reads it and answers; you read the answer in this portal, and we email you when it is ready.",
       "kindLabel": "What do you want?",
@@ -1512,6 +1514,7 @@
       "noAnswer": "No answer yet. A person at the organization will answer by {{date}}, and we will email you when the answer is ready."
     },
     "erase": {
+      "sessionChanged": "Your sign-in changed. Open the privacy overview to check the status of any erasure request.",
       "title": "Erase your data",
       "description": "Erasure removes your personal data from this organization. It cannot be undone.",
       "removedTitle": "What is removed",

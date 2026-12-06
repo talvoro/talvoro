@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { Link, useParams } from "@tanstack/react-router";
 
 import { CircleAlert, Mail, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { AuthNotice } from "@/components/auth/auth-card";
+import { AuthCard, AuthNotice } from "@/components/auth/auth-card";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -20,12 +20,12 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   type ErasureReceipt,
+  endErasedPortalSession,
   eraseShownCandidate,
-  fetchPortalMe,
-  forgetPortalCandidate,
+  getPortalSessionEpoch,
   isErasureRefused,
   isRecentSignInRequired,
-  isSamePortalCandidate,
+  isSessionForAddress,
   isSignedOutOfPortal,
   PORTAL_ME_QUERY_KEY,
   type PortalMe,
@@ -35,8 +35,10 @@ import {
 
 import { MONO_CLASSES, USER_CONTENT, useFormatDate, useFormatDateTime } from "./portal-format";
 import { PortalMeGate } from "./portal-me-gate";
+import { PortalRequestCard } from "./portal-request-card";
 import { PortalBackLink, PortalPageHeader, PortalRow, PortalSection } from "./portal-section";
 import { usePortalSessionEnded } from "./use-portal-session-ended";
+import { usePortalSessionEpoch } from "./use-portal-session-epoch";
 
 /** What erasure removes and what it keeps (spec §5.8), in the order the page lists them. */
 const REMOVED = ["record", "messages", "evaluations", "files", "sessions"] as const;
@@ -52,23 +54,44 @@ type Erased = { receipt: ErasureReceipt; organizationName: string };
  *
  * A completed erasure ends the portal session on the server, so the page keeps the receipt from
  * the API's answer and forgets everything else the portal loaded.
- *
- * The erasure request names no candidate: it erases whoever the portal cookie, shared by every tab,
- * signs in. So the page checks that the candidate signed in is still the one it shows, right
- * before it sends the erasure and whenever the tab regains focus with the confirmation open; for
- * another candidate it sends nothing and shows that candidate's overview instead.
  */
 export function ErasePage() {
   const { organizationSlug } = useParams({ from: "/privacy/$organizationSlug/erase" });
   const { t } = useTranslation();
-  const [erased, setErased] = useState<Erased | null>(null);
+  const epoch = usePortalSessionEpoch();
+  const [openingEpoch] = useState(epoch);
+  const [erased, setErased] = useState<{ value: Erased; epoch: string } | null>(null);
+  const [sessionChanged, setSessionChanged] = useState(false);
 
-  if (erased) {
-    return <ErasureReceiptView organizationSlug={organizationSlug} erased={erased} />;
+  if (erased?.epoch === epoch) {
+    return <ErasureReceiptView organizationSlug={organizationSlug} erased={erased.value} />;
+  }
+  if (sessionChanged || epoch !== openingEpoch) {
+    return (
+      <AuthCard
+        testId="privacy-erase-session-changed"
+        title={t("privacy.erase.title")}
+        description={t("privacy.erase.sessionChanged")}
+      >
+        <PortalBackLink organizationSlug={organizationSlug} testId="privacy-erase-back" />
+      </AuthCard>
+    );
   }
   return (
     <PortalMeGate organizationSlug={organizationSlug} testId="page-privacy-erase" title={t("privacy.erase.title")}>
-      {(me) => <EraseView organizationSlug={organizationSlug} me={me} onErased={setErased} />}
+      {(me) =>
+        isSessionForAddress(me, organizationSlug) ? (
+          <EraseView
+            organizationSlug={organizationSlug}
+            me={me}
+            openingEpoch={openingEpoch}
+            onErased={(value, epoch) => setErased({ value, epoch })}
+            onSessionChanged={() => setSessionChanged(true)}
+          />
+        ) : (
+          <PortalRequestCard organizationSlug={organizationSlug} reason="organization-mismatch" />
+        )
+      }
     </PortalMeGate>
   );
 }
@@ -76,81 +99,36 @@ export function ErasePage() {
 function EraseView({
   organizationSlug,
   me,
+  openingEpoch,
   onErased,
+  onSessionChanged,
 }: {
   organizationSlug: string;
   me: PortalMe;
-  onErased: (erased: Erased) => void;
+  openingEpoch: string;
+  onErased: (value: Erased, epoch: string) => void;
+  onSessionChanged: () => void;
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
   const sessionEnded = usePortalSessionEnded(organizationSlug);
   const formatDate = useFormatDate();
   const [confirming, setConfirming] = useState(false);
   const [scheduled, setScheduled] = useState<ErasureReceipt | null>(null);
   const holdUntil = me.profile.legal_hold_until ?? null;
   const underHold = holdUntil !== null && new Date(holdUntil).getTime() > Date.now();
-  // Another candidate signed in to this browser: forget the earlier one's data, and show the
-  // overview of the candidate signed in now, with the reason.
-  const candidateChanged = useCallback(
-    (current: PortalMe) => {
-      setConfirming(false);
-      forgetPortalCandidate(queryClient);
-      queryClient.setQueryData<PortalMe>(PORTAL_ME_QUERY_KEY, current);
-      void navigate({
-        to: "/privacy/$organizationSlug",
-        params: { organizationSlug },
-        search: { notice: "candidate-changed" },
-        replace: true,
-      });
-    },
-    [queryClient, navigate, organizationSlug],
-  );
-  useEffect(() => {
-    if (!confirming) {
-      return;
-    }
-    const controller = new AbortController();
-    const check = () => {
-      if (document.visibilityState !== "visible") {
-        return;
-      }
-      fetchPortalMe(controller.signal).then(
-        (current) => {
-          if (!controller.signal.aborted && !isSamePortalCandidate(me, current)) {
-            candidateChanged(current);
-          }
-        },
-        (error: unknown) => {
-          // Any other failure is left to the check that runs again before the erasure is sent.
-          if (!controller.signal.aborted) {
-            sessionEnded(error);
-          }
-        },
-      );
-    };
-    window.addEventListener("focus", check);
-    document.addEventListener("visibilitychange", check);
-    return () => {
-      controller.abort();
-      window.removeEventListener("focus", check);
-      document.removeEventListener("visibilitychange", check);
-    };
-  }, [confirming, me, candidateChanged, sessionEnded]);
   const erase = useMutation({
-    mutationFn: () => eraseShownCandidate(me),
+    mutationFn: () => eraseShownCandidate(queryClient, me, organizationSlug, openingEpoch),
     onSuccess: (outcome) => {
-      if (outcome.kind === "candidate-changed") {
-        candidateChanged(outcome.me);
+      if (outcome.kind === "session-changed" || getPortalSessionEpoch(queryClient) !== openingEpoch) {
+        onSessionChanged();
         return;
       }
       const { receipt } = outcome;
       setConfirming(false);
       if (receipt.status === "completed") {
-        onErased({ receipt, organizationName: me.controller.organization_name });
-        // The session is gone on the server, and so is the data: nothing of it stays in memory.
-        queryClient.removeQueries({ queryKey: ["portal"] });
+        endErasedPortalSession(queryClient);
+        onErased({ receipt, organizationName: me.controller.organization_name }, getPortalSessionEpoch(queryClient));
         return;
       }
       setScheduled(receipt);
@@ -158,6 +136,10 @@ function EraseView({
       void queryClient.invalidateQueries({ queryKey: PORTAL_ME_QUERY_KEY });
     },
     onError: (error) => {
+      if (getPortalSessionEpoch(queryClient) !== openingEpoch) {
+        onSessionChanged();
+        return;
+      }
       if (sessionEnded(error) || isRecentSignInRequired(error)) {
         setConfirming(false);
       }
@@ -301,6 +283,28 @@ function EraseView({
                   {underHold ? t("privacy.erase.confirmScheduled") : t("privacy.erase.confirmNow")}
                 </AlertDialogDescription>
               </AlertDialogHeader>
+              <dl className="bg-card text-card-foreground rounded-md border px-4">
+                <PortalRow label={t("privacy.home.name")} testId="privacy-erase-confirm-name">
+                  <span className="break-all" {...USER_CONTENT}>
+                    {me.candidate.full_name}
+                  </span>
+                </PortalRow>
+                <PortalRow label={t("auth.fields.email")} testId="privacy-erase-confirm-email">
+                  <span className="break-all" {...USER_CONTENT}>
+                    {me.candidate.email}
+                  </span>
+                </PortalRow>
+                <PortalRow label={t("privacy.home.organization")} testId="privacy-erase-confirm-organization">
+                  <span className="break-all" {...USER_CONTENT}>
+                    {me.controller.organization_name}
+                  </span>
+                </PortalRow>
+                <PortalRow label={t("privacy.home.businessUnit")} testId="privacy-erase-confirm-business-unit">
+                  <span className="break-all" {...USER_CONTENT}>
+                    {me.controller.business_unit_name}
+                  </span>
+                </PortalRow>
+              </dl>
               {failure ? (
                 <p
                   role="alert"

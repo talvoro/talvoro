@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 
 import { AuthCard } from "@/components/auth/auth-card";
 import { QueryError, QueryLoading } from "@/components/shell/query-status";
-import { isSignedOutOfPortal, loadPortalMe, PORTAL_ME_QUERY_KEY } from "@/lib/portal";
+import { loadPortalMe, PORTAL_ME_QUERY_KEY } from "@/lib/portal";
 
 import { PortalHome } from "./portal-home";
 import { PortalRequestCard } from "./portal-request-card";
@@ -19,7 +19,7 @@ export function usePortalMe() {
   return useQuery({
     queryKey: PORTAL_ME_QUERY_KEY,
     queryFn: ({ signal }) => loadPortalMe(queryClient, signal),
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: "always",
   });
 }
 
@@ -38,7 +38,7 @@ export function PortalPage() {
       <PortalHome organizationSlug={organizationSlug} me={me.data} candidateChanged={notice === "candidate-changed"} />
     );
   }
-  if (me.isError && isSignedOutOfPortal(me.error)) {
+  if (me.data === null) {
     return (
       <PortalRequestCard
         organizationSlug={organizationSlug}

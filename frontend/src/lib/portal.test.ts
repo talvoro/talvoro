@@ -7,8 +7,10 @@ import {
   type CandidateExport,
   downloadPortalExport,
   ErasureNotSentError,
+  endErasedPortalSession,
   endPortalSession,
   eraseShownCandidate,
+  getPortalSessionEpoch,
   isErasureRefused,
   isSamePortalCandidate,
   loadPortalMe,
@@ -117,10 +119,11 @@ describe("portal export (spec §7.5)", () => {
         signOutOfPortal(queryClient, client),
     ],
     ["an ended session", (queryClient: QueryClient) => endPortalSession(queryClient)],
+    ["a completed erasure", (queryClient: QueryClient) => endErasedPortalSession(queryClient)],
     [
       "a sign-in that replaces the session",
       (queryClient: QueryClient, client: ReturnType<typeof fakeClient>["client"]) =>
-        openPortalSession(queryClient, "token", client),
+        openPortalSession(queryClient, "token", "acme", client),
     ],
   ])("cancels a pending export on %s, and saves nothing when the answer still arrives", async (_, end) => {
     const held = heldAnswer();
@@ -146,7 +149,7 @@ describe("portal caches across sessions", () => {
     const queryClient = new QueryClient();
     cacheRequest(queryClient, "r1");
     queryClient.setQueryData(portalReceiptQueryKey("c1"), { access: "granted", value: {} });
-    await openPortalSession(queryClient, "token", client);
+    await openPortalSession(queryClient, "token", "acme", client);
     expect(queryClient.getQueryData(portalRequestQueryKey("r1"))).toBeUndefined();
     expect(queryClient.getQueryData(portalReceiptQueryKey("c1"))).toBeUndefined();
     expect(queryClient.getQueryData(PORTAL_ME_QUERY_KEY)).toEqual(me("b@example.com"));
@@ -182,27 +185,46 @@ describe("portal caches across sessions", () => {
 describe("erasure of the candidate the page shows (spec §7.6)", () => {
   it("sends nothing when another candidate is signed in now", async () => {
     const { client, calls } = fakeClient({ "GET /v1/portal/me": () => json(me("b@example.com")) });
-    const outcome = await eraseShownCandidate(me("a@example.com"), client);
-    expect(outcome).toEqual({ kind: "candidate-changed", me: me("b@example.com") });
+    const queryClient = new QueryClient();
+    const outcome = await eraseShownCandidate(
+      queryClient,
+      me("a@example.com"),
+      "acme",
+      getPortalSessionEpoch(queryClient),
+      client,
+    );
+    expect(outcome).toEqual({ kind: "session-changed" });
     expect(calls).toEqual(["GET /v1/portal/me"]);
   });
 
   it("erases when the candidate signed in is the one shown", async () => {
     const receipt = { request_id: "e1", status: "completed", erased_at: "2026-12-06T00:00:00Z" };
     const { client, calls } = fakeClient({
+      "POST /v1/portal/sessions": () => json(me("a@example.com")),
       "GET /v1/portal/me": () => json(me("a@example.com")),
       "POST /v1/portal/erasure": () => json(receipt),
     });
-    expect(await eraseShownCandidate(me("a@example.com"), client)).toEqual({ kind: "erased", receipt });
-    expect(calls).toEqual(["GET /v1/portal/me", "POST /v1/portal/erasure"]);
+    const queryClient = new QueryClient();
+    const shown = await openPortalSession(queryClient, "token", "acme", client);
+    expect(await eraseShownCandidate(queryClient, shown, "acme", getPortalSessionEpoch(queryClient), client)).toEqual({
+      kind: "erased",
+      receipt,
+    });
+    expect(calls).toEqual(["POST /v1/portal/sessions", "GET /v1/portal/me", "POST /v1/portal/erasure"]);
   });
 
   it("rejects as not sent when the check fails, and keeps a 401 as it is", async () => {
+    const queryClient = new QueryClient();
+    const epoch = getPortalSessionEpoch(queryClient);
     const down = fakeClient({ "GET /v1/portal/me": () => problem(503) });
-    await expect(eraseShownCandidate(me("a@example.com"), down.client)).rejects.toBeInstanceOf(ErasureNotSentError);
+    await expect(
+      eraseShownCandidate(queryClient, me("a@example.com"), "acme", epoch, down.client),
+    ).rejects.toBeInstanceOf(ErasureNotSentError);
     expect(down.calls).toEqual(["GET /v1/portal/me"]);
     const signedOut = fakeClient({ "GET /v1/portal/me": () => problem(401) });
-    await expect(eraseShownCandidate(me("a@example.com"), signedOut.client)).rejects.toMatchObject({ status: 401 });
+    await expect(
+      eraseShownCandidate(queryClient, me("a@example.com"), "acme", epoch, signedOut.client),
+    ).rejects.toMatchObject({ status: 401 });
   });
 
   it("says nothing was erased only after a definitive refusal", () => {

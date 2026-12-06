@@ -1319,6 +1319,7 @@
   },
   "privacy": {
     "request": {
+      "organizationMismatch": "Este link é de outra organização. Solicite abaixo um novo link de acesso para este portal.",
       "title": "Sua privacidade",
       "description": "Informe o e-mail usado na sua candidatura. Enviaremos um link para você ver o aviso de privacidade e gerenciar os seus consentimentos.",
       "emailHint": "O link funciona uma vez, por 24 horas.",
@@ -1360,7 +1361,7 @@
       "noticeTitle": "Aviso de privacidade",
       "noticeDescription": "Como os dados da sua candidatura são usados, por quanto tempo e quais são os seus direitos.",
       "candidateChangedTitle": "Outra pessoa entrou",
-      "candidateChangedDescription": "Outro link do portal de privacidade foi aberto neste navegador, então esta página agora mostra o cadastro desse link. Nada foi excluído."
+      "candidateChangedDescription": "Outro link do portal de privacidade foi aberto neste navegador, então esta página agora mostra o cadastro desse link."
     },
     "consents": {
       "title": "Seus consentimentos",
@@ -1469,6 +1470,7 @@
       }
     },
     "review": {
+      "sessionChanged": "Sua sessão mudou e o rascunho foi apagado. Abra a visão geral de privacidade para iniciar uma nova solicitação.",
       "title": "Pedir uma revisão",
       "description": "A sua solicitação não muda nada sozinha. Uma pessoa da organização a lê e responde; você lê a resposta neste portal, e avisamos por email quando ela estiver pronta.",
       "kindLabel": "O que você quer?",
@@ -1512,6 +1514,7 @@
       "noAnswer": "Ainda sem resposta. Uma pessoa da organização vai responder até {{date}}, e avisaremos por email quando a resposta estiver pronta."
     },
     "erase": {
+      "sessionChanged": "Sua sessão mudou. Abra a visão geral de privacidade para verificar o status de qualquer solicitação de exclusão.",
       "title": "Excluir seus dados",
       "description": "A exclusão remove os seus dados pessoais desta organização. Ela não pode ser desfeita.",
       "removedTitle": "O que é removido",

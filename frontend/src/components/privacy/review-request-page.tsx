@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 
@@ -8,6 +10,7 @@ import { Controller, useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 
+import { AuthCard } from "@/components/auth/auth-card";
 import { useRequestLabels } from "@/components/candidates/candidate-labels";
 import { FieldShell } from "@/components/forms/field-shell";
 import { Button } from "@/components/ui/button";
@@ -15,19 +18,23 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { isApiError } from "@/lib/api-client";
 import {
-  createReviewRequest,
+  getPortalSessionEpoch,
+  isSessionForAddress,
   PORTAL_ME_QUERY_KEY,
   type PortalMe,
   REVIEW_KINDS,
   REVIEW_MESSAGE_MAX,
   type ReviewKind,
+  requestReviewForShownCandidate,
 } from "@/lib/portal";
 import { serverFieldErrors } from "@/lib/server-errors";
 
 import { MONO_CLASSES, USER_CONTENT, useFormatDateTime } from "./portal-format";
 import { PortalMeGate } from "./portal-me-gate";
+import { PortalRequestCard } from "./portal-request-card";
 import { PortalBackLink, PortalPageHeader } from "./portal-section";
 import { usePortalSessionEnded } from "./use-portal-session-ended";
+import { usePortalSessionEpoch } from "./use-portal-session-epoch";
 
 /** The evaluation select's value for a request about no evaluation in particular. */
 const NO_EVALUATION = "none";
@@ -57,14 +64,58 @@ export type ReviewRequestSearch = { kind?: ReviewKind; evaluation?: string };
 export function ReviewRequestPage() {
   const { organizationSlug } = useParams({ from: "/privacy/$organizationSlug/requests/new" });
   const { t } = useTranslation();
+  const epoch = usePortalSessionEpoch();
+  const [openingEpoch] = useState(epoch);
+  const [sessionChanged, setSessionChanged] = useState(false);
+  if (sessionChanged || epoch !== openingEpoch) {
+    return (
+      <AuthCard
+        testId="privacy-review-session-changed"
+        title={t("privacy.review.title")}
+        description={t("privacy.review.sessionChanged")}
+      >
+        <PortalBackLink organizationSlug={organizationSlug} testId="privacy-review-back" />
+        <Button
+          type="button"
+          variant="secondary"
+          disabled
+          className="bg-muted text-muted-foreground disabled:opacity-100"
+          data-testid="privacy-review-submit"
+        >
+          {t("privacy.review.submit")}
+        </Button>
+      </AuthCard>
+    );
+  }
   return (
     <PortalMeGate organizationSlug={organizationSlug} testId="page-privacy-review" title={t("privacy.review.title")}>
-      {(me) => <ReviewRequestForm organizationSlug={organizationSlug} me={me} />}
+      {(me) =>
+        isSessionForAddress(me, organizationSlug) ? (
+          <ReviewRequestForm
+            organizationSlug={organizationSlug}
+            me={me}
+            openingEpoch={openingEpoch}
+            onSessionChanged={() => setSessionChanged(true)}
+          />
+        ) : (
+          <PortalRequestCard organizationSlug={organizationSlug} reason="organization-mismatch" />
+        )
+      }
     </PortalMeGate>
   );
 }
 
-function ReviewRequestForm({ organizationSlug, me }: { organizationSlug: string; me: PortalMe }) {
+function ReviewRequestForm({
+  organizationSlug,
+  me,
+  openingEpoch,
+  onSessionChanged,
+}: {
+  organizationSlug: string;
+  me: PortalMe;
+  openingEpoch: string;
+  onSessionChanged: () => void;
+}) {
   const { t, i18n } = useTranslation();
   const search = useSearch({ from: "/privacy/$organizationSlug/requests/new" });
   const labels = useRequestLabels();
@@ -83,13 +134,17 @@ function ReviewRequestForm({ organizationSlug, me }: { organizationSlug: string;
   const kind = useWatch({ control: form.control, name: "kind" });
   const mutation = useMutation({
     mutationFn: (values: ReviewValues) =>
-      createReviewRequest({
+      requestReviewForShownCandidate(queryClient, me, organizationSlug, openingEpoch, {
         kind: values.kind,
         message: values.message,
         ai_audit_entry_id:
           values.kind === "human_review" && values.evaluation !== NO_EVALUATION ? values.evaluation : null,
       }),
     onSuccess: (request) => {
+      if (!request || getPortalSessionEpoch(queryClient) !== openingEpoch) {
+        onSessionChanged();
+        return;
+      }
       void queryClient.invalidateQueries({ queryKey: PORTAL_ME_QUERY_KEY });
       void navigate({
         to: "/privacy/$organizationSlug/requests/$requestId",
@@ -98,6 +153,10 @@ function ReviewRequestForm({ organizationSlug, me }: { organizationSlug: string;
       });
     },
     onError: (error) => {
+      if (getPortalSessionEpoch(queryClient) !== openingEpoch) {
+        onSessionChanged();
+        return;
+      }
       if (sessionEnded(error)) {
         return;
       }

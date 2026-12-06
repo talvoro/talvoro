@@ -12,6 +12,13 @@ import { type QueryClient, queryOptions } from "@tanstack/react-query";
 
 import { type ApiClient, type ApiError, createApiClient, isApiError } from "./api-client";
 import type { components } from "./api-types.gen";
+import {
+  announcePortalSessionChange,
+  clearPortalSessionRecord,
+  readPortalSessionRecord,
+  readPortalSessionVersion,
+  recordPortalSession,
+} from "./portal-session";
 
 export type PortalMe = components["schemas"]["PortalMe"];
 export type PortalNotice = components["schemas"]["NoticeBody"];
@@ -94,9 +101,10 @@ async function readForSession<T>(load: () => Promise<T>): Promise<PortalRead<T>>
 export function currentPortalRead<T>(query: {
   status: "pending" | "error" | "success";
   isFetchedAfterMount: boolean;
+  isFetching: boolean;
   data: PortalRead<T> | undefined;
 }): PortalRead<T> | undefined {
-  return query.status === "success" && query.isFetchedAfterMount ? query.data : undefined;
+  return query.status === "success" && query.isFetchedAfterMount && !query.isFetching ? query.data : undefined;
 }
 
 /** Whether the API refused the link itself (unknown, expired, used, or an erased candidate). */
@@ -142,17 +150,43 @@ export async function requestPortalLink(
 
 /**
  * `POST /v1/portal/sessions`: redeems the link and keeps the overview it answers with. The new
- * session replaces any earlier one in this browser, so what the portal loaded for it is forgotten.
+ * session replaces any earlier one in this browser, so what the portal loaded for it is forgotten,
+ * here and in every other tab. The organization of the portal address the link opened is recorded
+ * with the session (`portal-session.ts`).
  */
 export async function openPortalSession(
   queryClient: QueryClient,
   token: string,
+  organizationSlug: string,
   client: ApiClient = portalClient,
 ): Promise<PortalMe> {
   const me = await client.POST("/v1/portal/sessions", { body: { token } });
+  await queryClient.cancelQueries({ queryKey: PORTAL_ME_QUERY_KEY });
   forgetPortalCandidate(queryClient);
   queryClient.setQueryData<PortalMe>(PORTAL_ME_QUERY_KEY, me);
+  recordPortalSession({
+    organizationSlug,
+    organizationName: me.controller.organization_name,
+    businessUnitName: me.controller.business_unit_name,
+  });
+  announcePortalSessionChange();
   return me;
+}
+
+/**
+ * Whether the session belongs to the organization of the portal's address (`organizationSlug`):
+ * the session was recorded for that address at sign-in, and the overview names the same
+ * controller. Without a record (another browser profile signed in, or storage is off), it cannot
+ * be told, and the answer is no.
+ */
+export function isSessionForAddress(me: PortalMe, organizationSlug: string): boolean {
+  const record = readPortalSessionRecord();
+  return (
+    record !== null &&
+    record.organizationSlug.toLowerCase() === organizationSlug.toLowerCase() &&
+    record.organizationName === me.controller.organization_name &&
+    record.businessUnitName === me.controller.business_unit_name
+  );
 }
 
 /** `GET /v1/portal/me`. A `401` means there is no portal session. */
@@ -182,13 +216,23 @@ export async function loadPortalMe(
   queryClient: QueryClient,
   signal?: AbortSignal,
   client: ApiClient = portalClient,
-): Promise<PortalMe> {
-  const me = await fetchPortalMe(signal, client);
+): Promise<PortalMe | null> {
   const cached = queryClient.getQueryData<PortalMe>(PORTAL_ME_QUERY_KEY);
-  if (cached && !isSamePortalCandidate(cached, me)) {
-    forgetPortalCandidate(queryClient);
+  try {
+    const me = await fetchPortalMe(signal, client);
+    if (!signal?.aborted && cached && !isSamePortalCandidate(cached, me)) {
+      forgetPortalCandidate(queryClient);
+    }
+    return me;
+  } catch (error) {
+    if (!isSignedOutOfPortal(error)) {
+      throw error;
+    }
+    if (!signal?.aborted && cached) {
+      forgetPortalCandidate(queryClient);
+    }
+    return null;
   }
-  return me;
 }
 
 /**
@@ -220,8 +264,8 @@ export function fetchConsentReceipt(
 }
 
 /**
- * A consent receipt, read again each time its page opens: a receipt never changes, but who may read
- * it does. It leaves the cache as soon as no page shows it.
+ * A consent receipt, read again each time its page opens or the tab regains focus: a receipt never
+ * changes, but who may read it does. It leaves the cache as soon as no page shows it.
  */
 export function portalReceiptQuery(consentId: string, client: ApiClient = portalClient) {
   return queryOptions({
@@ -229,7 +273,7 @@ export function portalReceiptQuery(consentId: string, client: ApiClient = portal
     queryFn: ({ signal }) => readForSession(() => fetchConsentReceipt(consentId, signal, client)),
     staleTime: 0,
     gcTime: 0,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -240,8 +284,9 @@ export function fetchPortalExport(signal?: AbortSignal, client: ApiClient = port
 
 /**
  * Downloads the export and hands it to `save`, for the session that started it only: a sign-out,
- * an ended session, or a sign-in that replaced it cancels the request, and an answer that still
- * arrives after that is dropped. Resolves `true` once saved, `false` when cancelled. The document
+ * an ended session, an erasure, or a sign-in that replaced it, in this tab or another, cancels the
+ * request, and an answer that still arrives after that is dropped: the session is checked again
+ * right before the file is saved. Resolves `true` once saved, `false` when cancelled. The document
  * itself is never returned, so it stays out of the mutation cache.
  */
 export async function downloadPortalExport(
@@ -250,12 +295,12 @@ export async function downloadPortalExport(
   client: ApiClient = portalClient,
 ): Promise<boolean> {
   const session = portalSession(queryClient);
-  const epoch = session.epoch;
+  const epoch = getPortalSessionEpoch(queryClient);
   const controller = new AbortController();
   session.exports.add(controller);
   try {
     const data = await fetchPortalExport(controller.signal, client);
-    if (session.epoch !== epoch) {
+    if (getPortalSessionEpoch(queryClient) !== epoch) {
       return false;
     }
     save(data);
@@ -291,8 +336,9 @@ export function fetchPortalRequest(
 }
 
 /**
- * A privacy request, read again each time its page opens, since an answer can arrive at any time.
- * It leaves the cache as soon as no page shows it.
+ * A privacy request, read again each time its page opens or the tab regains focus, since an answer
+ * can arrive at any time and who may read it can change. It leaves the cache as soon as no page
+ * shows it.
  */
 export function portalRequestQuery(requestId: string, client: ApiClient = portalClient) {
   return queryOptions({
@@ -300,7 +346,7 @@ export function portalRequestQuery(requestId: string, client: ApiClient = portal
     queryFn: ({ signal }) => readForSession(() => fetchPortalRequest(requestId, signal, client)),
     staleTime: 0,
     gcTime: 0,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -314,29 +360,78 @@ export class ErasureNotSentError extends Error {
   override readonly name = "ErasureNotSentError";
 }
 
-/** The candidate signed in now is not the one the erasure page showed: nothing was sent. */
-export type ErasureOutcome = { kind: "erased"; receipt: ErasureReceipt } | { kind: "candidate-changed"; me: PortalMe };
+/** The response is usable only while the session still matches the confirmation. */
+export type ErasureOutcome = { kind: "erased"; receipt: ErasureReceipt } | { kind: "session-changed" };
 
 /**
- * Erases the data of the candidate the page showed (`shown`), and of no one else. The erasure
- * request names no candidate (the cookie does), and the cookie is shared by every tab, so the
- * overview is read again first: for another candidate, nothing is sent. A `401` of that check
- * rejects as it is; any other failure of it rejects with `ErasureNotSentError`.
+ * Rechecks the page's candidate and organization before sending the confirmation. The API uses
+ * the cookie to identify the candidate. If the session changes while the request is in flight,
+ * the page can no longer confirm the outcome for the candidate it showed.
  */
-export async function eraseShownCandidate(shown: PortalMe, client: ApiClient = portalClient): Promise<ErasureOutcome> {
+export async function eraseShownCandidate(
+  queryClient: QueryClient,
+  shown: PortalMe,
+  organizationSlug: string,
+  openingEpoch: string,
+  client: ApiClient = portalClient,
+): Promise<ErasureOutcome> {
+  const changed = () => getPortalSessionEpoch(queryClient) !== openingEpoch;
   let current: PortalMe;
   try {
     current = await fetchPortalMe(undefined, client);
   } catch (error) {
+    if (changed()) {
+      return { kind: "session-changed" };
+    }
     if (isSignedOutOfPortal(error)) {
       throw error;
     }
     throw new ErasureNotSentError("The check before the erasure failed", { cause: error });
   }
-  if (!isSamePortalCandidate(shown, current)) {
-    return { kind: "candidate-changed", me: current };
+  if (changed() || !isSamePortalCandidate(shown, current) || !isSessionForAddress(current, organizationSlug)) {
+    return { kind: "session-changed" };
   }
-  return { kind: "erased", receipt: await eraseMyData(client) };
+  try {
+    const receipt = await eraseMyData(client);
+    return changed() ? { kind: "session-changed" } : { kind: "erased", receipt };
+  } catch (error) {
+    if (changed()) {
+      return { kind: "session-changed" };
+    }
+    throw error;
+  }
+}
+
+/**
+ * A completed erasure ended the session on the server: cancels the exports still on their way,
+ * forgets everything the portal loaded and the session's organization, and tells the other tabs.
+ */
+export function endErasedPortalSession(queryClient: QueryClient): void {
+  forgetPortalCandidate(queryClient);
+  clearPortalSessionRecord();
+  void queryClient.resetQueries({ queryKey: PORTAL_ME_QUERY_KEY });
+  announcePortalSessionChange();
+}
+
+/** Files a review request only while the opening session still matches the current overview. */
+export async function requestReviewForShownCandidate(
+  queryClient: QueryClient,
+  shown: PortalMe,
+  organizationSlug: string,
+  openingEpoch: string,
+  body: CreateReviewRequest,
+  client: ApiClient = portalClient,
+): Promise<PortalRequestEntry | null> {
+  const changed = () => getPortalSessionEpoch(queryClient) !== openingEpoch;
+  if (changed()) {
+    return null;
+  }
+  const current = await fetchPortalMe(undefined, client);
+  if (changed() || !isSamePortalCandidate(shown, current) || !isSessionForAddress(current, organizationSlug)) {
+    return null;
+  }
+  const request = await createReviewRequest(body, client);
+  return changed() ? null : request;
 }
 
 /**
@@ -352,13 +447,16 @@ export function isErasureRefused(error: unknown): boolean {
 }
 
 /**
- * `DELETE /v1/portal/sessions/current`, then forgets everything the portal loaded. A pending export
- * is cancelled before the request, so it cannot finish after the candidate asked to sign out.
+ * `DELETE /v1/portal/sessions/current`, then forgets everything the portal loaded, here and in
+ * every other tab. A pending export is cancelled before the request, so it cannot finish after the
+ * candidate asked to sign out.
  */
 export async function signOutOfPortal(queryClient: QueryClient, client: ApiClient = portalClient): Promise<void> {
   forgetPortalCandidate(queryClient);
   await client.DELETE("/v1/portal/sessions/current");
   endPortalSession(queryClient);
+  clearPortalSessionRecord();
+  announcePortalSessionChange();
 }
 
 /**
@@ -372,22 +470,34 @@ export function endPortalSession(queryClient: QueryClient): void {
 }
 
 /** One portal session as this tab sees it: a counter that moves when it ends, and its exports in flight. */
-type PortalSessionState = { epoch: number; exports: Set<AbortController> };
+type PortalSessionState = { epoch: number; exports: Set<AbortController>; listeners: Set<() => void> };
 
 const portalSessions = new WeakMap<QueryClient, PortalSessionState>();
 
 function portalSession(queryClient: QueryClient): PortalSessionState {
   let session = portalSessions.get(queryClient);
   if (!session) {
-    session = { epoch: 0, exports: new Set() };
+    session = { epoch: 0, exports: new Set(), listeners: new Set() };
     portalSessions.set(queryClient, session);
   }
   return session;
 }
 
+export function getPortalSessionEpoch(queryClient: QueryClient): string {
+  return `${portalSession(queryClient).epoch}:${readPortalSessionVersion() ?? ""}`;
+}
+
+export function subscribeToPortalSession(queryClient: QueryClient, listener: () => void): () => void {
+  const { listeners } = portalSession(queryClient);
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 /**
  * The session ended, or another replaced it: cancels the exports it started and drops the
- * requests and receipts it read. The overview is left to the caller, which resets or replaces it.
+ * requests and receipts it read. A page that shows one of them shows it no more, and reads it
+ * again for the session there is now. The overview is left to the caller, which resets or
+ * replaces it.
  */
 export function forgetPortalCandidate(queryClient: QueryClient): void {
   const session = portalSession(queryClient);
@@ -396,6 +506,9 @@ export function forgetPortalCandidate(queryClient: QueryClient): void {
     controller.abort();
   }
   session.exports.clear();
-  queryClient.removeQueries({ queryKey: ["portal", "receipt"] });
-  queryClient.removeQueries({ queryKey: ["portal", "request"] });
+  for (const listener of session.listeners) {
+    listener();
+  }
+  void queryClient.resetQueries({ queryKey: ["portal", "receipt"] });
+  void queryClient.resetQueries({ queryKey: ["portal", "request"] });
 }

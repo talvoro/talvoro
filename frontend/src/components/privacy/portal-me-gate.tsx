@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import { AuthCard } from "@/components/auth/auth-card";
 import { QueryError, QueryLoading } from "@/components/shell/query-status";
-import { isSignedOutOfPortal, type PortalMe } from "@/lib/portal";
+import type { PortalMe } from "@/lib/portal";
 
 import { usePortalMe } from "./portal-page";
 import { PortalRequestCard } from "./portal-request-card";
@@ -31,7 +31,7 @@ export function PortalMeGate({
   if (me.data) {
     return children(me.data);
   }
-  if (me.isError && isSignedOutOfPortal(me.error)) {
+  if (me.data === null) {
     return <PortalRequestCard organizationSlug={organizationSlug} />;
   }
   if (me.isError) {
