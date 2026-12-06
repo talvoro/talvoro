@@ -25,6 +25,8 @@ FROM portal_sessions s
 JOIN candidates c ON c.organization_id = s.organization_id
     AND c.business_unit_id = s.business_unit_id AND c.id = s.candidate_id
 WHERE s.token_sha256 = $1
+  AND s.idle_expires_at > to_timestamp($2::float8 / 1000000)
+  AND s.absolute_expires_at > to_timestamp($2::float8 / 1000000)
 FOR SHARE OF c";
 
 const FIND: &str = "\
@@ -54,9 +56,10 @@ const PURGE: &str =
     "DELETE FROM portal_sessions WHERE idle_expires_at <= to_timestamp($1::float8 / 1000000)";
 
 /// System scope: the portal session of `token`, if it exists, has not expired, and its
-/// candidate still has the session's email address and has not been anonymized. An expired
-/// session or one with an invalid binding is deleted. The idle expiry moves to `now` plus 30 minutes (never past the absolute expiry) when
-/// the last extension is a minute old or more.
+/// candidate still has the session's email address and has not been anonymized. Sessions
+/// already expired are left for the purge job. A session found expired or with an invalid
+/// binding after locking the candidate is deleted. The idle expiry moves to `now` plus 30
+/// minutes (never past the absolute expiry) when the last extension is a minute old or more.
 pub async fn authenticate(
     pool: &PgPool,
     token: &SessionToken,
@@ -66,6 +69,7 @@ pub async fn authenticate(
     let token_sha256 = token.hash();
     let Some(candidate) = sqlx::query(LOCK_CANDIDATE)
         .bind(&token_sha256[..])
+        .bind(micros(clock.now()))
         .fetch_optional(tx.conn())
         .await?
     else {

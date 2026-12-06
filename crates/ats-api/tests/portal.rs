@@ -477,6 +477,38 @@ async fn spent_and_expired_links_do_not_wait_for_the_candidate_lock() {
 }
 
 #[tokio::test]
+async fn an_expired_session_is_refused_during_a_candidate_write() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let id = candidate(&app, &acme, acme.unit, &unique_email("expired-session")).await;
+    let opened = redeem(&app.router, &last_token(&sender, "acme")).await;
+    assert_eq!(opened.status, 200, "{}", opened.text);
+    let cookie = opened.portal_cookie();
+    app.clock.advance(ats_core::portal::SESSION_IDLE_TIMEOUT);
+
+    let mut writer = testing::tenant_tx(&app.pool, acme.id).await;
+    testing::try_execute(
+        &mut writer,
+        "UPDATE candidates SET full_name = 'Updated Name' WHERE organization_id = $1 AND id = $2",
+        acme.id.as_uuid(),
+        uuid::Uuid::parse_str(&id).unwrap(),
+    )
+    .await
+    .expect("update the candidate");
+    let pid = testing::backend_pid(&mut writer).await;
+
+    let response = tokio::select! {
+        response = portal_call(&app.router, "GET", "/v1/portal/me", &cookie, None) => response,
+        () = testing::until_someone_waits_on(&app.pool, pid) => {
+            panic!("expired session waits for the candidate write");
+        }
+    };
+    common::team::assert_problem(&response, 401, "unauthenticated");
+    writer.commit().await.unwrap();
+}
+
+#[tokio::test]
 async fn two_concurrent_redemptions_of_one_token_open_exactly_one_session() {
     let sender = Arc::new(RecordingEmailSender::new());
     let app = AuthApp::with_email(sender.clone()).await;
