@@ -1,4 +1,5 @@
-//! The legal guardrail (job requisitions spec §6.2, §6.3, S2 AC 4 to 7).
+//! The legal guardrail (job requisitions spec §6.2, §6.3, S2 AC 4 to 7, S2b AC 2 to 4; ADR 0005
+//! §6).
 
 use proptest::prelude::*;
 use unicode_normalization::UnicodeNormalization;
@@ -6,7 +7,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::country_packs::job_rules::{self, data_lines};
-use crate::country_packs::{CountryCode, CountryPack, Currency};
+use crate::country_packs::{CountryCode, CountryPack, Currency, RuleScope, VectorField};
 use crate::jobs::{
     AutopilotMode, Criterion, DisqualifyingAnswer, KnockoutQuestion, Location, Requirements,
     Salary, SalaryPeriod, ScorecardTemplate,
@@ -93,8 +94,8 @@ fn utf16_slice(field: &str, start: usize, end: usize) -> Option<String> {
 fn field<'a>(content: &'a JobContent, pointer: &str) -> &'a str {
     checked_fields(content)
         .into_iter()
-        .find(|(p, _)| p == pointer)
-        .map(|(_, text)| text)
+        .find(|f| f.pointer == pointer)
+        .map(|f| f.text)
         .unwrap_or_else(|| panic!("no field {pointer}"))
 }
 
@@ -127,9 +128,28 @@ fn excerpt_is_a_phrase(excerpt: &str, rule_id: &str, language: JobLanguage) -> b
 const PREFIX: &str = "About the rôle 😀.\n";
 const SUFFIX: &str = "\nApply now.";
 
-/// AC 4: each pack's committed vectors pass in each language. A "must flag" text produces its
-/// rule's finding at the field it is in, with offsets inside the text and an excerpt that is a
-/// phrase of the rule; a "must not flag" text produces no finding at all.
+/// The rule named `id` of the baseline or `pack`.
+fn rule_of(pack: &dyn CountryPack, id: &str) -> JobRule {
+    [pack.job_rules(), CountryPackRegistry::baseline_job_rules()]
+        .iter()
+        .find_map(|set| set.rule(id))
+        .copied()
+        .unwrap_or_else(|| panic!("no rule {id}"))
+}
+
+/// Whether `finding` is one of a knockout rule.
+fn is_knockout(finding: &Finding) -> bool {
+    let pack = CountryPackRegistry::packs()
+        .iter()
+        .find(|pack| pack.job_rules().rule(finding.rule_id).is_some())
+        .expect("a pack's rule");
+    rule_of(*pack, finding.rule_id).scope == RuleScope::KnockoutQuestion
+}
+
+/// AC 4: each pack's committed text vectors pass in each language. A "must flag" text produces
+/// its rule's finding at every field it is in, with offsets inside the text and an excerpt that
+/// is a phrase of the rule; a "must not flag" text produces no finding, except that of a knockout
+/// rule where the text is a knockout question (S2b: a question there is checked as one).
 #[test]
 fn every_pack_passes_its_test_vectors() {
     let baseline = CountryPackRegistry::baseline_job_rules();
@@ -140,6 +160,9 @@ fn every_pack_passes_its_test_vectors() {
             let vectors =
                 job_rules::vectors(pack.job_rule_files(), language, pack.job_rules(), baseline);
             for vector in vectors {
+                if vector.field != VectorField::Text {
+                    continue;
+                }
                 checked += 1;
                 let mut content = compliant_job(code, language);
                 content.description = format!("{PREFIX}{}{SUFFIX}", vector.text);
@@ -150,7 +173,12 @@ fn every_pack_passes_its_test_vectors() {
                 assert_offsets(&content, &report);
                 let context = format!("{} {language} {:?}", pack.id(), vector.text);
                 match vector.expected {
-                    None => assert!(report.findings.is_empty(), "{context}: {report:?}"),
+                    None => assert!(
+                        report.findings.iter().all(
+                            |f| is_knockout(f) && f.pointer == "/knockout_questions/0/question"
+                        ),
+                        "{context}: {report:?}"
+                    ),
                     Some(rule_id) => {
                         let offset = utf16(PREFIX).len();
                         let text_end = offset + utf16(&vector.text).len();
@@ -224,13 +252,30 @@ fn without_accents(text: &str) -> String {
         .collect()
 }
 
+/// A job of `pack` in `language` with `text` in a field `rule_id` checks: the title, or the
+/// only knockout question for a knockout rule. Also returns the field's pointer.
+fn job_with_text_for(
+    pack: &dyn CountryPack,
+    language: JobLanguage,
+    rule_id: &str,
+    text: &str,
+) -> (JobContent, &'static str) {
+    let mut content = compliant_job(pack.countries()[0].as_str(), language);
+    if rule_of(pack, rule_id).scope == RuleScope::KnockoutQuestion {
+        content.knockout_questions = vec![question(text)];
+        (content, "/knockout_questions/0/question")
+    } else {
+        content.title = text.to_owned();
+        (content, "/title")
+    }
+}
+
 /// AC 7: every phrase of every pack matches as written, without its accents, decomposed, and in
 /// uppercase, in every language.
 #[test]
 fn every_phrase_matches_with_and_without_its_accents() {
     let mut accented = 0;
     for (pack, language, rule_id, phrase) in source_phrases() {
-        let code = pack.countries()[0].as_str();
         let text = written(phrase);
         let variants = [
             text.clone(),
@@ -243,14 +288,13 @@ fn every_phrase_matches_with_and_without_its_accents() {
             accented += 1;
         }
         for variant in variants {
-            let mut content = compliant_job(code, language);
-            content.title = variant.clone();
+            let (content, pointer) = job_with_text_for(pack, language, rule_id, &variant);
             let report = JobGuardrail::check(&content);
             assert!(
                 report
                     .findings
                     .iter()
-                    .any(|f| f.rule_id == rule_id && f.pointer == "/title"),
+                    .any(|f| f.rule_id == rule_id && f.pointer == pointer),
                 "{} {language} {rule_id}: {variant:?}",
                 pack.id()
             );
@@ -436,6 +480,11 @@ fn the_report_lists_findings_in_field_order_with_utf16_offsets() {
             ),
             (
                 "/knockout_questions/0/question",
+                "generic.knockout.age_bound",
+                Some((0, 16))
+            ),
+            (
+                "/knockout_questions/0/question",
                 "generic.age.range",
                 Some((8, 26))
             ),
@@ -514,7 +563,12 @@ fn a_warn_vector_never_blocks() {
                 }
                 checked += 1;
                 let mut content = compliant_job(code, language);
-                content.title = vector.text.to_owned();
+                match vector.field {
+                    VectorField::Text => content.title = vector.text.to_owned(),
+                    VectorField::KnockoutQuestion => {
+                        content.knockout_questions = vec![question(&vector.text)];
+                    }
+                }
                 let report = JobGuardrail::check(&content);
                 assert!(
                     !report.blocking,
@@ -583,8 +637,13 @@ fn warnings_alone_do_not_block() {
     assert!(!report.blocking);
 }
 
-/// The `block` phrases of the rules that apply to a job of `pack` in `language`, written out.
-fn block_phrases(pack: &dyn CountryPack, language: JobLanguage) -> Vec<(&'static str, String)> {
+/// The `block` phrases of the rules that apply to a field of `kind` of a job of `pack` in
+/// `language`, written out.
+fn block_phrases(
+    pack: &dyn CountryPack,
+    language: JobLanguage,
+    kind: FieldKind,
+) -> Vec<(&'static str, String)> {
     let baseline = CountryPackRegistry::baseline_job_rules();
     source_phrases()
         .into_iter()
@@ -594,7 +653,9 @@ fn block_phrases(pack: &dyn CountryPack, language: JobLanguage) -> Vec<(&'static
                 && [pack.job_rules(), baseline]
                     .iter()
                     .find_map(|set| set.rule(rule_id))
-                    .is_some_and(|rule| rule.severity == Severity::Block)
+                    .is_some_and(|rule| {
+                        rule.severity == Severity::Block && rule.scope.applies_to(kind)
+                    })
         })
         .map(|(_, _, rule_id, phrase)| (rule_id, written(phrase)))
         .collect()
@@ -615,6 +676,9 @@ fn text() -> impl Strategy<Value = String> {
             Just("35".to_owned()),
             Just("rôle".to_owned()),
             Just("native".to_owned()),
+            Just("are you".to_owned()),
+            Just("pregnant".to_owned()),
+            Just("?".to_owned()),
         ],
         0..40,
     )
@@ -629,7 +693,7 @@ fn arbitrary_job() -> impl Strategy<Value = JobContent> {
         text(),
         text(),
         prop::collection::vec((text(), text()), 0..3),
-        prop::collection::vec(text(), 0..3),
+        prop::collection::vec((text(), any::<bool>()), 0..3),
         prop::option::of(text()),
     )
         .prop_map(
@@ -642,7 +706,16 @@ fn arbitrary_job() -> impl Strategy<Value = JobContent> {
                     .iter()
                     .map(|(name, description)| criterion(name, description))
                     .collect();
-                content.knockout_questions = questions.iter().map(|q| question(q)).collect();
+                content.knockout_questions = questions
+                    .iter()
+                    .map(|(q, yes)| {
+                        let mut question = question(q);
+                        if *yes {
+                            question.disqualifying_answer = DisqualifyingAnswer::Yes;
+                        }
+                        question
+                    })
+                    .collect();
                 content.location.city = city;
                 content
             },
@@ -653,7 +726,7 @@ fn arbitrary_job() -> impl Strategy<Value = JobContent> {
 fn pointers(content: &JobContent) -> Vec<String> {
     checked_fields(content)
         .into_iter()
-        .map(|(pointer, _)| pointer)
+        .map(|f| f.pointer)
         .collect()
 }
 
@@ -711,10 +784,15 @@ fn ignorable() -> impl Strategy<Value = char> {
     ])
 }
 
-/// The rule IDs a check of `title` reports in a job of `pack` in `language`.
-fn title_rules(pack: &dyn CountryPack, language: JobLanguage, title: &str) -> Vec<&'static str> {
-    let mut content = compliant_job(pack.countries()[0].as_str(), language);
-    content.title = title.to_owned();
+/// The rule IDs a check of `text` reports in a job of `pack` in `language`, with `text` in a
+/// field `rule_id` checks ([`job_with_text_for`]).
+fn field_rules(
+    pack: &dyn CountryPack,
+    language: JobLanguage,
+    rule_id: &str,
+    text: &str,
+) -> Vec<&'static str> {
+    let (content, _) = job_with_text_for(pack, language, rule_id, text);
     let report = JobGuardrail::check(&content);
     assert_offsets(&content, &report);
     let mut rules: Vec<&'static str> = report.findings.iter().map(|f| f.rule_id).collect();
@@ -746,9 +824,9 @@ proptest! {
             hidden.insert(at, c);
         }
         let hidden: String = hidden.into_iter().collect();
-        let expected = title_rules(pack, language, &plain);
+        let expected = field_rules(pack, language, rule_id, &plain);
         prop_assert!(expected.contains(&rule_id));
-        prop_assert_eq!(title_rules(pack, language, &hidden), expected, "{:?}", hidden);
+        prop_assert_eq!(field_rules(pack, language, rule_id, &hidden), expected, "{:?}", hidden);
     }
 }
 
@@ -792,10 +870,11 @@ proptest! {
     ) {
         let mut content = content;
         let pack = CountryPackRegistry::for_country(content.location.country);
-        let phrases = block_phrases(pack, content.language);
+        let field = field_choice.get(&checked_fields(&content)).clone();
+        let phrases = block_phrases(pack, content.language, field.kind);
         prop_assert!(!phrases.is_empty());
         let (rule_id, phrase) = phrase_choice.get(&phrases).clone();
-        let pointer = field_choice.get(&pointers(&content)).clone();
+        let pointer = field.pointer;
         let value = field_mut(&mut content, &pointer);
         let boundaries: Vec<usize> = value
             .char_indices()
@@ -813,4 +892,347 @@ proptest! {
             "{} not found at {}", rule_id, pointer
         );
     }
+}
+
+/// A question that no rule flags in any language.
+const PLAIN_QUESTION: &str = "OK?";
+
+/// S2b AC 2: each pack's committed knockout vectors pass in each language. A "must flag"
+/// question produces its rule's finding with its severity and code at
+/// `/knockout_questions/<i>/question`, with offsets inside the question and an excerpt that is a
+/// phrase of the rule; a "must not flag" question produces no finding at all.
+#[test]
+fn every_pack_passes_its_knockout_vectors() {
+    let baseline = CountryPackRegistry::baseline_job_rules();
+    let mut checked = 0;
+    for pack in CountryPackRegistry::packs() {
+        let code = pack.countries()[0].as_str();
+        for &language in JobLanguage::ALL {
+            let vectors =
+                job_rules::vectors(pack.job_rule_files(), language, pack.job_rules(), baseline);
+            for vector in vectors {
+                if vector.field != VectorField::KnockoutQuestion {
+                    continue;
+                }
+                checked += 1;
+                for index in [0, 2] {
+                    let mut content = compliant_job(code, language);
+                    content.knockout_questions = vec![question(PLAIN_QUESTION); index];
+                    content.knockout_questions.push(question(&vector.text));
+                    let report = JobGuardrail::check(&content);
+                    assert_offsets(&content, &report);
+                    let context = format!("{} {language} {:?} at {index}", pack.id(), vector.text);
+                    let pointer = format!("/knockout_questions/{index}/question");
+                    assert!(
+                        report.findings.iter().all(|f| f.pointer == pointer),
+                        "{context}: {report:?}"
+                    );
+                    let Some(rule_id) = vector.expected else {
+                        assert!(report.findings.is_empty(), "{context}: {report:?}");
+                        continue;
+                    };
+                    let rule = rule_of(*pack, rule_id);
+                    let found = report
+                        .findings
+                        .iter()
+                        .find(|f| f.rule_id == rule_id)
+                        .unwrap_or_else(|| panic!("{context}: no finding: {report:?}"));
+                    assert_eq!(found.severity, rule.severity, "{context}");
+                    assert_eq!(found.code(), format!("compliance.{rule_id}"), "{context}");
+                    let text = found.text.as_ref().expect("a phrase finding");
+                    assert!(
+                        text.end <= utf16(&vector.text).len(),
+                        "{context}: {found:?}"
+                    );
+                    assert!(
+                        excerpt_is_a_phrase(&text.excerpt, rule_id, language),
+                        "{context}: {found:?}"
+                    );
+                    assert_eq!(
+                        report.blocking,
+                        report
+                            .findings
+                            .iter()
+                            .any(|f| f.severity == Severity::Block),
+                        "{context}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(checked > 80, "{checked}");
+}
+
+/// S2b AC 2 and ADR 0005 §6, loader check 4: every vector whose `expected` is a knockout rule,
+/// checked as text (the title, the description, a criterion, the city), produces no finding of
+/// any knockout rule. So the knockout phrases never run on a description.
+#[test]
+fn knockout_vectors_as_text_produce_no_knockout_finding() {
+    let baseline = CountryPackRegistry::baseline_job_rules();
+    let mut checked = 0;
+    for pack in CountryPackRegistry::packs() {
+        let code = pack.countries()[0].as_str();
+        for &language in JobLanguage::ALL {
+            let vectors =
+                job_rules::vectors(pack.job_rule_files(), language, pack.job_rules(), baseline);
+            for vector in vectors {
+                let Some(rule_id) = vector.expected else {
+                    continue;
+                };
+                if rule_of(*pack, rule_id).scope != RuleScope::KnockoutQuestion {
+                    continue;
+                }
+                checked += 1;
+                let mut content = compliant_job(code, language);
+                content.title = vector.text.clone();
+                content.description = format!("{PREFIX}{}{SUFFIX}", vector.text);
+                content.requirements.criteria = vec![criterion(&vector.text, &vector.text)];
+                content.location.city = Some(vector.text.clone());
+                let report = JobGuardrail::check(&content);
+                assert!(
+                    !report.findings.iter().any(is_knockout),
+                    "{} {language} {:?}: {report:?}",
+                    pack.id(),
+                    vector.text
+                );
+                // The same text as a knockout question is found.
+                content.knockout_questions = vec![question(&vector.text)];
+                let report = JobGuardrail::check(&content);
+                assert!(
+                    report
+                        .findings
+                        .iter()
+                        .any(|f| f.rule_id == rule_id
+                            && f.pointer == "/knockout_questions/0/question"),
+                    "{} {language} {:?}: {report:?}",
+                    pack.id(),
+                    vector.text
+                );
+            }
+        }
+    }
+    assert!(checked > 60, "{checked}");
+}
+
+/// The first knockout question vector of the baseline in `language` that expects `rule_id`.
+/// Read from the pack data, so no non-English text lives in Rust (`CLAUDE.md` §1).
+fn baseline_knockout_vector(rule_id: &str, language: JobLanguage) -> String {
+    let baseline = CountryPackRegistry::baseline_job_rules();
+    let generic = CountryPackRegistry::packs()
+        .iter()
+        .find(|pack| pack.id() == baseline.pack)
+        .expect("the generic pack");
+    job_rules::vectors(generic.job_rule_files(), language, baseline, baseline)
+        .into_iter()
+        .find(|v| v.field == VectorField::KnockoutQuestion && v.expected == Some(rule_id))
+        .map(|v| v.text)
+        .unwrap_or_else(|| panic!("no {language} knockout vector of {rule_id}"))
+}
+
+/// S2b AC 3: "Do you have a disability?" as a knockout question gets the baseline `warn` in a
+/// job of every pack, and only a US job also gets `us.knockout.disability`, a `block`. In both
+/// languages.
+#[test]
+fn a_disability_question_warns_everywhere_and_blocks_in_the_us() {
+    for &language in JobLanguage::ALL {
+        let text = baseline_knockout_vector("generic.knockout.disability", language);
+        if language == JobLanguage::EnUs {
+            assert_eq!(text, "Do you have a disability?");
+        }
+        for code in ["US", "DE", "BR", "JP"] {
+            let mut content = compliant_job(code, language);
+            content.knockout_questions = vec![question(&text)];
+            let report = JobGuardrail::check(&content);
+            let found: Vec<(&str, Severity, &str)> = report
+                .findings
+                .iter()
+                .map(|f| (f.rule_id, f.severity, f.pointer.as_str()))
+                .collect();
+            let pointer = "/knockout_questions/0/question";
+            let mut expected = vec![("generic.knockout.disability", Severity::Warn, pointer)];
+            if code == "US" {
+                expected.push(("us.knockout.disability", Severity::Block, pointer));
+            }
+            assert_eq!(found, expected, "{code} {language}");
+            assert_eq!(report.blocking, code == "US", "{code} {language}");
+            let pack = CountryPackRegistry::for_country(country(code));
+            assert_eq!(
+                pack.id().as_str(),
+                match code {
+                    "US" => "us",
+                    "DE" => "eu",
+                    "BR" => "br",
+                    _ => "generic",
+                }
+            );
+        }
+    }
+}
+
+/// S2b AC 5 in the core, and spec §6.3: "Are you pregnant?" blocks with either disqualifying
+/// answer, in every pack, at its question; the same words in the description find nothing.
+#[test]
+fn a_pregnancy_question_blocks_whatever_the_disqualifying_answer() {
+    for code in ["US", "DE", "BR", "JP"] {
+        let mut reports = Vec::new();
+        for answer in [DisqualifyingAnswer::Yes, DisqualifyingAnswer::No] {
+            let mut content = compliant_job(code, JobLanguage::EnUs);
+            content.knockout_questions = vec![
+                question("Do you have a valid driver's license?"),
+                KnockoutQuestion {
+                    disqualifying_answer: answer,
+                    ..question("Are you pregnant?")
+                },
+            ];
+            let report = JobGuardrail::check(&content);
+            assert_eq!(
+                summary(&report),
+                [(
+                    "/knockout_questions/1/question",
+                    "generic.knockout.pregnancy",
+                    Some((0, 16))
+                )],
+                "{code} {answer}"
+            );
+            assert!(report.blocking, "{code} {answer}");
+            assert_eq!(
+                report.findings[0].code(),
+                "compliance.generic.knockout.pregnancy"
+            );
+            assert_eq!(report.findings[0].category, RuleCategory::PregnancyOrFamily);
+            reports.push(report);
+        }
+        assert_eq!(reports[0], reports[1], "{code}");
+        let mut content = compliant_job(code, JobLanguage::EnUs);
+        content.description = "Are you pregnant? Our clinic can help.".to_owned();
+        assert!(JobGuardrail::check(&content).findings.is_empty(), "{code}");
+    }
+}
+
+/// Spec §6.3: the rules of scope `all` keep checking knockout questions, next to the knockout
+/// rules.
+#[test]
+fn rules_of_scope_all_still_check_knockout_questions() {
+    let mut content = compliant_job("US", JobLanguage::EnUs);
+    content.knockout_questions = vec![
+        question("Are you a US citizen?"),
+        question("Men only: are you married?"),
+    ];
+    let report = JobGuardrail::check(&content);
+    assert_eq!(
+        summary(&report),
+        [
+            (
+                "/knockout_questions/0/question",
+                "us.citizenship.requirement",
+                Some((10, 20))
+            ),
+            (
+                "/knockout_questions/1/question",
+                "generic.sex.preference",
+                Some((0, 8))
+            ),
+            (
+                "/knockout_questions/1/question",
+                "generic.knockout.marital_status",
+                Some((10, 25))
+            ),
+        ]
+    );
+    assert_offsets(&content, &report);
+}
+
+/// Changes every knockout question of `content` whose flag in `flips` is set: `yes` becomes
+/// `no` and `no` becomes `yes`.
+fn flip_answers(content: &mut JobContent, flips: &[bool]) {
+    for (question, flip) in content.knockout_questions.iter_mut().zip(flips) {
+        if *flip {
+            question.disqualifying_answer = match question.disqualifying_answer {
+                DisqualifyingAnswer::Yes => DisqualifyingAnswer::No,
+                DisqualifyingAnswer::No => DisqualifyingAnswer::Yes,
+            };
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 512,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// S2b AC 4: flipping any knockout question's `disqualifying_answer` between `yes` and `no`
+    /// leaves the report unchanged (spec decision P9).
+    #[test]
+    fn the_disqualifying_answer_never_changes_the_report(
+        content in arbitrary_job(),
+        phrase_choice in any::<prop::sample::Index>(),
+        flips in prop::collection::vec(any::<bool>(), 3),
+    ) {
+        let mut content = content;
+        // A knockout phrase in the first question, when there is one, so the report has a
+        // knockout finding to lose.
+        let pack = CountryPackRegistry::for_country(content.location.country);
+        let phrases = knockout_block_phrases(pack, content.language);
+        if let Some(first) = content.knockout_questions.first_mut() {
+            first.question = format!("{} {}", phrase_choice.get(&phrases).1, first.question);
+        }
+        let report = JobGuardrail::check(&content);
+        let mut flipped = content.clone();
+        flip_answers(&mut flipped, &flips);
+        prop_assert_eq!(&JobGuardrail::check(&flipped), &report);
+        flip_answers(&mut flipped, &[true; 3]);
+        prop_assert_eq!(&JobGuardrail::check(&flipped), &report);
+    }
+
+    /// S2b AC 4: inserting a knockout `block` phrase into any knockout question, between spaces,
+    /// yields that rule's `block` finding at that question and `blocking: true`.
+    #[test]
+    fn an_inserted_knockout_block_phrase_is_found_at_its_question(
+        content in arbitrary_job(),
+        extra in text(),
+        question_choice in any::<prop::sample::Index>(),
+        phrase_choice in any::<prop::sample::Index>(),
+        split in any::<prop::sample::Index>(),
+    ) {
+        let mut content = content;
+        if content.knockout_questions.is_empty() {
+            content.knockout_questions.push(question(&extra));
+        }
+        let pack = CountryPackRegistry::for_country(content.location.country);
+        let phrases = knockout_block_phrases(pack, content.language);
+        prop_assert!(!phrases.is_empty());
+        let (rule_id, phrase) = phrase_choice.get(&phrases).clone();
+        let index = question_choice.index(content.knockout_questions.len());
+        let value = &mut content.knockout_questions[index].question;
+        let boundaries: Vec<usize> = value
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain([value.len()])
+            .collect();
+        let at = *split.get(&boundaries);
+        *value = format!("{} {phrase} {}", &value[..at], &value[at..]);
+        let report = JobGuardrail::check(&content);
+        let pointer = format!("/knockout_questions/{index}/question");
+        prop_assert!(report.blocking);
+        prop_assert!(
+            report.findings.iter().any(|f| f.pointer == pointer
+                && f.rule_id == rule_id
+                && f.severity == Severity::Block),
+            "{} not found at {}", rule_id, pointer
+        );
+    }
+}
+
+/// The `block` phrases of the knockout rules that apply to a job of `pack` in `language`,
+/// written out.
+fn knockout_block_phrases(
+    pack: &dyn CountryPack,
+    language: JobLanguage,
+) -> Vec<(&'static str, String)> {
+    block_phrases(pack, language, FieldKind::KnockoutQuestion)
+        .into_iter()
+        .filter(|(rule_id, _)| rule_of(pack, rule_id).scope == RuleScope::KnockoutQuestion)
+        .collect()
 }
