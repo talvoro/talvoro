@@ -10,10 +10,11 @@ records), and decision B5 of the consent and privacy spec (`docs/specs/consent-p
    superuser and does not have `BYPASSRLS` (ADR 0003). The API checks this at startup and refuses
    to start otherwise, unless `DATABASE_ALLOW_RLS_BYPASS=true` is set, in which case it logs a
    warning on every start. Production and staging leave that variable unset.
-2. **In production, the API does not own the tables.** A production deployment uses two roles:
+2. **In production, the API does not own the tables.** A production deployment uses these two application roles:
    - an **owner role** (below, `talvoro_owner`) that owns the schema and runs the migrations;
    - an **API role** (below, `talvoro_api`) that the API and the job workers connect as. It
      owns nothing and holds only `SELECT` and `INSERT` on the append-only tables.
+   Deployments that enable the assessment runner also need the registry roles described below.
 3. **The append-only tables accept `INSERT` and `SELECT` only.** They are:
    - `privacy_consents`, the consent ledger;
    - `audit_logs`, the compliance audit trail;
@@ -75,7 +76,7 @@ After the migrations, and again after any upgrade, run these statements as `talv
 are idempotent:
 
 ```sql
--- Every table: read and write for the API.
+-- Application tables in public: read and write for the API.
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO talvoro_api;
 
 -- The append-only tables: SELECT and INSERT only.
@@ -93,6 +94,86 @@ TALVORO_MIGRATE_ON_START=false
 Erasure and the retention sweeper (consent and privacy spec §7.6, §7.8) only insert into the
 append-only tables: they write `withdrawn` and `expired` consent rows and audit rows, and never
 change or delete one. They need no privilege beyond the ones above.
+
+### Assessment signing registry and maintenance gate
+
+When the assessment runner is enabled, provision the signing registry as specified in
+[ADR 0013 §A1](../adr/0013-assessment-runner-and-finalization.md#a1-a-credential-for-one-submission).
+Keep its tables and routines in their own non-public schema, owned by a dedicated non-login
+role. The bulk and default grants above apply to `public` only. Never extend them to the
+registry schema. Revoke public privileges on that schema and its objects, including default
+public execution on registry routines. Grant schema usage and execution of the fixed
+lock-and-read routine to the API and worker roles. Reserve rotation for the operator maintenance
+role. Runtime roles cannot inherit or assume either the owner or maintenance role.
+Create or replace registry routines and apply their restrictive grants in the same
+transaction. No committed definition may grant rotation to a runtime role.
+
+Apply the same schema and ownership restrictions to the assessment maintenance gate.
+The runtime identities can execute only the fixed gate routine that acquires the
+transaction's shared fence and then reads the committed gate state, incident
+identifier, and transition revision. With an advisory fence, use separate SQL
+statements at READ COMMITTED and verify that the routine takes a fresh snapshot
+for the read. Require equivalent post-acquisition visibility for any other locking
+design. Apply the same visibility rule to operator transitions under the exclusive
+fence. If a fresh read cannot be established, keep the operation paused. Runtime
+identities have no direct access to gate tables or transition routines. Grant transition execution only to the deployment
+maintenance role. Install gate routines and their restrictive grants together.
+Runner writes and scoring transactions acquire the maintenance fence and read the
+gate before taking cutoff admission or tenant row locks. They hold the fence
+through commit or rollback. The receipt and finalization transactions of a late
+write each follow this order.
+
+For a planned upgrade, reject new starts across all replicas with the maintenance retry
+response. Close the durable start gate under the exclusive database fence described in
+ATS-011 §7.6 before counting active attempts. The fence waits for previously admitted
+starts to commit or roll back. Keep saves, submits, status reads, and finalization
+available for existing attempts, including untimed ones. Wait until all started attempts
+have reached a terminal state and their admitted writes have finished. If the drain cannot
+finish in the maintenance window, defer the upgrade. Reopen only the matching
+planned drain under the fence. The planned-abort operation rejects emergency incidents.
+
+Before changing the schema or reapplying grants, pause runner requests, invitation
+issuance, and every signing-dependent worker across all replicas, including previous
+releases. Drain in-flight work or stop it with its database work rolled back and
+unacknowledged jobs retained for retry. Runner ingress in maintenance returns the retry
+response specified in ATS-011 §7.5.
+
+For an emergency pause, use the interruption procedure in ATS-011 §7.6. Close
+the durable assessment gate under the exclusive fence. If the outage prevents that
+write, keep runner ingress and scoring consumers stopped during recovery until the
+closed gate is confirmed. Record the incident identifier. Cancel all remaining
+started attempts through tenant-scoped cancellation, without scoring them. Revoke
+runner access immediately. Answers protected by a legal hold stay stored until
+normal scheduled erasure. Preserve terminal results. Keep runner requests and signing-dependent work paused through
+the privilege checks below.
+
+Restore and validate the serving routes while maintenance mode still controls
+traffic. The deployment operator then explicitly opens the recorded incident. The
+database checks the expected closed state, transition revision and incident, then
+checks for remaining started attempts across all organizations under the exclusive
+fence. Use the fixed deployment-only check in transaction-local system scope with
+forced row-level security. If scope cannot be established and verified or the check
+fails, keep the gate closed. Only committed cancellation counts. A rolled-back
+opening leaves the gate closed. The close command also requires the expected state
+and revision and its incident identifier. A duplicate or stale close or open makes
+no transition. After restart or an uncertain result, read back the durable state
+and incident before lifting maintenance mode. Resume ingress and consumers only
+after the checks pass and the gate reads open. Keep rollback API replicas and
+workers paused unless they enforce the current gate contract. Keep the overdue
+monitor and its independent stale-sample alert running throughout maintenance.
+Verify that the alert expires health during database unavailability without another
+database read.
+
+After fresh setup and each upgrade, compare effective privileges with an allowlist for
+every deployed API and worker identity. Enumerate the registry and gate schemas' routines by
+qualified name and full argument signature, including overloads and procedures. Resolve
+effective privileges through direct, inherited, assumable, and PUBLIC grants. The fixed
+lock-and-read signature in each schema is the only routine any runtime identity
+may execute there. Verify schema usage, deny direct table access and object creation,
+and deny inheritance or assumption of the owner and maintenance roles. Check that
+only the designated operator can rotate the registry or transition the gate. An additional callable signature or any other failed check keeps all
+entry points paused. To enable the runner on a single-role installation, first configure
+separate runtime, registry owner, and maintenance roles.
 
 ## Connections
 
