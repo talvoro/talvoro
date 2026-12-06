@@ -205,7 +205,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Postal geocoder**: the trait that turns a country and postal code into coordinates for distance.
 - **Inbound email**: a resume sent to a jobs address and posted to Talvoro by the operator's mail relay, accepted from the relay only when it reports a DMARC-aligned sender.
 - **Inbound relay key**: the one API key of a business unit created with `inbound_email_relay`, the only caller whose `Authentication-Results` header Talvoro reads. A message posted by anyone else has no sender authentication.
-- **Eligible document**: a resume document that may be parsed, scored, and read by AI: accepted, and, for Fast Apply, sent by a confirmed submission.
+- **Eligible document**: a resume document that may be parsed, scored, and read by AI: accepted, for Fast Apply sent by a confirmed submission, and not under a previous address.
 - **Resume document (of an application)**: the document an application is scored and explained from: the one a staff member selected, else the newest eligible resume that came with the application.
 - **Current evaluation**: a stored score whose scoring parse, match settings version, and criteria digest all equal the application's and the job's now. Any other stored score is read as pending.
 - **Scoring parse**: the latest succeeded parse of an application's resume document.
@@ -258,7 +258,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Expired submission**: an unconfirmed submission older than 48 hours; it can no longer be confirmed and is deleted within a day.
 - **Candidate document**: a stored file about a candidate, such as a resume, kept per confirmed submission.
 - **Knockout flag**: the mark on an application with a disqualifying knockout answer in one of its submissions; it never moves or rejects the application.
-- **Partial export**: an export that leaves out submissions confirmed under a previous address (an email or phone the candidate no longer holds), and the AI-derived data of their documents (parsed profile, evaluation, explanation, AI audit payloads), and says how many and why, with none of their content.
+- **Partial export**: an export that leaves out submissions confirmed under a previous address (an email or phone the candidate no longer holds), and the AI-derived data of documents that came under such an address by Fast Apply or inbound email (parsed profile, evaluation, explanation, AI audit entries, and human review requests on those entries), and says how many and why, with none of their content.
 - **Form revision**: a keyed digest of a job's knockout questions, wording and polarity included, that a submission must match so no answer is recorded against a question that changed.
 - **Application source**: how an application arrived: `staff`, `career_site`, `job_board`, or `referral`.
 - **Job feed**: the XML list of an organization's open jobs that job boards read.
