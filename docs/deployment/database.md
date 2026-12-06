@@ -108,23 +108,33 @@ role. Runtime roles cannot inherit or assume either the owner or maintenance rol
 Create or replace registry routines and apply their restrictive grants in the same
 transaction. No committed definition may grant rotation to a runtime role.
 
-Before changing the database schema or reapplying grants during an upgrade, stop new
-runner requests and invitation issuance across every replica. Pause all workers that
-read or use the signing registry, including invitation delivery and recovery jobs.
-Drain their in-flight requests and jobs or stop them with their database work rolled
-back and unacknowledged jobs retained for retry. Keep these entry points paused across
-all replicas through verification, including instances from the previous release.
-Runner API ingress in maintenance returns the retry response specified in ATS-011 §7.5.
+For a planned upgrade, reject new starts across all replicas with the maintenance retry
+response. Keep saves, submits, status reads, and finalization available for existing
+attempts, including untimed ones. Wait until all started attempts have reached a terminal
+state and their admitted writes have finished. Defer the planned upgrade if the drain
+cannot finish in the maintenance window.
 
-After fresh setup and after each upgrade, apply the application grants above and check
-effective privileges using the deployed API and worker identities. Confirm that they can
-call the lock-and-read routine but cannot write registry tables, create registry objects,
-execute rotation, or assume either privileged role. Check that the designated operator
-can rotate. Enable or resume the runner, issuance, and signing-dependent workers
-only after all checks pass. A failed check keeps them paused on every replica. Verify upgrades that introduce a routine using existing
-API and worker identities that already have schema usage. To enable the runner on a
-single-role installation, first configure separate
-runtime, registry owner, and maintenance roles.
+Before changing the schema or reapplying grants, pause runner requests, invitation
+issuance, and every signing-dependent worker across all replicas, including previous
+releases. Drain in-flight work or stop it with its database work rolled back and
+unacknowledged jobs retained for retry. Runner ingress in maintenance returns the retry
+response specified in ATS-011 §7.5.
+
+For an emergency pause, use the interruption procedure in ATS-011 §7.6. Quiesce
+scoring and progression for open attempts at the pause boundary. Record the pause
+durably and finish cancelling interrupted attempts before resuming runner traffic or
+finalization. Restarting or replacing a replica cannot authorize resumption.
+
+After fresh setup and each upgrade, compare effective privileges with an allowlist for
+every deployed API and worker identity. Enumerate the registry schema's routines by
+qualified name and full argument signature, including overloads and procedures. Resolve
+effective privileges through direct, inherited, assumable, and PUBLIC grants. The fixed
+lock-and-read signature is the only registry routine any runtime identity may execute.
+Verify schema usage, deny direct registry table access and object creation, and deny
+inheritance or assumption of the owner and maintenance roles. Check that the designated
+operator can rotate. An additional callable signature or any other failed check keeps all
+entry points paused. To enable the runner on a single-role installation, first configure
+separate runtime, registry owner, and maintenance roles.
 
 ## Connections
 

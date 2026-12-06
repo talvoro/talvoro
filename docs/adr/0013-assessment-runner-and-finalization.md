@@ -24,6 +24,12 @@ Email-bound links require a matching current email digest under the candidate lo
 
 For every runner operation, each deployment-controlled ingress component that enforces a runner limit or sheds load must produce or forward the same retry response as the API. Use the matching `application/problem+json` type for 429 or 503, whole-second `Retry-After`, and `Cache-Control: private, no-store`. Document the ingress configuration and verify these responses through the deployed ingress path (spec §7.5).
 
+Complete submit response reads within ten seconds and submit-status reads within five
+seconds from network dispatch, including headers and body. Abort and invalidate an
+expired operation. Treat a submit timeout as an unknown commit outcome and a status
+timeout as a transient recovery failure. Retry status with backoff and keep the original
+pending body subject to the existing visible-interval and credential rules.
+
 ## A2. Database time and durable finalization
 
 The start transaction reads `clock_timestamp()` from PostgreSQL and derives the immutable deadline from that time and the snapshotted time limit. A repeat start returns the stored times. For an untimed assessment the deadline is its invitation expiry. Use the same database clock path in the API and worker, with an injectable clock in tests.
@@ -41,6 +47,13 @@ Use separate connections and the controlled database clock to force lock order. 
 Test the scheduled job, the sweep, and a late runner write separately. Pause a timely write immediately after recording receipt at the cutoff, before it takes any tenant row lock. Leave those row locks free and advance the database clock past the cutoff. Verify that the scheduled job defers, the sweep skips, and the late runner write reaches exclusive admission and waits without finalizing. Release the timely write, then let timeout recovery finish where needed. For both a timely submit and a timely autosave, require exactly one finalization with the timely revision and its score, and verify that no late input is stored.
 
 Before either request takes the signing-generation lock, pause an already registered autosave with a newer revision and start a timely submit with no answers in its body. Assert that submit waits at the ordering lock while tenant row locks are free. Release the save and require exactly one submitted result with the new revision and its score. In a second case, hold the ordering lock beyond the configured timeout while tenant row locks remain free. Submit at the cutoff with a higher revision found only in its body. Assert the 503 and Retry-After, release the save, and require exactly one timed-out result scoring the committed save. Retrying that submit after the cutoff cannot apply its rolled-back revision.
+
+Planned maintenance drains started attempts while their runner and finalization paths
+remain available. An emergency pause records a durable boundary shared by all replicas
+and finalization paths. Reconcile interrupted attempts through the unscored cancellation
+transition in the spec before allowing work to resume. Preserve results already committed
+before the boundary. A separate operational monitor checks overdue work even while all
+finalization jobs and sweeps are stopped.
 
 ## A3. Lock order and move principal
 
