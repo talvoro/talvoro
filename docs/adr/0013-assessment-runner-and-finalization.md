@@ -77,11 +77,13 @@ transaction (§7.10 of the assessment spec) clears them when policy permits. Rev
 and withhold interrupted answers from assessment reads regardless of retention.
 Both assembled privacy export paths omit interrupted answers and their saved
 timestamp, including for shared invitations without a recipient binding. The
-export provider checks authorization and current-recipient eligibility before
-projecting any fields. For portal export, use the ATS-002 S3 session guard to
-revalidate the session under the candidate lock in the export transaction. Hold
-that lock through projection and commit. A session revoked before the lock is
-acquired receives 401 without an export request or audit record. Staff export
+export provider limits its query to the authorized organization, business unit,
+and candidate before checking current-recipient eligibility or projecting fields.
+For portal export, use the ATS-002 S3 session guard under the candidate lock in
+the export transaction. Evaluate idle and absolute expiry with database time
+sampled after acquiring the lock, before refreshing the session or creating
+export records. Hold the lock through projection and commit. A revoked or
+expired session receives 401 with no attachment, export request, or audit record. Staff export
 uses its existing authorization. If the recipient digest does not match the
 current address, both exports omit the entire submission (§7.10).
 An authorized staff member can issue a fresh invitation. Recovery never scores
