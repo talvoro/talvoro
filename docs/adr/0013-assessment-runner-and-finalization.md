@@ -44,7 +44,7 @@ A timely submit takes the save-ordering lock exclusively before taking the signi
 
 The first start of a timed or untimed submission enqueues `assessments.finalize` through the transactional Underway enqueue in ADR 0008 §2, with organization and submission IDs and the cutoff as its scheduled time. The scheduled job and sweep check that database time is strictly past the cutoff before attempting exclusive admission for that submission. Use a nonblocking exclusive attempt for background finalization. If the cutoff has not passed or an admitted runner write holds the lock, durably defer the job for at least one second after the later of the cutoff and the current database time sampled when deciding to defer. If the job obtains exclusive admission and then hits the guarded row-lock timeout, roll back the finalization transaction and durably reschedule by the same rule before acknowledging the current job. The sweep skips that submission for this pass. The next attempt must retain the same submission identity and the queue must honor its scheduled time. The sweep leaves the submission for the next pass. Under exclusive admission, re-read the database time and submission state under the normal locks before scoring. A job at the exact cutoff therefore leaves the attempt open. With the sweep stopped, verify that an untimed start records `expires_at` as its deadline and enqueues once for `expires_at + 30 seconds`. Run the job at that instant and verify it defers and cannot be reclaimed before its scheduled retry. In a separate case, hold a timely write’s admission lock past the cutoff while the job runs. Verify the same backoff from current database time, then release the lock and advance the clock to the retry. Verify one finalization with the committed timely answer in the contention case. In a third case, with the sweep still stopped, let the job acquire exclusive admission while a separate transaction holds the candidate row lock past the configured timeout. Verify rollback and the same scheduled backoff for that submission. Release the row lock and advance the database clock to the retry. Verify exactly one final result.
 
-A runner write received after the cutoff stores none of its input. Release its shared admission and take exclusive admission in a new transaction, without upgrading the shared lock. Revalidate the credential and status after taking the normal locks. If scoring is permitted, the submission is still started, and the database time is past the cutoff, finalize the saved answers and return `409 assessment-time-over` after committing. If another transaction finalized first, return the applicable final-state response. Every timeout path uses exclusive admission, so it can score only after timely registered writes finish. Run the recovery sweep every five minutes, one organization at a time, to expire overdue invitations and retry finalization past the cutoff, including submissions whose scheduled job was lost. Use a separate guarded transaction for each submission that the sweep finalizes. The recovery target is 15 minutes after the cutoff for a started submission or after expiry for an unopened invitation. Persistent contention can exceed the target. Report overdue work without candidate data and keep retrying under the same admission and locking rules. Submit and all timeout paths share the finalization operation. The transition from `started` to a final status decides ownership of scoring, audit, and progression.
+A runner write received after the cutoff stores none of its input. Release its shared admission without upgrading the lock. In a new transaction, take the shared maintenance fence, check the current gate, and then take exclusive cutoff admission before acquiring tenant row locks. Hold the maintenance fence through commit or rollback. If emergency maintenance closed the gate between those transactions, return the maintenance 503 with Retry-After. Revalidate the credential and status after taking the normal locks. If scoring is permitted, the submission is still started, and the database time is past the cutoff, finalize the saved answers and return `409 assessment-time-over` after committing. If another transaction finalized first, return the applicable final-state response. Every timeout path uses exclusive admission, so it can score only after timely registered writes finish. Run the recovery sweep every five minutes, one organization at a time, to expire overdue invitations and retry finalization past the cutoff, including submissions whose scheduled job was lost. Use a separate guarded transaction for each submission that the sweep finalizes. The recovery target is 15 minutes after the cutoff for a started submission or after expiry for an unopened invitation. Persistent contention can exceed the target. Report overdue work without candidate data and keep retrying under the same admission and locking rules. Submit and all timeout paths share the finalization operation. The transition from `started` to a final status decides ownership of scoring, audit, and progression.
 
 Use separate connections and the controlled database clock to force lock order. Hold an earlier save after it acquires its submission row lock. Register a second write at the exact cutoff while the first still holds that row lock. The submit then waits for the save-ordering lock; the second autosave waits for the row lock. After the cutoff, run timeout finalization while the second write is still waiting. Release the earlier save and verify that a timely submit produces `submitted` with its revision and score, or that a timely autosave is included in the eventual `timed_out` score. In each case require exactly one finalization. Test that a job at the exact cutoff leaves the row open, and that a later runner write cannot change the answers or score after timeout wins.
 
@@ -71,16 +71,30 @@ Use the existing cancellation transaction with reason `maintenance_interrupted`.
 An authorized staff member can issue a fresh invitation. Recovery never scores
 partial answers from the incident.
 
+Store the gate in a protected non-public schema, outside runtime bulk grants.
+Runtime identities may execute only its fixed shared-lock-and-read routine.
+Only the database deployment maintenance role can execute gate transitions.
+Tenant roles, sessions, and API keys grant no maintenance authority.
+The planned-abort operation accepts only its matching planned drain.
+
 After cancellation and the deployment checks, the operator explicitly reopens the
-current incident under the exclusive fence. The reopening transaction takes the exclusive fence at READ COMMITTED, then
-checks the incident identifier and verifies there are no started attempts across
-organizations in a statement started after acquiring the fence. With starts fenced, no attempt can enter that
-set between verification and commit. Run cancellation in tenant-scoped transactions,
-and use a deployment-only existence check that returns a boolean without candidate
-data to the operator. If the commit outcome is unknown, read the durable gate before
-taking further action and keep service paused while it cannot be read. A controller
-restart never opens the gate. A stale request from an earlier incident cannot reopen
-a newer one. Once reopened, only newly started attempts can reach scoring. A separate operational monitor checks overdue work even while
+current incident under the exclusive fence. Each close or open request names the
+expected gate state and transition revision and its incident identifier. Persist the
+last incident across reopening and advance the revision on each committed transition.
+A duplicate or stale request cannot change the gate. This applies when two controllers
+act on the same incident and when an earlier close is replayed after reopening.
+
+In the READ COMMITTED reopening transaction, after acquiring the fence and checking
+the expected state, run a fixed deployment-only existence check for started
+submissions across every organization. Use a named operation in `ats-core` that establishes and verifies transaction-local
+system scope as in ADR 0003 before that fresh statement. Run with forced row-level
+security in effect, as a non-superuser without `BYPASSRLS`. Missing scope or a failed check prevents reopening. The check
+returns only a boolean, and starts stay fenced through commit. Cancellation stays
+tenant-scoped and counts only after commit. A rolled-back cancellation or opening
+leaves the gate closed. After a restart or an uncertain outcome, read the durable
+gate and incident before proceeding. Until the checks pass and the current gate
+reads open, keep service paused. Keep any rollback replica or worker that cannot
+enforce the current gate contract paused. A separate operational monitor checks overdue work even while
 all finalization jobs and sweeps are stopped. Its aggregate carries the database time
 of observation. Publish only fresh, increasing observations from successful reads. Report unknown
 freshness if the evaluator cannot read database time. Keep a watchdog that expires

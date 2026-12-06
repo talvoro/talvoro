@@ -95,7 +95,7 @@ Erasure and the retention sweeper (consent and privacy spec §7.6, §7.8) only i
 append-only tables: they write `withdrawn` and `expired` consent rows and audit rows, and never
 change or delete one. They need no privilege beyond the ones above.
 
-### Assessment signing registry
+### Assessment signing registry and maintenance gate
 
 When the assessment runner is enabled, provision the signing registry as specified in
 [ADR 0013 §A1](../adr/0013-assessment-runner-and-finalization.md#a1-a-credential-for-one-submission).
@@ -108,13 +108,20 @@ role. Runtime roles cannot inherit or assume either the owner or maintenance rol
 Create or replace registry routines and apply their restrictive grants in the same
 transaction. No committed definition may grant rotation to a runtime role.
 
+Apply the same schema and ownership restrictions to the assessment maintenance gate.
+The runtime identities can execute only the fixed gate routine that acquires the
+transaction's shared fence and reads gate state. They have no direct access to gate
+tables or transition routines. Grant transition execution only to the deployment
+maintenance role. Install gate routines and their restrictive grants together.
+
 For a planned upgrade, reject new starts across all replicas with the maintenance retry
 response. Close the durable start gate under the exclusive database fence described in
 ATS-011 §7.6 before counting active attempts. The fence waits for previously admitted
 starts to commit or roll back. Keep saves, submits, status reads, and finalization
 available for existing attempts, including untimed ones. Wait until all started attempts
 have reached a terminal state and their admitted writes have finished. If the drain cannot
-finish in the maintenance window, defer the upgrade and reopen the gate under the fence.
+finish in the maintenance window, defer the upgrade. Reopen only the matching
+planned drain under the fence. The planned-abort operation rejects emergency incidents.
 
 Before changing the schema or reapplying grants, pause runner requests, invitation
 issuance, and every signing-dependent worker across all replicas, including previous
@@ -132,24 +139,29 @@ the privilege checks below.
 
 Restore and validate the serving routes while maintenance mode still controls
 traffic. The deployment operator then explicitly opens the recorded incident. The
-database checks its identity and the absence of started attempts under the exclusive
-fence in the opening transaction. A restart leaves an incident closed until that
-operation commits. If the result is uncertain, read back the durable state before
-lifting maintenance mode. A request for an older incident cannot open a newer
-one. Resume ingress and consumers only after the checks pass and the gate reads
-open. Keep the overdue
+database checks the expected closed state, transition revision and incident, then
+checks for remaining started attempts across all organizations under the exclusive
+fence. Use the fixed deployment-only check in transaction-local system scope with
+forced row-level security. If scope cannot be established and verified or the check
+fails, keep the gate closed. Only committed cancellation counts. A rolled-back
+opening leaves the gate closed. The close command also requires the expected state
+and revision and its incident identifier. A duplicate or stale close or open makes
+no transition. After restart or an uncertain result, read back the durable state
+and incident before lifting maintenance mode. Resume ingress and consumers only
+after the checks pass and the gate reads open. Keep rollback API replicas and
+workers paused unless they enforce the current gate contract. Keep the overdue
 monitor and its independent stale-sample alert running throughout maintenance.
 Verify that the alert expires health during database unavailability without another
 database read.
 
 After fresh setup and each upgrade, compare effective privileges with an allowlist for
-every deployed API and worker identity. Enumerate the registry schema's routines by
+every deployed API and worker identity. Enumerate the registry and gate schemas' routines by
 qualified name and full argument signature, including overloads and procedures. Resolve
 effective privileges through direct, inherited, assumable, and PUBLIC grants. The fixed
-lock-and-read signature is the only registry routine any runtime identity may execute.
-Verify schema usage, deny direct registry table access and object creation, and deny
-inheritance or assumption of the owner and maintenance roles. Check that the designated
-operator can rotate. An additional callable signature or any other failed check keeps all
+lock-and-read signature in each schema is the only routine any runtime identity
+may execute there. Verify schema usage, deny direct table access and object creation,
+and deny inheritance or assumption of the owner and maintenance roles. Check that
+only the designated operator can rotate the registry or transition the gate. An additional callable signature or any other failed check keeps all
 entry points paused. To enable the runner on a single-role installation, first configure
 separate runtime, registry owner, and maintenance roles.
 
