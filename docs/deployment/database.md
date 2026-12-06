@@ -110,8 +110,13 @@ transaction. No committed definition may grant rotation to a runtime role.
 
 Apply the same schema and ownership restrictions to the assessment maintenance gate.
 The runtime identities can execute only the fixed gate routine that acquires the
-transaction's shared fence and reads gate state. They have no direct access to gate
-tables or transition routines. Grant transition execution only to the deployment
+transaction's shared fence and then reads the committed gate state, incident
+identifier, and transition revision. With an advisory fence, use separate SQL
+statements at READ COMMITTED and verify that the routine takes a fresh snapshot
+for the read. Require equivalent post-acquisition visibility for any other locking
+design. Apply the same visibility rule to operator transitions under the exclusive
+fence. If a fresh read cannot be established, keep the operation paused. Runtime
+identities have no direct access to gate tables or transition routines. Grant transition execution only to the deployment
 maintenance role. Install gate routines and their restrictive grants together.
 
 For a planned upgrade, reject new starts across all replicas with the maintenance retry
