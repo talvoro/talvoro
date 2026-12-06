@@ -57,11 +57,16 @@ started attempts. An admitted start holds the shared fence through transaction c
 Existing attempts keep access to runner and finalization paths during the drain. An
 emergency pause records a durable boundary shared by all replicas and finalization paths.
 Open runner reads and saves under one durable serving generation. Confirm both paths
-through serving ingress for that generation. Serialize route changes and readiness
-invalidation with the release transaction under the maintenance fence. Release only
-with current confirmations for both paths on the same open generation, using database
-time sampled by that transaction. Closure, failed readiness, or unknown readiness
-invalidates the generation and requires fresh confirmation of both paths after reopen.
+through serving ingress for that generation. Each confirmation expires five seconds
+after its probe is dispatched. Record database time immediately before dispatch and
+cap the elapsed time with the same controller's monotonic clock. A delayed result
+cannot extend the deadline, and a restarted controller cannot reuse confirmations.
+Serialize route changes and readiness invalidation with release under the maintenance
+fence. Release only with two successful confirmations for the same open generation
+that are unexpired when checked under that fence. Use database time sampled by the
+release transaction for both the database-time expiry check and the release boundary.
+Closure, failed readiness, or unknown readiness (including missing or expired
+evidence) invalidates the generation and requires both probes again after reopen.
 Starts and scoring remain fenced until release commits. While fenced, a late save
 returns the maintenance 503 with Retry-After and writes neither answers nor results.
 A timely save can commit through the open save path under the usual checks. Each scoring path must cancel an interrupted attempt whose

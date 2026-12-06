@@ -126,11 +126,16 @@ For an emergency pause, use the interruption procedure in ATS-011 §7.6. Quiesce
 scoring and progression for open attempts at the durable pause boundary. After the
 privilege checks pass, prepare serving ingress and API replicas, commit opening the
 shared reads and saves gate with a new serving generation, and confirm both paths
-through serving ingress for that generation. Serialize route changes and readiness
-invalidation with release under the maintenance fence. Record database time from
-the release transaction only while both confirmations are current for the open
-generation. If either path closes, fails its readiness check, or has unknown readiness
-before release, discard both confirmations and try again with a new generation.
+through serving ingress for that generation. Take a database timestamp immediately
+before each probe dispatch. Each confirmation is valid for less than five seconds
+from dispatch, checked using database time and the same controller's monotonic
+clock. A delayed response cannot extend that window. Serialize route changes and
+readiness invalidation with release under the maintenance fence. Under that fence,
+check both confirmations for the open generation and use the database time sampled
+for that check as the release boundary. Missing, expired, or failed evidence,
+unavailable clocks, a controller restart, or a closed path invalidates both
+confirmations. Keep starts and scoring paused and reopen with a new generation
+before probing both paths again.
 Keep new starts and scoring fenced until the release record commits. Every scoring
 path checks the boundary and cancels an interrupted attempt whose editing deadline
 was reached by that time, even if the receipt grace period is still open. A replica
