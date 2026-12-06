@@ -112,7 +112,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 ## Privacy and AI audit
 
 - **Candidate**: a person being considered for a role, owned by one business unit; the data subject of every privacy operation.
-- **Consent purpose**: one of `ai_scoring`, `interview_recording`, or `talent_pool`; each needs the candidate's own opt-in.
+- **Consent purpose**: one of `ai_scoring`, `interview_recording`, `talent_pool`, or `identity_verification`; each needs the candidate's own opt-in.
 - **Consent ledger (`privacy_consents`)**: the append-only record of every consent grant, withdrawal, and expiry, with the notice the candidate saw.
 - **Active consent**: a grant that is the latest ledger entry for its candidate and purpose, not expired, for a notice version still valid, on a candidate not anonymized.
 - **Consent receipt**: the record a candidate can keep of one consent action, including the exact notice text.
