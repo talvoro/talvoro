@@ -125,13 +125,19 @@ response specified in ATS-011 §7.5.
 For an emergency pause, use the interruption procedure in ATS-011 §7.6. Quiesce
 scoring and progression for open attempts at the durable pause boundary. After the
 privilege checks pass, prepare serving ingress and API replicas, commit opening the
-shared reads and saves gate, and confirm both paths are available through serving
-ingress. Record the database time observed after opening as the release boundary.
+shared reads and saves gate with a new serving generation, and confirm both paths
+through serving ingress for that generation. Serialize route changes and readiness
+invalidation with release under the maintenance fence. Record database time from
+the release transaction only while both confirmations are current for the open
+generation. If either path closes, fails its readiness check, or has unknown readiness
+before release, discard both confirmations and try again with a new generation.
 Keep new starts and scoring fenced until the release record commits. Every scoring
 path checks the boundary and cancels an interrupted attempt whose editing deadline
 was reached by that time, even if the receipt grace period is still open. A replica
 restart cannot authorize resumption or move a recorded boundary. Keep the overdue
 monitor and its independent stale-sample alert running throughout maintenance.
+Verify that the alert expires health during database unavailability without another
+database read.
 
 After fresh setup and each upgrade, compare effective privileges with an allowlist for
 every deployed API and worker identity. Enumerate the registry schema's routines by
