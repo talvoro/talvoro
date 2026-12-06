@@ -97,8 +97,8 @@ ORDER BY o.id";
     Ok(ids.into_iter().map(OrganizationId::from_uuid).collect())
 }
 
-/// System scope: the organizations with an `object_deletions` row due on `clock`, in ID order
-/// (offers and onboarding spec §7.17).
+/// System scope: the organizations with an `object_deletions` row due on `clock` and not waiting
+/// for its next attempt after a failed one, in ID order (offers and onboarding spec §7.17).
 pub async fn organizations_with_due_deletions(
     pool: &PgPool,
     clock: &DueClock,
@@ -107,7 +107,9 @@ pub async fn organizations_with_due_deletions(
 WHERE EXISTS (
     SELECT 1 FROM object_deletions d
     WHERE d.organization_id = o.id
-      AND d.due_at <= COALESCE(to_timestamp($1::float8 / 1000000), now()))
+      AND d.due_at <= COALESCE(to_timestamp($1::float8 / 1000000), now())
+      AND (d.next_attempt_at IS NULL
+           OR d.next_attempt_at <= COALESCE(to_timestamp($1::float8 / 1000000), now())))
 ORDER BY o.id";
     let mut tx = SystemTx::begin(pool).await?;
     let ids: Vec<uuid::Uuid> = sqlx::query_scalar(DUE)

@@ -6,6 +6,7 @@
 //! [`ENQUEUE_DUE_DELETIONS_JOB`]. Every payload holds IDs only, and every step error has fixed
 //! text (Underway logs it with its `Display`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -236,6 +237,10 @@ pub async fn enqueue_due_sweeps(
 /// then its row, so a crash repeats a deletion and never loses one. A row not yet due is never
 /// read. Two runs may delete one object twice, which is harmless. Returns how many objects were
 /// deleted. Without a `store`, succeeds only when nothing is due.
+///
+/// One object that fails to delete never stops the others: its row stays, records the failed
+/// attempt and waits for its next one ([`repo::object_deletions::record_failure`]), and the run
+/// goes on with the later rows. The run then fails, so the job is retried.
 pub async fn delete_due_objects(
     pool: &PgPool,
     store: Option<&dyn ObjectStore>,
@@ -245,28 +250,52 @@ pub async fn delete_due_objects(
     let scope = TenantScope::new(OrganizationId::from_uuid(input.organization_id));
     let database = |_: DbError| PrivacyJobFailed::DueDeletionDatabase;
     let mut deleted = 0;
+    // The rows that failed in this run. A row whose next attempt falls within the run comes back
+    // in a later batch; it is not tried twice, so the run ends.
+    let mut failed = HashSet::new();
     loop {
         let mut tx = TenantTx::begin(pool, &scope).await.map_err(database)?;
         let due = repo::object_deletions::due(&mut tx, clock, DUE_DELETION_BATCH)
             .await
             .map_err(database)?;
         tx.commit().await.map_err(database)?;
+        let due: Vec<_> = due
+            .into_iter()
+            .filter(|deletion| !failed.contains(&deletion.id))
+            .collect();
         if due.is_empty() {
-            return Ok(deleted);
+            break;
         }
         let store = store.ok_or(PrivacyJobFailed::DueStorageNotConfigured)?;
         for deletion in due {
-            store
-                .delete_permanently(&deletion.object_key)
-                .await
-                .map_err(|_| PrivacyJobFailed::DueObjectStore)?;
+            let outcome = store.delete_permanently(&deletion.object_key).await;
             let mut tx = TenantTx::begin(pool, &scope).await.map_err(database)?;
-            repo::object_deletions::delete(&mut tx, deletion.id)
-                .await
-                .map_err(database)?;
+            match outcome {
+                Ok(_) => {
+                    repo::object_deletions::delete(&mut tx, deletion.id)
+                        .await
+                        .map_err(database)?;
+                    deleted += 1;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        deletion_id = %deletion.id,
+                        error = error.kind(),
+                        "a due object could not be deleted; its row waits for its next attempt"
+                    );
+                    repo::object_deletions::record_failure(&mut tx, &deletion, clock)
+                        .await
+                        .map_err(database)?;
+                    failed.insert(deletion.id);
+                }
+            }
             tx.commit().await.map_err(database)?;
-            deleted += 1;
         }
+    }
+    if failed.is_empty() {
+        Ok(deleted)
+    } else {
+        Err(PrivacyJobFailed::DueObjectStore)
     }
 }
 

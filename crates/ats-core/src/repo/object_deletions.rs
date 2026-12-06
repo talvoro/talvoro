@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
 use crate::ai::Clock;
@@ -106,6 +106,23 @@ pub struct NewDeletion<'a> {
 pub struct PendingDeletion {
     pub id: Uuid,
     pub object_key: ObjectKey,
+    /// How many attempts to delete it have failed so far.
+    pub attempts: i32,
+}
+
+/// The wait after the first failed attempt to delete an object.
+pub const FIRST_RETRY_DELAY: SignedDuration = SignedDuration::from_mins(1);
+
+/// The longest wait between two attempts to delete one object.
+pub const MAX_RETRY_DELAY: SignedDuration = SignedDuration::from_hours(1);
+
+/// How long a row waits after its `attempts`-th failed attempt (counting from 1): one minute,
+/// doubling with every failure, at most an hour.
+pub fn retry_delay(attempts: i32) -> SignedDuration {
+    let doublings = attempts.saturating_sub(1).clamp(0, 16) as u32;
+    FIRST_RETRY_DELAY
+        .checked_mul(1 << doublings)
+        .map_or(MAX_RETRY_DELAY, |delay| delay.min(MAX_RETRY_DELAY))
 }
 
 /// Why a deletion intent was refused.
@@ -179,13 +196,17 @@ pub(crate) async fn insert(
     Ok(schedule(tx, &deletion, now).await?)
 }
 
-fn pending_rows(rows: Vec<(Uuid, String)>) -> Result<Vec<PendingDeletion>, DbError> {
+fn pending_rows(rows: Vec<(Uuid, String, i32)>) -> Result<Vec<PendingDeletion>, DbError> {
     rows.into_iter()
-        .map(|(id, key)| {
+        .map(|(id, key, attempts)| {
             let object_key = ObjectKey::parse(&key).map_err(|_| {
                 DbError::Query("object_deletions holds an invalid object key".into())
             })?;
-            Ok(PendingDeletion { id, object_key })
+            Ok(PendingDeletion {
+                id,
+                object_key,
+                attempts,
+            })
         })
         .collect()
 }
@@ -193,10 +214,10 @@ fn pending_rows(rows: Vec<(Uuid, String)>) -> Result<Vec<PendingDeletion>, DbErr
 /// Every object the erasure request `request_id` still has to delete and that is due on the
 /// database clock, oldest first.
 pub async fn pending(tx: &mut TenantTx, request_id: Uuid) -> Result<Vec<PendingDeletion>, DbError> {
-    const PENDING: &str = "SELECT id, object_key FROM object_deletions
+    const PENDING: &str = "SELECT id, object_key, attempts FROM object_deletions
 WHERE /*tenant*/organization_id = $1 AND erasure_request_id = $2 AND due_at <= now()
 ORDER BY due_at, created_at, id";
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(&tenant_sql(PENDING))
+    let rows: Vec<(Uuid, String, i32)> = sqlx::query_as(&tenant_sql(PENDING))
         .bind(tx.organization_id().as_uuid())
         .bind(request_id)
         .fetch_all(tx.conn())
@@ -204,24 +225,51 @@ ORDER BY due_at, created_at, id";
     pending_rows(rows)
 }
 
-/// At most `limit` of the organization's rows that are due on `clock`, oldest first.
+/// At most `limit` of the organization's rows that are due on `clock`, oldest first. A row whose
+/// last attempt failed waits for its next attempt ([`record_failure`]).
 pub async fn due(
     tx: &mut TenantTx,
     clock: &DueClock,
     limit: i64,
 ) -> Result<Vec<PendingDeletion>, DbError> {
-    const DUE: &str = "SELECT id, object_key FROM object_deletions
+    const DUE: &str = "SELECT id, object_key, attempts FROM object_deletions
 WHERE /*tenant*/organization_id = $1
   AND due_at <= COALESCE(to_timestamp($2::float8 / 1000000), now())
+  AND (next_attempt_at IS NULL
+       OR next_attempt_at <= COALESCE(to_timestamp($2::float8 / 1000000), now()))
 ORDER BY due_at, created_at, id
 LIMIT $3";
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(&tenant_sql(DUE))
+    let rows: Vec<(Uuid, String, i32)> = sqlx::query_as(&tenant_sql(DUE))
         .bind(tx.organization_id().as_uuid())
         .bind(clock.bind())
         .bind(limit)
         .fetch_all(tx.conn())
         .await?;
     pending_rows(rows)
+}
+
+/// Records a failed attempt to delete `deletion`'s object: one more attempt, and the next one
+/// [`retry_delay`] after `clock`'s time, so the row stops coming first among the due rows.
+pub(crate) async fn record_failure(
+    tx: &mut TenantTx,
+    deletion: &PendingDeletion,
+    clock: &DueClock,
+) -> Result<(), DbError> {
+    const FAILED: &str = "UPDATE object_deletions
+SET attempts = $3,
+    next_attempt_at = COALESCE(to_timestamp($4::float8 / 1000000), now())
+        + make_interval(secs => $5::float8 / 1000000)
+WHERE /*tenant*/organization_id = $1 AND id = $2";
+    let attempts = deletion.attempts.saturating_add(1);
+    sqlx::query(&tenant_sql(FAILED))
+        .bind(tx.organization_id().as_uuid())
+        .bind(deletion.id)
+        .bind(attempts)
+        .bind(clock.bind())
+        .bind(retry_delay(attempts).as_micros() as i64)
+        .execute(tx.conn())
+        .await?;
+    Ok(())
 }
 
 /// Removes one row once its object is gone.
@@ -251,4 +299,29 @@ ORDER BY erasure_request_id";
         .bind(micros(before))
         .fetch_all(tx.conn())
         .await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    #[test]
+    fn the_first_failure_waits_a_minute_and_the_wait_doubles() {
+        assert_eq!(retry_delay(1), SignedDuration::from_mins(1));
+        assert_eq!(retry_delay(2), SignedDuration::from_mins(2));
+        assert_eq!(retry_delay(3), SignedDuration::from_mins(4));
+        assert_eq!(retry_delay(7), MAX_RETRY_DELAY);
+    }
+
+    proptest! {
+        #[test]
+        fn the_wait_never_shrinks_and_stays_within_its_bounds(attempts in any::<i32>()) {
+            let delay = retry_delay(attempts);
+            prop_assert!(delay >= FIRST_RETRY_DELAY);
+            prop_assert!(delay <= MAX_RETRY_DELAY);
+            prop_assert!(retry_delay(attempts.saturating_add(1)) >= delay);
+        }
+    }
 }

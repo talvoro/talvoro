@@ -12,12 +12,13 @@ use ats_core::auth::OrgRole;
 use ats_core::db::{self, MIGRATOR};
 use ats_core::ids::OrganizationId;
 use ats_core::privacy::jobs::{self, DeleteDueObjects, DeleteObjects, PrivacyJobFailed};
+use ats_core::privacy::sweep;
 use ats_core::repo::object_deletions::{
     self, DeletionReason, Due, DueClock, NewDeletion, ScheduleError,
 };
 use ats_core::secret::Secret;
 use ats_core::storage::{ContentKind, LocalFsObjectStore, ObjectKey, ObjectStore, StorageError};
-use ats_core::testing::erasure::pdf_with;
+use ats_core::testing::erasure::{FlakyStore, pdf_with};
 use ats_core::testing::{self, TestDatabase};
 use jiff::{SignedDuration, Timestamp};
 use proptest::prelude::*;
@@ -313,6 +314,84 @@ async fn due_rows_without_a_store_fail_and_wait() {
         Err(PrivacyJobFailed::DueStorageNotConfigured)
     );
     assert_eq!(rows(&pool).await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_undeletable_object_never_stops_the_later_due_rows() {
+    let (_db, pool) = migrated().await;
+    let (org, _) = testing::create_organization(&pool, "stuck-row").await;
+    let root = tempfile::tempdir().unwrap();
+    let store = FlakyStore::new(local_store(root.path()));
+    let (stuck, later) = (key(org), key(org));
+    for (object, due) in [(&stuck, minutes(0)), (&later, minutes(1))] {
+        store
+            .put(object, &pdf_with("scheduled"), ContentKind::Pdf)
+            .await
+            .unwrap();
+        schedule(
+            &pool,
+            org,
+            intent(object, DeletionReason::Superseded, Due::At(due)),
+        )
+        .await
+        .unwrap();
+    }
+    let input = DeleteDueObjects {
+        organization_id: org.as_uuid(),
+    };
+    store.fail_deletes_of(Some(stuck.clone()));
+    let clock = Arc::new(ManualClock::new(minutes(2)));
+    let due = DueClock::Injected(clock.clone());
+
+    // The oldest row fails; the later one is still deleted in the same run, and the job fails.
+    assert_eq!(
+        jobs::delete_due_objects(&pool, Some(&store), &due, input).await,
+        Err(PrivacyJobFailed::DueObjectStore)
+    );
+    assert!(matches!(
+        store.get(&later).await,
+        Err(StorageError::NotFound)
+    ));
+    assert!(store.get(&stuck).await.is_ok());
+    assert_eq!(
+        rows_of(&pool, org).await,
+        vec![(stuck.as_str().to_owned(), minutes(0))]
+    );
+    let row = &rows(&pool).await[0];
+    assert_eq!(row["attempts"], 1);
+    assert!(!row["next_attempt_at"].is_null());
+
+    // Until its next attempt the failed row is not read again, so a retry has nothing to do.
+    assert_eq!(
+        jobs::delete_due_objects(&pool, Some(&store), &due, input).await,
+        Ok(0)
+    );
+    assert_eq!(rows(&pool).await[0]["attempts"], 1);
+    assert!(
+        sweep::organizations_with_due_deletions(&pool, &due)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Once the store is healthy and the next attempt is due, a later run deletes it.
+    store.fail_deletes_of(None);
+    clock.set(minutes(2 * 60 + 2));
+    assert_eq!(
+        sweep::organizations_with_due_deletions(&pool, &due)
+            .await
+            .unwrap(),
+        vec![org]
+    );
+    assert_eq!(
+        jobs::delete_due_objects(&pool, Some(&store), &due, input).await,
+        Ok(1)
+    );
+    assert!(matches!(
+        store.get(&stuck).await,
+        Err(StorageError::NotFound)
+    ));
+    assert!(rows(&pool).await.is_empty());
 }
 
 /// One intent of a case: which of the case's keys, its due time in minutes after T0, and its
