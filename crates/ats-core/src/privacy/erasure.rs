@@ -10,9 +10,9 @@
 //!   recorded as `scheduled` until the hold ends, and every active consent is withdrawn at once.
 //!   The sweeper erases on the date.
 //! - **Otherwise** every registered [`CandidateDataProvider`] erases its data, active consents are
-//!   withdrawn, each stored object the providers return is queued in `object_deletions`, the
-//!   `privacy.delete_objects` job is enqueued in the same transaction, and the request is
-//!   completed with `erasure.completed` (or `retention.anonymized` for the sweeper).
+//!   withdrawn, each stored object the providers return is queued in `object_deletions`, due at
+//!   once, the `privacy.delete_objects` job is enqueued in the same transaction, and the request
+//!   is completed with `erasure.completed` (or `retention.anonymized` for the sweeper).
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
