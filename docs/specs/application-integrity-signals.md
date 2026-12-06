@@ -1,6 +1,6 @@
 # Application Integrity Signals: Cross-Stage Anti-Fraud Evidence with Zero Auto-Rejection
 
-- **Status:** Draft (revision 2). Slices S1 to S6 start only after the spec merges and their prerequisites are met. S1 builds on ATS-004 S1 (applications), ATS-005 S2 (confirmed submissions), and ATS-002 I1 (the candidate identity model). S2 also builds on ATS-006 S1 (eligible documents and the extraction child process), and S3 uses the parsed profile and consent purge from ATS-006 S1 and panels from ATS-004 S3 (§11.4). The CTO answers the architecture decisions A1 to A7 (§11.2) before the affected slices start.
+- **Status:** Draft (revision 3). Slices S1 to S6 start only after the spec merges and their prerequisites are met. S1 builds on ATS-004 S1 (applications), ATS-005 S2 (confirmed submissions), and ATS-002 I1 (the candidate identity model). S2 also builds on ATS-006 S1 (eligible documents and the extraction child process), and S3 uses the parsed profile and consent purge from ATS-006 S1 panels from ATS-004 S3, and export provenance from ATS-005 S2 (§11.4). The CTO answers the architecture decisions A1 to A7 (§11.2) before the affected slices start.
 - **Edition:** Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`) for every requirement (§8). The epic's Enterprise license scope names regional identity verification adapters (ID.me and CLEAR for the US, Gov.br and Serpro for Brazil, eIDAS for the EU). The deliverable is the opt-in adapter trait. So this epic ships the trait, the flow, and a deterministic in-repo test double. The real adapters move to Phase 2 (§12) and register through the trait. Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
 - **Epic:** ATS-021. Depends on:
   - ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADRs 0004 and 0010): candidate identity keys, consent purposes, the privacy portal, `audit_logs`, append-only tables, the candidate data registry;
@@ -30,7 +30,7 @@ This epic delivers:
 - **contact signals**: disposable email domains, VoIP phones, and duplicate phones on confirmed Fast Apply submissions;
 - **document and network signals**: PDF author, generator, and template reuse, and the network country of a Fast Apply submission, from an IP address that is never stored;
 - **cross-stage profile consistency**: the statements an interviewer records, compared field by field with the parsed resume, logging each exact mismatch;
-- **opt-in identity verification**: a provider trait, the candidate's consent and portal flow, a signed callback, and a deterministic test provider;
+- **opt-in identity verification**: a provider trait, the candidate's consent and portal flow, an authenticated provider completion, and a deterministic test provider;
 - the **Integrity Signals panel** with evidence drill-down, "Mark reviewed", and "Dismiss with note", the interview statements form, and the verification pages;
 - the **zero auto-rejection guarantee**: a source test and a property test proving that no signal ever changes an application's stage.
 
@@ -76,8 +76,8 @@ In addition:
 - **Business-unit-owned.** Every table of this epic belongs to one business unit and filters on `(organization_id, business_unit_id)` (REL-01). Routes live under `/v1/business-units/{business_unit_id}` (`…` below).
 - **Evidence is candidate PII.** It holds an email domain, a PDF author, a network country, statement text, or resume values. Evidence, statement text, review notes, and verification details never appear in logs, metric labels, Problem Details, `audit_logs` details, job payloads, or object keys. Job payloads carry IDs only.
 - **Collectors are pure.** Each collector is a pure function from its inputs (the candidate's fields, the document metadata, the submission, the statements and the profile, the verification result) and its versioned reference data (the committed lists) to a set of signals. The store's reconciliation (§6.1) is the only writer of `integrity_signals`.
-- **Reference data is committed and versioned.** The disposable domain list, the automated generator list, the generic author list, and the legal suffix list live under `crates/ats-core/src/integrity/lists/`, each with a `# version:` header and a `# source:` header naming its origin and license. Each list's version enters the fingerprint of the signals it produces.
-- **Country rules live in the packs** (REL-06). The identity verification providers of a country, and the legal suffixes of company names, live in `crates/ats-core/src/country_packs/<id>/integrity/`.
+- **Shared reference data is committed and versioned.** The disposable domain list, automated generator list, and English generic author list live under `crates/ats-core/src/integrity/lists/`. Each list has a `# version:` header and a `# source:` header naming its origin and license. Each list's version enters the fingerprint of the signals it produces.
+- **Country rules and localized data live in the packs** (REL-06, REL-09). Identity verification providers, country-specific company legal suffixes, and localized generic author placeholders live in `crates/ats-core/src/country_packs/<id>/integrity/`. Each pack's lists carry their own source, license, and version metadata in that directory. The versions of lists used enter the collector version and signal fingerprint.
 - **JSON columns** (`evidence`, `mismatches`) are typed in Rust, one variant per signal kind, with `#[serde(default)]` on every optional member (REL-02) and unknown members rejected on write.
 - **Problem types added by this epic** (RFC 7807, as in shared core §5.3):
 
@@ -100,19 +100,19 @@ Column lists are the product contract. The ADR may add technical columns.
 | :--- | :--- | :--- |
 | `id` | uuid | Primary key. |
 | `organization_id`, `business_unit_id`, `candidate_id` | uuid | Composite foreign key to `candidates`; row-level security. Never cascades. |
-| `application_id`, `document_id`, `submission_id`, `statement_id`, `verification_id` | uuid, nullable | The subject the signal is about, per kind (§6). Composite foreign keys; never cascade. |
+| `application_id`, `document_id`, `submission_id`, `statement_id`, `verification_id` | uuid, nullable | The subject and source provenance of the signal, per kind (§6). Composite foreign keys never cascade. The erasure transaction clears nullable references before a referenced source row is deleted (§7.8). |
 | `kind` | text | One of the kinds of §6 (`CHECK`). |
 | `collector_version` | text | The collector's rule version and the versions of the lists it read, for example `contact.1+disposable.2026-11-30`. |
 | `evidence` | jsonb, nullable | Typed per kind (§6). Candidate PII. Null once purged (§7.6, §7.8). |
-| `fingerprint` | bytea | SHA-256 over a canonical encoding of `kind`, the subject IDs, `evidence`, and `collector_version` (A1). |
+| `fingerprint` | bytea, nullable | SHA-256 over a canonical encoding of `kind`, the subject IDs, `evidence`, and `collector_version` (A1). Required for every current signal. Null when its evidence is purged. |
 | `current` | boolean | True while the collector still finds this exact evidence. |
 | `superseded_at`, `superseded_reason` | timestamptz, text, nullable | Set together when `current` becomes false. Reasons: `evidence_changed`, `condition_cleared`, `statement_retracted`, `document_ineligible`, `consent_withdrawn`, `candidate_erased`. |
 | `review_status` | text | `pending`, `reviewed`, or `dismissed`. Set once from `pending` by the review (§7.3), never by the system. |
 | `consent_grant_id` | uuid, nullable | S3. For a signal whose evidence holds AI-derived data (the parsed profile), the `ai_scoring` grant it was computed under (§6.5). |
-| `evidence_purged_at` | timestamptz, nullable | When `evidence` was nulled by a consent withdrawal or erasure. |
+| `evidence_purged_at` | timestamptz, nullable | When `evidence` and its fingerprint were cleared by consent withdrawal or erasure. |
 | `created_at`, `reviewed_at` | timestamptz | `reviewed_at` nullable. |
 
-- **One current signal per fingerprint:** a unique index on `(candidate_id, fingerprint) WHERE current`. Emitting the same evidence again inserts nothing (idempotency, §6.1).
+- **One current signal per fingerprint:** a unique index on `(candidate_id, fingerprint) WHERE current`. Emitting the same evidence again inserts nothing (idempotency, §6.1). A database constraint requires a non-null fingerprint when `current` is true. Purging atomically clears evidence and fingerprint, marks the signal non-current, and sets `evidence_purged_at`, including for already superseded signals.
 - **Pending means pending.** A signal leaves the pending count only by a person's review, or when its evidence is purged. A superseded signal that is still `pending` stays in the panel, marked "No longer current", until a person reviews it (§7.3).
 
 ### 5.2 `integrity_signal_reviews` (CE, S1, append-only)
@@ -214,7 +214,7 @@ What a candidate said in an interview, as a person recorded it.
 | `voip_phone` | `phone_line` | candidate | `{ line_type: "voip", metadata_version }` | S2 |
 | `pdf_author_mismatch` | `document` | document | `{ document_id, author }` | S2 |
 | `pdf_generator_listed` | `document` | document | `{ document_id, generator, matched_entry, list_version }` | S2 |
-| `pdf_template_reuse` | `document` | document | `{ document_id, fingerprint_source, other_candidate_ids (at most 20), other_count, window_days }` | S2 |
+| `pdf_template_reuse` | `document` | document | `{ document_id, fingerprint_source, other_candidate_ids (up to 20 authorized peers), other_count (authorized peers only), window_days } (§6.3)` | S2 |
 | `network_country_mismatch` | `network` | submission and application | `{ submission_id, network_country, candidate_country, job_country }` | S2 |
 | `profile_inconsistency` | `consistency` | statement and application | `{ statement_id, parse_id, statement, mismatches: [ Mismatch ] }` (§6.5) | S3 |
 | `identity_not_verified` | `identity` | verification | `{ verification_id, provider, outcome, assurance, name_match }` | S4 |
@@ -248,9 +248,10 @@ What a candidate said in an interview, as a person recorded it.
 
 - **Which documents.** Only an eligible PDF resume (resume parsing spec §5.1a): staff uploads, accepted inbound email documents, and documents of **confirmed** Fast Apply submissions. A document of an unconfirmed submission could come from anyone who knows the candidate's email (career site spec §7.6). It is never read and never produces a signal. A document that stops being eligible supersedes its signals with `document_ineligible`.
 - **Extraction.** The job `integrity.document_metadata` reads the document information dictionary, the XMP metadata stream, and the trailer `/ID`, in the extraction child process of resume parsing A1 with its limits (A5). It writes `document_integrity_metadata` and enqueues `integrity.collect` for the `document` collector. No consent is needed: no AI reads the file, and the privacy notice states the check (§7.7).
-- **`pdf_author_mismatch`.** The author is present, is not in `lists/generic_authors.txt` (for example `user`, `owner`, `admin`, `Microsoft Office User`, `Usuário`), and shares no name token with the candidate's `full_name`. Tokens are compared case-folded, accents removed, and only when at least 2 letters long.
+- **`pdf_author_mismatch`.** The author is present, is neither a shared generic author (for example `user`, `owner`, `admin`, or `Microsoft Office User`) nor a localized equivalent in the effective Country Pack (for example, the Brazilian Portuguese placeholder for “User”), and shares no name token with the candidate's `full_name`. Tokens are compared case-folded, accents removed, and only when at least 2 letters long.
 - **`pdf_generator_listed`.** The creator or the producer contains, case-insensitively, an entry of `lists/automated_generators.tsv` (`pattern<TAB>label<TAB>source`). Each entry is a tool whose own public description says it generates resumes automatically, and its `source` column links that description. The evidence quotes the creator or producer as written.
 - **`pdf_template_reuse`.** The document has a `template_fingerprint`, and eligible documents of at least `TEMPLATE_REUSE_MIN_CANDIDATES = 3` distinct non-anonymized candidates of the unit (this candidate included) carry it, received within `TEMPLATE_REUSE_WINDOW_DAYS = 180`. Each of those candidates gets a signal. Popular templates share an origin, and this is why the signal is only evidence: the panel says so (S5).
+- **Template peers in staff reads.** Require access to the subject candidate and source document, as well as `integrity.read`. For each peer recorded for that signal, require that the peer is live and in the same organization and business unit, the caller can read their unmasked candidate record, and the caller can read at least one of their qualifying source documents. Apply these checks at projection time to lists, detail, and the evidence returned after review. Count distinct authorized peers before taking up to 20 IDs in stable order. Return an empty list and zero when none are visible. The panel uses only those IDs and that count and omits the peer links and count when the list is empty. The signal reflects the unit-wide threshold, so the panel explains template reuse without reporting any hidden peer total. Never include peer IDs or counts in audit records or candidate data exports (§7.8). Retain enough erasable provenance for authorization and erasure of every contributing peer, including peers beyond the display cap and peers in superseded evidence (A1).
 
 ### 6.4 Network country (CE, S2)
 
@@ -265,7 +266,7 @@ What a candidate said in an interview, as a person recorded it.
 
 - **Inputs.** The application's current, non-retracted statements (§5.6) and the application's **scoring parse** (resume parsing spec §5.1: the latest succeeded parse of the application's resume document). The parsed profile is AI-derived and is read only while the candidate's `ai_scoring` consent is active (resume parsing spec §4). Without consent, or without a scoring parse, the check reports `no_consent` or `no_parse` and produces no signal.
 - **The comparison** is `integrity::consistency::compare(statements, profile) -> Vec<StatementResult>`, a pure function with no AI call:
-  - **Names.** Employers and titles are normalized: Unicode NFKD, accents removed, case-folded, punctuation replaced by spaces, whitespace collapsed. Employers also lose trailing legal suffixes from the packs' `integrity/legal_suffixes.txt` (for example `inc`, `llc`, `ltd`, `corp`, `gmbh`, `ag`, `sa`, `s a`, `ltda`, `me`, `eireli`, `bv`, `srl`, `spa`, `plc`). Two names match when they are equal or the token sequence of one is a prefix of the other's (`google` and `google brasil`).
+  - **Names.** Employers and titles are normalized: Unicode NFKD, accents removed, case-folded, punctuation replaced by spaces, whitespace collapsed. Employers also lose trailing legal suffixes from the effective Country Pack's `integrity/legal_suffixes.txt` (for example, the US pack recognizes `llc`). The effective pack is the candidate's country, falling back to the unit's. Two names match when they are equal or the token sequence of one is a prefix of the other's (`google` and `google brasil`).
   - **Position statements.** The statement is matched to the resume positions whose employer matches. Among several, the one whose dates overlap the statement's wins, then the closest start, then the first listed. Then:
     - `employer_not_on_resume`: no position matches;
     - `title_differs`: the statement has a title and it matches the title of no position at that employer;
@@ -275,8 +276,8 @@ What a candidate said in an interview, as a person recorded it.
     - `skill_not_on_resume`: no resume skill matches;
     - `skill_last_used_differs`: both sides have a month and they differ by more than `SKILL_RECENCY_TOLERANCE_MONTHS = 12`.
   - `Mismatch = { code, field, stated, on_resume, position: { title, employer, start, end } | null }`. `stated` and `on_resume` are the exact values from each side, before normalization, and `on_resume` is null for the `*_not_on_resume` codes. **There is no score, weight, or count of severity**: the type has no numeric member.
-- **Signals.** One `profile_inconsistency` signal per statement with at least one mismatch, with `consent_grant_id` set to the grant of the scoring parse. A statement retracted, a new scoring parse, or a changed resume document selection recomputes (§6.1). The old signal is superseded with `statement_retracted` or `evidence_changed`.
-- **Consent withdrawal.** The resume parsing spec's purge (§7.11 there) also nulls the evidence of every `profile_inconsistency` signal whose `consent_grant_id` is not the active grant. It sets `evidence_purged_at`, supersedes the signal with `consent_withdrawn`, and runs in the same transaction. A purged signal leaves the pending count.
+- **Signals.** One `profile_inconsistency` signal per statement with at least one mismatch, with `consent_grant_id` set to the grant of the scoring parse and `document_id` set to that parse's source document for export and erasure (§7.8). A statement retracted, a new scoring parse, or a changed resume document selection recomputes (§6.1). The old signal is superseded with `statement_retracted` or `evidence_changed`.
+- **Consent withdrawal.** The resume parsing spec's purge (§7.11 there) also clears the evidence and fingerprint of every `profile_inconsistency` signal whose `consent_grant_id` is not the active grant. It sets `evidence_purged_at`, supersedes the signal with `consent_withdrawn`, and runs in the same transaction. A purged signal leaves the pending count.
 - **Properties (proptest, S3):**
   - `compare` is deterministic and independent of the order of statements and positions;
   - a statement built from a resume position or skill gives no mismatch;
@@ -296,12 +297,13 @@ pub trait IdentityVerifier: Send + Sync {
 }
 // VerificationStart  { verification_id, state, callback_url, locale, country_code, claimed_name }
 // VerificationRedirect { redirect_url, provider_reference }
-// VerifierCallback   { query: Vec<(String, String)> }   // the callback's query, minus `state`
+// VerifierCallback   { expected_provider_reference, query: Vec<(String, String)> }
+// The expected reference comes from the stored start result. The query excludes Talvoro's state.
 // VerifierResult     { provider_reference, outcome: Verified | NotVerified | Inconclusive,
 //                      assurance: Low | Substantial | High, name_match: Match | Partial | NoMatch | NotChecked }
 ```
 
-  `VerifierResult` has no member for a document image, an ID number, a date of birth, or an address. An adapter discards whatever else its provider returns.
+  `VerifierResult` has no member for a document image, an ID number, a date of birth, or an address. An adapter discards whatever else its provider returns. A production adapter yields a successful result only after authenticating a provider completion and verifying that it belongs to the expected provider reference. Use a provider-authenticated server-to-server result or verified provider-signed completion data. The result reference comes from that authenticated response. State correlates the Talvoro request. Browser query values alone cannot authenticate an outcome or supply the expected reference. The deterministic test provider exercises this contract with independently controllable authenticated, unverified, and mismatched results.
 - **Providers per country.** Each Country Pack lists its provider IDs in `integrity/identity_providers.toml`:
   - `us`: `idme`, `clear`;
   - `br`: `govbr`, `serpro`;
@@ -408,25 +410,24 @@ An interviewer never sees a signal, so blind review (ATS-004) is never shaped by
 | `POST /v1/portal/identity-verifications/{verification_id}/start` | portal session | `{ notice_version, notice_sha256 }` | `200 { redirect_url }` | `401`, `403 csrf-rejected`, `404`, `409 notice-changed`, `409 erasure-scheduled`, `409 verification-state-conflict` |
 | `POST /v1/portal/identity-verifications/{verification_id}/decline` | portal session | — | `200` in `declined` | `401`, `403 csrf-rejected`, `404`, `409 verification-state-conflict` |
 
-- **Start** runs one transaction:
-  1. lock the candidate row first;
-  2. check the candidate is live, the verification is `requested` and not expired, and the email-link session still proves the candidate's current mailbox and is bound to this verification;
-  3. grant `identity_verification` with the notice shown (no new row when it is already active with that notice);
-  4. generate the 32-byte state and store its digest;
-  5. set `started` and `consent_id`;
-  6. commit.
+- **Start** opens a guarded write transaction:
+  1. use `PortalContext::begin(Write)` to lock the candidate and check the initiating session under ADR 0010 §6. Lock the verification and check it is `requested` and unexpired, the candidate is live, and that the session proves the current mailbox and is bound to this verification;
+  2. grant `identity_verification` with the notice shown (no new row when it is already active with that notice);
+  3. generate the 32-byte state and store its digest;
+  4. set `started` and `consent_id`;
+  5. commit.
 
-  Then it calls the verifier's `start` outside any transaction. Before storing `provider_reference` or returning the URL, recheck the live candidate, the started state, expiry and the same active consent grant under the candidate lock. A start failure sets `failed` only while those checks still hold. A stale result gives `409 verification-state-conflict` without restoring the request.
+  Then it calls the verifier's `start` outside any transaction. Re-enter through `PortalContext::begin(Write)` (ADR 0010 §6) with the initiating session. The guarded transaction locks the candidate and checks that the session still exists, is current, and proves the candidate's current email. Then lock the verification and recheck the session's binding to that verification, the candidate's liveness, the same started attempt, expiry, and the exact active grant from the first transaction. Persist the provider reference and return the redirect only after this transaction commits. Apply the same guarded transaction and checks before recording a provider start failure. If the session or proof key is no longer current, return `401`. If another state check fails, return `409 verification-state-conflict`. In either case discard the provider response. Leave the verification unchanged and return no redirect.
 
 **Callback:**
 
 | Operation | Principal | Success | Errors |
 | :--- | :--- | :--- | :--- |
-| `GET /v1/identity-verification/callback/{provider}?state=…` | none (the state) | `303` to the portal's verification page with `?result=completed` | `303` with `?result=invalid` for an unknown, used, or expired state, a provider that does not match, or a verification that fails the final checks below |
+| `GET /v1/identity-verification/callback/{provider}?state=…` | state and authenticated provider completion | `303` to the portal's verification page with `?result=completed` | `303` with `?result=invalid` for an unknown, used, or expired state, a provider or provider reference that does not match, an unauthenticated completion, or a verification that fails the final checks below |
 
-- **Callback before the provider call.** Resolve the state by digest in the verification's own tenant and unit. Under the candidate lock, check that the candidate is live, the verification is `started`, the provider matches, the state is unused and unexpired, and the exact grant named by `consent_id` is still active for this candidate and purpose. Release the transaction before calling the provider's `complete`.
-- **Callback before persisting.** In a new transaction, lock the candidate first and the verification second. Repeat every check against the current rows, including that the active grant is the same grant recorded at start and read before the provider call. A withdrawal followed by a new grant fails this check. If a check fails, discard the provider result and return `invalid`. Write no result, completion audit or collection job in that path. On success, consume the digest atomically with the terminal outcome status, assurance, name match, and completion time. Write the completion audit and enqueue the identity collector in the same transaction. At most one concurrent callback can commit a result. Keep the outcome and candidate PII out of the return URL.
-- **Withdrawal and erasure.** Under the candidate lock, withdrawal cancels verifications started under that grant, clears callback state and provider details, and purges existing result details and identity signal evidence as required by the consent purge. Erasure also cancels unfinished requests and invalidates their links and state (§7.8). The identity collector checks candidate liveness and the exact active grant before emitting, so an already queued job cannot recreate evidence after either action. Retain the audit events already committed under valid consent.
+- **Callback before the provider call.** Resolve the state by digest in the verification's own tenant and unit. Under the candidate lock, check that the candidate is live, the verification is `started`, the provider matches, the state is unused and unexpired, the persisted provider reference is present, and the exact grant named by `consent_id` is still active for this candidate and purpose. Release the transaction before calling the named provider's `complete` with that persisted reference. An unverified completion, a provider error, or a result for another reference returns `invalid` without consuming state or recording an outcome.
+- **Callback before persisting.** In a new transaction, lock the candidate first and the verification second. Repeat every check against the current rows, including that the active grant is the same grant recorded at start and read before the provider call, and that the current provider reference is the same one read before the call and authenticated by the result. A withdrawal followed by a new grant fails this check. If a check fails, discard the provider result and return `invalid`. Write no result, completion audit or collection job in that path. On success, consume the digest atomically with the terminal outcome status, assurance, name match, and completion time. Write the completion audit and enqueue the identity collector in the same transaction. At most one concurrent callback can commit a result. Keep the outcome and candidate PII out of the return URL.
+- **Withdrawal and erasure.** Under the candidate lock, withdrawal cancels verifications started under that grant, clears callback state and provider details, and purges existing result details and clears both evidence and fingerprints of identity signals tied to that grant. Erasure also cancels unfinished requests and invalidates their links and state (§7.8). The identity collector checks candidate liveness and the exact active grant before emitting, so an already queued job cannot recreate evidence after either action. Retain the audit events already committed under valid consent.
 - **Expiry.** The periodic job `integrity.expire_verifications` moves `requested` and `started` verifications past `expires_at` to `expired`.
 - `audit_logs`: `identity_verification.requested`, `.started`, `.declined`, `.cancelled`, `.expired`, `.failed`, and `.completed`, each with IDs, the provider, and the outcome only.
 
@@ -438,12 +439,13 @@ Each pack's privacy notice (consent spec §6.2) gets a new version in `en-US` an
 
 A provider of the candidate data registry (ATS-002 S7) claims every table of this epic. The schema test of unclaimed `candidate_id` tables passes.
 
-- **Export, to the candidate and to staff:** every signal with its kind, evidence, status, and dates; every review's decision, date, and note, **with no reviewer identity in the candidate's own export** (as the pipeline spec's P5 does for scorecards); the statements; the document metadata; and the verifications with their outcome. For a duplicate-phone signal, export omits the holder ID and match evidence, as Fast Apply exports omit duplicate hints. Apply the Fast Apply previous-address restriction to duplicate-phone signals tied to those submissions. Report the omitted count under `integrity_signals` with reason `confirmed_under_previous_address`. There is no secret dossier: what staff see about a candidate's integrity, the candidate can see (P5).
-- **Erasure:**
-  - signals keep their row, `kind`, and `review_status`, lose `evidence`, and get `evidence_purged_at` and `candidate_erased`;
-  - notes, statements, and document metadata are deleted. Erasing a matched phone holder clears the duplicate-phone evidence that names them on other candidates' signals in the same unit. Preserve the append-only decision, with access to the purged record subject to §6.2;
-  - verifications follow §7.6: unfinished requests become cancelled, callback state and links are invalidated, and provider details are cleared;
-  - the append-only reviews stay as they are, since they hold no PII (A2).
+- **Export, to the candidate and to staff:** include eligible signals with their kind, evidence, status, and dates; their reviews' decisions, dates, and notes; statements; eligible document metadata; and verifications with their outcome. Omit reviewer identity in the candidate's own export (as the pipeline spec's P5 does for scorecards). Omit duplicate-phone holder IDs and match evidence, and PDF-template peer IDs and peer counts, in both exports. Export PDF metadata without the raw template fingerprint.
+- **Previous-address provenance in both export paths.** Apply the Fast Apply §5.7 check under the registry's candidate lock with the proof-key digests of the candidate's current email and phone. For every signal derived from a submission or a document, resolve the subject's contributing Fast Apply submissions directly or through the document or scoring parse. Keep the provenance for superseded signals. A submission-backed item is exportable only when each source submission was confirmed and its proof-key digest matches the current key of that kind. Standalone PDF metadata uses the same document provenance check. Staff uploads and accepted inbound email documents with no Fast Apply source use the existing export rules. If verification of a submission-backed item's provenance fails, omit the item and any associated review and note. For previous-address omissions reuse Fast Apply's `status: "partial"` and `omitted` entries, one count per section (`integrity_signals` and `document_integrity_metadata`) with `reason: "confirmed_under_previous_address"`. Count each omitted item once. The omission includes no identifier, evidence, content, date, link, or filename. Omit unverifiable provenance as count-only partial data as well, with `reason: "source_provenance_unavailable"`. Standalone interview statements are evaluated independently of signals derived by comparing them to a document.
+- **Erasure (one registry transaction):**
+  - keep the signal row, kind, and review status. Before providers delete source submissions, documents, or statements, clear the corresponding nullable references on retained signals, including already superseded rows. Clear any other nullable subject reference whose source is deleted in the same transaction. This ordering applies across registry providers.
+  - In the same transaction clear evidence and its fingerprint, set `evidence_purged_at`, and make affected signals non-current with reason `candidate_erased`. Delete notes, statements, document metadata, and subject provenance that is no longer needed. Erasing a matched phone holder or PDF-template peer clears secondary evidence and its fingerprint on other candidates' affected signals, including superseded signals and peer contributions beyond the display cap. Clear the matching peer provenance as well, preserve the append-only decision, and use current visibility rules for any retained record. Queue recomputation from remaining eligible inputs where applicable. A1 specifies how secondary evidence writes serialize with this purge so in-flight collectors cannot restore erased evidence.
+  - Verifications follow §7.6. Unfinished requests become cancelled, callback state and links are invalidated, and provider details are cleared.
+  - The append-only reviews stay as they are, since they hold no PII (A2).
 - **Canary test (S1, extended per slice):** a unique canary in the candidate's name, email, and phone, in a PDF author, in a statement, in a note, and as the client IP finds none of them in any row of `audit_logs` or `integrity_signal_reviews`, in any log line, or in any job payload. The raw client IP is found nowhere in the database. Fast Apply's A9 counter digests remain confined to its rate-limit storage (§6.4).
 
 ## 8. Edition split
@@ -466,7 +468,7 @@ Each slice is one ticket and one pull request. Order: **S1 → (S2, S3, S4, S5) 
 | :--- | :--- | :--- | :--- |
 | S1 Signal store, human review with its append-only record, contact signals, and the zero auto-rejection guarantee (the API contract) | 2,400 | ATS-004 S1 (applications); ATS-005 S2 (confirmed submissions and duplicate hints); ATS-002 I1 (identity keys and field visibility) | ADR: A1, A2, A3, A4 |
 | S2 PDF metadata, phone line type, and network country signals | 2,200 | S1; ATS-005 S2 (submissions, confirmation and A9); ATS-006 S1 (eligible documents and extraction); ATS-002 I1 (normalized phone keys) | ADR: A4, A5, A6 |
-| S3 Interview statements and cross-stage profile consistency | 2,000 | S1; ATS-006 S1 (the parsed profile, the scoring parse, the consent purge); ATS-004 S3 (panels) | — |
+| S3 Interview statements and cross-stage profile consistency | 2,000 | S1; ATS-006 S1 (the parsed profile, the scoring parse, the consent purge); ATS-004 S3 (panels); ATS-005 S2 (export provenance) | — |
 | S4 Opt-in identity verification: the trait, consent, portal flow, callback, and test provider | 2,300 | S1; ATS-002 I1 (optional email and proof-key binding) | ADR: A7 |
 | S5 Integrity Signals panel: evidence drill-down, Mark reviewed, Dismiss with note, review record | 1,800 | S1 (the contract it builds on); ATS-004 S4 (the drawer); ATS-005 S2 (confirmed submission fixture); ATS-002 I1 (key uniqueness and visibility) | — |
 | S6 Interview statements form, consistency evidence, verification request and portal pages, and the epic's journey | 2,000 | S3, S4, S5; ATS-004 S5 (the scorecard drawer); ATS-002 S8 (portal pages); ATS-002 I1 (live candidate with no email) | — |
@@ -488,7 +490,7 @@ Engineers on other epics change these at the same time. Each slice rebases on `m
 
 Depends on: ATS-004 S1, ATS-005 S2, ATS-002 I1. Delivers the signal and review contract that S5 builds against.
 
-1. Migration adds `integrity_signals`, `integrity_signal_reviews`, and `integrity_review_notes` per §5.1 to §5.3, under forced row-level security, with `CHECK` constraints on every closed set (every kind of §6.1, S2 to S4's included), the partial unique index of one current signal per fingerprint, the unique review per signal, and composite foreign keys that never cascade. The schema test covers the three tables.
+1. Migration adds `integrity_signals`, `integrity_signal_reviews`, and `integrity_review_notes` per §5.1 to §5.3, under forced row-level security, with `CHECK` constraints on every closed set (every kind of §6.1, S2 to S4's included), the partial unique index of one current signal per fingerprint, the unique review per signal, and composite foreign keys that never cascade. The schema test covers the three tables and rejects a current signal without a fingerprint.
 2. `integrity_signal_reviews` is append-only, as consent spec S3 criteria 1 and 11 require: the triggers, the revoked privileges in the migration, the startup warning, and `docs/deployment/database.md`. Tests: `UPDATE`, `DELETE`, and `TRUNCATE` fail with SQLSTATE `55000`, and the grant test covers it.
 3. `integrity.read` and `integrity.review` in the role matrix, its snapshot, the multi-tenant spec §6.2 table, and `GET /v1/roles`. An API key never gets either one (property test over every key scope).
 4. The operations of §7.2 and §7.3 with their errors. The `IntegritySignal` schema is a `oneOf` with the evidence type of **every** kind of §6.1. The `integrity` summary is on the candidate and application responses, null without `integrity.read`. Review tests: the concurrent review race (one `200`, one `409`), `note.required`, `note.too_long`, a review of an anonymized candidate's signal (`410`), the note digest recomputed from the stored salt and note.
@@ -496,7 +498,7 @@ Depends on: ATS-004 S1, ATS-005 S2, ATS-002 I1. Delivers the signal and review c
 6. Contact signals (§6.2): `disposable_email_domain` with the committed list (tests: an exact domain, a subdomain, an IDNA domain, a domain that only ends with a listed one's text and is not a subdomain), `shared_phone` (tests: Fast Apply submits a different candidate's stored phone as the secondary key. No signal before email confirmation, then one signal on the applicant's application. Both candidate keys stay unchanged. Writing the same stored phone to both candidates in the unit still gives `409 candidate-key-held`. A changed holder phone supersedes the signal. Holder erasure clears the match evidence. An anonymized holder, self-match, or a holder in another unit or organization never emits a signal. Masked phone access or missing candidate/application access exposes neither the row, count, audit projection nor review path. Exports contain no third-party match evidence).
 7. The privacy notice versions of §7.7 in every pack and locale.
 8. **Zero auto-rejection (§6.7):** the source test with a failing fixture per rule. The **never-rejects proptest** harness of §10 runs with the contact collectors and reviews. S2 to S4 extend it.
-9. The candidate data provider for the three tables (§7.8): export, with no reviewer identity in the portal export (serialized check), and erasure. The canary test of §7.8 for this slice's fields.
+9. The candidate data provider for the three tables (§7.8): export, with no reviewer identity in the portal export (serialized check), and erasure. In both export paths assert previous-address phone signals and their reviews are absent with count-only omissions. Erase an applicant with current and superseded signals and confirm its submission row is deleted after the reference is cleared. In a separate case erase the matched holder and assert the surviving applicant's affected signals lose evidence and fingerprints and the immutable decisions survive. The canary test of §7.8 covers this slice's fields.
 10. Cross-tenant proptest over the new operations and tables, route coverage, and the edition parity transcript.
 
 ### S2. PDF metadata, phone line type, and network country signals (backend; full gate)
@@ -510,20 +512,20 @@ Depends on: S1, ATS-005 S2, ATS-006 S1, ATS-002 I1.
    - an encrypted file, a malformed file, and a file past the limits, each `unreadable`;
    - a DOCX, which is `not_pdf`.
 3. The document signals of §6.3 with the committed generator and generic author lists:
-   - `pdf_author_mismatch`: tests with a matching author, an author with an accent difference, a generic author, and another person's name;
+   - `pdf_author_mismatch`: tests with a matching author, an author with an accent difference, a shared generic author, a localized placeholder in the effective pack, and another person's name;
    - `pdf_generator_listed`: a creator and a producer each matching an entry;
-   - `pdf_template_reuse`: two, three, and four candidates sharing a fingerprint; a document outside the window; an anonymized candidate not counted.
+   - `pdf_template_reuse`: two, three, and four candidates sharing a fingerprint; a document outside the window; an anonymized candidate not counted. For staff projections test the authorized peer set and count with mixed permissions, including an inaccessible document, inaccessible candidate, and peer in another unit. Count before the 20-link cap and exercise list, detail and the review response.
 
    A document of an unconfirmed submission is never read (test: its job is never queued, and confirming the submission queues it). A document made ineligible supersedes its signals.
 4. `voip_phone` (§6.1) through the line-type data chosen by this spec's A4, using ATS-002 I1's normalized E.164 value. Tests: a VoIP number of the `us` and `br` metadata, a mobile number, and a fixed-line number.
 5. The network country (§6.4): `IpGeoLocator` with `MmdbIpGeoLocator` (a test database built in the test from the documentation ranges), `NoopIpGeoLocator`, and `FixedIpGeoLocator`. Integrity stores only the country. Fast Apply A9's keyed counters and limits still operate when geolocation is disabled. `network_country_mismatch` is computed at confirmation, with tests for the job's country, the candidate's country, an unset candidate country, and an unconfirmed submission (no signal). **Canary:** the client IP, sent through `X-Forwarded-For` from a trusted proxy, is found in no table column, log line, metric label or job payload. Exercise A9 in the same test: its existing limits still apply, and its IP-derived digests appear only in its counter storage, with none in integrity records, fingerprints, audit, exports or jobs.
 6. The responses of §7.4, null without `integrity.read`.
-7. The never-rejects proptest and the determinism proptest gain these collectors and fixtures. The candidate data provider and the canary cover the new table.
+7. The never-rejects proptest and the determinism proptest gain these collectors and fixtures. The candidate data provider and the canary cover the new table. In portal and staff exports exercise a corrected email and a corrected phone on confirmed submissions, across network-country signals, all PDF signal kinds, and standalone PDF metadata. Check count-only partial omissions, current-key and staff-upload controls, a missing-provenance omission, and no peer IDs or counts in either export. Erasure deletes the submission and document sources after detaching their signal references and clears fingerprints. Erasing a template peer, including a contributor outside the display cap, purges evidence and fingerprint from affected current and superseded signals while preserving their decisions.
 8. Cross-tenant proptest, route coverage, parity transcript.
 
 ### S3. Interview statements and cross-stage profile consistency (backend; full gate)
 
-Depends on: S1, ATS-006 S1, ATS-004 S3.
+Depends on: S1, ATS-006 S1, ATS-004 S3, ATS-005 S2.
 
 1. Migration adds `interview_statements` (§5.6) with its `CHECK` constraints. The schema test covers it.
 2. The operations of §7.5 with their permissions:
@@ -532,17 +534,17 @@ Depends on: S1, ATS-006 S1, ATS-004 S3.
    - a panelist without `integrity.read` reads only their own statements and no consistency result;
    - only the author or `integrity.review` retracts;
    - an API key with `applications.manage` records statements, but cannot read the consistency result.
-3. `integrity::consistency::compare` (§6.5) with the committed legal suffixes of the `us`, `eu`, `br`, and `generic` packs, and its proptest (all four properties). Example tests, one per mismatch code. Further cases:
-   - `Google LLC` matches `google`, and `Itaú Unibanco S.A.` matches `itau unibanco`;
+3. `integrity::consistency::compare` (§6.5) with the committed legal suffixes of the `us`, `eu`, `br`, and `generic` packs, including each pack list's source and version metadata, and its proptest (all four properties). Example tests, one per mismatch code. Further cases:
+   - `Google LLC` matches `google`, and `Example Holdings Ltda.` matches `example holdings` using the BR pack;
    - two positions at one employer pick the one whose dates overlap;
    - a tolerance boundary at exactly 2 and 3 months;
    - `current` against an end month.
 4. The triggers of §6.1 for the `consistency` collector, with consistency `status` `pending`, `no_consent`, and `no_parse`. Tests:
    - a new scoring parse recomputes and supersedes with `evidence_changed`;
    - a retraction supersedes with `statement_retracted`;
-   - the consent withdrawal purge nulls the evidence and sets `evidence_purged_at` in the purge's transaction, and the signal leaves the pending count;
+   - the consent withdrawal purge clears evidence and fingerprints on current and superseded signals and sets `evidence_purged_at` in the purge's transaction, and the signal leaves the pending count;
    - a grant recomputes.
-5. Statements and consistency results in the candidate data provider (export and erasure), and the canary for statement text.
+5. Statements and consistency results in the candidate data provider (export and erasure), and the canary for statement text. Both exports omit a signal derived from a previous-address resume, with a count-only omission. Erasure detaches the source document and statement references before deleting those rows, clears fingerprints on the affected signals, and preserves immutable decisions.
 6. The never-rejects proptest gains statements, retractions, and parses. The determinism proptest gains the collector.
 7. Cross-tenant proptest, route coverage, parity transcript.
 
@@ -556,11 +558,13 @@ Depends on: S1, ATS-002 I1.
 4. The staff operations of §7.6 with the request email (Mailpit: one message, the link, the sentence that declining has no effect), `verification-unavailable` (provider off, and provider on for a live phone-only candidate), `verification-in-progress`, the rate limit, and cancel. For the phone-only case assert availability is false with `no_email`, create returns the same reason, and no verification, link, mail, signal or rate-limit charge is created. A live candidate with email can request verification with the provider enabled.
 5. The portal operations and the callback (§7.6). Tests:
    - start grants the consent once and returns the test provider's URL;
+   - pause the provider after the first start transaction, correct the candidate's email, then release the provider. The stale request returns `401`, with no redirect or stored provider reference. Exercise both a successful start response and a provider failure. Neither writes a stale state transition or audit event;
    - a changed notice gets `409 notice-changed`;
-   - the callback stores each outcome of the test provider's markers;
+   - the callback stores each outcome of the test provider's markers after authenticating the completion for the stored provider reference;
+   - while the local state is valid, test an unverified completion, an authenticated completion for a different reference, and a callback arriving before the provider reference is stored. Each returns `invalid` and leaves the verification row, digest, audit log, and collection queue unchanged;
    - a replayed callback, a callback with an unknown state, an expired state, and another provider's path all redirect with `invalid` and change nothing;
    - decline and expiry give no signal;
-   - withdrawal purges verification details and signal evidence;
+   - withdrawal purges verification details, signal evidence, and signal fingerprints;
    - pause the deterministic provider after the callback's first check, then withdraw, withdraw and grant again, or erase in separate cases. Release the provider and assert `invalid`, with no stored result, completion audit, collection enqueue or new signal. Race two callbacks and assert one completion and one enqueue;
    - run collection queued before withdrawal or erasure and assert it cannot restore evidence.
 6. `identity_not_verified` for `not_verified` and `inconclusive`. Nothing is emitted for `verified`, `declined`, `expired`, `cancelled`, or `failed` (test per status).
@@ -579,7 +583,7 @@ Depends on: S1, ATS-004 S4, ATS-005 S2, ATS-002 I1. It runs in parallel with S2 
 2. **Evidence drill-down:** each row expands to a view per kind, built from S1's `oneOf` for every kind of §6.1, so S2 to S4's signals render when they arrive:
    - `disposable_email_domain`: the domain;
    - `shared_phone`: the submission and a link to the authorized holder. Explain that the submitted secondary phone matches the holder's phone and was not verified;
-   - `pdf_*`: the author, generator, fingerprint source, and links to the other candidates, plus a link that downloads the document;
+   - `pdf_*`: the author, generator, and fingerprint source, plus a link that downloads the document. For template reuse, show only the server-authorized peer links and count and render neither when no peers are visible (§6.3). A staff projection fixture tests a partially visible and an empty peer list without waiting for S2;
    - `network_country_mismatch`: the three countries by name, with the fixed text about VPNs, travel, and remote work, and that national origin is never a hiring criterion;
    - `profile_inconsistency`: a table of field, stated value, and resume value per mismatch, with the matched position;
    - `identity_not_verified`: the outcome, assurance, and name match.
@@ -646,11 +650,11 @@ Gate mode: every slice runs the full gate. A backend slice without pages still c
 
 | Slice | `FEATURE_MAP.md` row (Feature) | E2E spec or test command | Gate mode |
 | :--- | :--- | :--- | :--- |
-| ATS-021 S1 | Integrity signal store and review API: typed signals with deterministic fingerprints and reconciliation, the evidence contract of every signal kind, Mark reviewed and Dismiss with note with the append-only review record and erasable notes, disposable email domain and shared phone signals, `integrity.read` and `integrity.review` (users only), the privacy notice paragraph, the zero auto-rejection source test and never-rejects proptest | `cargo test -p ats-core -p ats-api -p ats-workers` (never-rejects proptest, reconciliation proptest, source test, append-only review table, review race, duplicate-phone visibility and erasure, canary, cross-tenant proptest, parity transcript) | Full (existing E2E suite) |
-| ATS-021 S2 | PDF metadata signals (author mismatch, listed generator, template reuse) from eligible documents only, VoIP phone signal, network country signal from a never-stored IP address with pluggable locators | `cargo test -p ats-core -p ats-api -p ats-workers` (synthetic PDF fixtures, unconfirmed documents never read, locator tests, raw-IP canary and A9 counter isolation, never-rejects proptest) | Full (existing E2E suite) |
-| ATS-021 S3 | Interview statements and cross-stage profile consistency: exact field mismatches against the scoring parse, no score, consent-bound evidence | `cargo test -p ats-core -p ats-api -p ats-workers` (consistency proptest, mismatch codes, consent purge, panel permissions, never-rejects proptest) | Full (existing E2E suite) |
-| ATS-021 S4 | Opt-in identity verification: the verifier trait, providers per Country Pack, the `identity_verification` consent, the portal start and decline, the single-use callback, the test provider, no signal for a decline | `cargo test -p ats-core -p ats-api -p ats-workers` (no-email availability, callback replay, expiry and consent or erasure races, Mailpit, outcomes, never-rejects proptest) | Full (existing E2E suite) |
-| ATS-021 S5 | Integrity Signals panel in the candidate drawer: evidence drill-down and duplicate-phone visibility, Mark reviewed, Dismiss with note, and the persisted review record | `frontend/e2e/integrity-signals.spec.ts` | Full (UI) |
+| ATS-021 S1 | Integrity signal store and review API: typed signals with deterministic fingerprints and reconciliation, the evidence contract of every signal kind, Mark reviewed and Dismiss with note with the append-only review record and erasable notes, disposable email domain and shared phone signals, `integrity.read` and `integrity.review` (users only), the privacy notice paragraph, the zero auto-rejection source test and never-rejects proptest | `cargo test -p ats-core -p ats-api -p ats-workers` (never-rejects proptest, reconciliation proptest, source test, append-only review table, review race, duplicate-phone visibility, provenance-filtered exports, source deletion and fingerprint purge, canary, cross-tenant proptest, parity transcript) | Full (existing E2E suite) |
+| ATS-021 S2 | PDF metadata signals (author mismatch, listed generator, template reuse) from eligible documents only, VoIP phone signal, network country signal from a never-stored IP address with pluggable locators | `cargo test -p ats-core -p ats-api -p ats-workers` (synthetic PDF fixtures, peer visibility and erasure, PDF and network export provenance, locator tests, raw-IP canary and A9 counter isolation, never-rejects proptest) | Full (existing E2E suite) |
+| ATS-021 S3 | Interview statements and cross-stage profile consistency: exact field mismatches against the scoring parse, no score, consent-bound evidence | `cargo test -p ats-core -p ats-api -p ats-workers` (consistency proptest, mismatch codes, export provenance, consent and erasure purge, panel permissions, never-rejects proptest) | Full (existing E2E suite) |
+| ATS-021 S4 | Opt-in identity verification: the verifier trait, providers per Country Pack, the `identity_verification` consent, the portal start and decline, the single-use callback, the test provider, no signal for a decline | `cargo test -p ats-core -p ats-api -p ats-workers` (no-email availability, stale portal proof, authenticated callback reference, replay and consent or erasure races, Mailpit, outcomes, never-rejects proptest) | Full (existing E2E suite) |
+| ATS-021 S5 | Integrity Signals panel in the candidate drawer: evidence drill-down with duplicate-phone and PDF-peer visibility, Mark reviewed, Dismiss with note, and the persisted review record | `frontend/e2e/integrity-signals.spec.ts` | Full (UI) |
 | ATS-021 S6 | Interview statements form, consistency evidence, identity verification availability and request, and the portal verification page | `frontend/e2e/integrity-consistency-and-verification.spec.ts` | Full (UI) |
 
 ## 11. Decisions
@@ -667,13 +671,13 @@ None. Every acceptance criterion of the epic is in a slice. For the Board's info
 
 | ID | Decision needed | What this spec assumes | Tickets it changes |
 | :--- | :--- | :--- | :--- |
-| A1 | The signal store: the canonical fingerprint encoding, the partial unique index, the `integrity.collect` job (one per candidate and collector, its lock, its deduplication while queued), the enqueue points on other epics' write paths, the neighbour rule, phone match re-collection, and the lock order with the candidate row. | A versioned canonical JSON encoding hashed with SHA-256; the job locks the candidate `FOR UPDATE` first; Underway's job key deduplicates `(candidate, collector)` while queued; every enqueue is `enqueue_using` on the writer's transaction. | S1, S2, S3, S4 |
+| A1 | The signal store: the canonical fingerprint encoding, the partial unique index, the `integrity.collect` job (one per candidate and collector, its lock, its deduplication while queued), the enqueue points on other epics' write paths, the neighbour rule, phone match re-collection, erasable source and peer provenance, and the lock order with the candidate row. | A versioned canonical JSON encoding hashed with SHA-256; the job locks the candidate `FOR UPDATE` first; Underway's job key deduplicates `(candidate, collector)` while queued; every enqueue is `enqueue_using` on the writer's transaction. | S1, S2, S3, S4 |
 | A2 | The immutable review record: `integrity_signal_reviews` as an append-only table under ADR 0004 §3, the erasable note with a salted digest, duplicate-phone visibility and erasure across candidates, and the B2 canary coverage. | The `talvoro_append_only()` triggers and revoked privileges; `note_digest = SHA-256(salt ‖ note)` with a 32-byte salt deleted with the note at erasure, so the digest no longer identifies any text. | S1 |
 | A3 | The isolation guarantee: the source test's forbidden references, both directions, and the shared never-rejects proptest harness that S2 to S4 extend. | The scorecard source test's method (ADR 0008 §4), with a reviewed allowlist of the files that may name integrity tables; the harness as a test-support module in `ats-core` with a fixture registry per collector. | S1, S2, S3, S4 |
 | A4 | Reference data: the disposable domain list's source, license, and update procedure, and a versioned, redistributable source of phone line-type data that supports VoIP. | A CC0 public list vendored with its version. ADR 0010 §2 normalizes phone shape and supplies no line-type metadata. A4 chooses deterministic classification data for normalized phone numbers. Unknown line types produce no VoIP signal. | S1, S2 |
 | A5 | PDF metadata extraction: reading the information dictionary, the XMP stream, and the trailer `/ID` inside resume parsing A1's child process and limits. | `lopdf` and `quick-xml` from resume parsing A1, no new dependency; the same process, limits, and failure codes. | S2 |
 | A6 | IP geolocation: the MaxMind DB reader crate and its license, the configuration, the client IP under ADR 0003's trusted proxy rule, and proof that raw IPs are never persisted and Fast Apply A9 alone owns its keyed abuse counters. | `maxminddb` (ISC) reading `IP_GEO_DATABASE_PATH` at startup; resolution before the intake transaction; the canary test of S2. | S2 |
-| A7 | Identity verification: the trait's shape, the callback's security (a 32-byte state stored as a digest, single use, the expiry, the provider in the path, no open redirect, and the exact-grant and liveness checks at commit), the registry in `Extensions` and the Enterprise boundary, the test provider's gating, and the new consent purpose and portal link kind (an amendment of ADR 0004). | As §6.6 and §7.6; Enterprise adapters register by provider ID through `Extensions`; the test provider exists in both editions and is refused at startup in production. | S4 |
+| A7 | Identity verification: the trait's shape, the callback's security (a 32-byte state stored as a digest, single use, the expiry, the provider in the path, no open redirect, current portal-proof checks on the start write, provider authentication and reference binding, and the exact-grant and liveness checks at commit), the registry in `Extensions` and the Enterprise boundary, the test provider's gating, and the new consent purpose and portal link kind (an amendment of ADR 0004). | As §6.6 and §7.6; Enterprise adapters register by provider ID through `Extensions`; the test provider exists in both editions and is refused at startup in production. | S4 |
 
 This spec is security-sensitive: it adds an append-only record, a new consent purpose, a public callback, an IP address path, and the guarantee against automated rejection. Its pull request gets the one adversarial pass before any code.
 
@@ -685,7 +689,7 @@ This spec is security-sensitive: it adds an append-only record, a new consent pu
 | P2 | A signal is a fact with its evidence, never a score. Consistency logs each exact field mismatch with both values. |
 | P3 | Every signal waits for a person: "Mark reviewed" or "Dismiss with note". A dismissal needs its reason. The decision is final and kept in an append-only record. |
 | P4 | Identity verification is opt-in for the candidate. Declining, letting it expire, or a failure produces no signal and is shown neutrally. |
-| P5 | No secret dossiers: the candidate's export includes their signals, the decisions, and the notes, without the reviewer's identity. |
+| P5 | The candidate's export includes eligible signals, decisions, and notes under §7.8. Omit reviewer identity, protected intake evidence, and third-party match data. |
 | P6 | Data that anyone could plant under a person's email (an unconfirmed Fast Apply submission or its document) never produces a signal. |
 | P7 | Integrity retains the resolved country. Fast Apply A9 owns its keyed abuse counters. Neither stores the raw IP. |
 | P8 | Consistency reads the parsed resume only while the candidate's `ai_scoring` consent is active, and its evidence is purged with that consent. |
@@ -704,6 +708,7 @@ This spec is security-sensitive: it adds an append-only record, a new consent pu
 | Optional email, `anonymized_at`, exact identity-key lookup, normalized E.164 keys, one live holder per unit, per-key visibility and proof binding to the current email (ADR 0010 §1–4, §6, §8) | ATS-002 I1 | S1, S2, S4, S5, S6 |
 | Confirmed submissions' normalized secondary phone, duplicate-hint visibility and confirmation (career site spec §5.7, §7.6) | ATS-005 S2 | S1, S5 |
 | Fast Apply intake, confirmation and A9 counters, `application_submissions`, `candidate_documents` and the document list | ATS-005 S2 | S2 |
+| Fast Apply §5.7 source provenance, current proof-key digests in the registry export, and count-only partial export | ATS-005 S2 | S1, S2, S3 |
 | Eligible documents (§5.1a), the extraction child process (its A1), `resume_parses` and the scoring parse, the consent purge (§7.11) | ATS-006 S1 | S2, S3 |
 | `application_fit_evaluations` (asserted untouched) | ATS-006 S3 | the never-rejects proptest once merged |
 | The skill name normalization (§6.6 there) | ATS-006 S3 | S3 (until then the parsed profile's own normalized names) |
@@ -730,7 +735,7 @@ Added to `GLOSSARY.md` by this spec's pull request, in a new "Application integr
 
 - **Integrity signal**: a deterministic fact about a candidate or an application that may point to fraud, stored with its evidence for a person to review; never a score and never a decision.
 - **Signal collector**: a pure, versioned function that computes one family of integrity signals from its inputs and committed reference lists.
-- **Signal fingerprint**: the hash of a signal's kind, subject, evidence, and collector version; the same fingerprint is never stored twice as current.
+- **Signal fingerprint**: the hash of a signal's kind, subject, evidence, and collector version; required and unique per candidate among current signals. Evidence purge clears it.
 - **Superseded signal**: a signal whose evidence no longer holds, kept and still awaiting review when it was never reviewed.
 - **Integrity review**: a person's final "Mark reviewed" or "Dismiss with note" on one signal, kept in an append-only record.
 - **Interview statement**: a fact about a past position or a skill that a candidate stated in an interview, as a person recorded it.

@@ -277,7 +277,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 
 - **Integrity signal**: a deterministic fact about a candidate or an application that may point to fraud, stored with its evidence for a person to review; never a score and never a decision.
 - **Signal collector**: a pure, versioned function that computes one family of integrity signals from its inputs and committed reference lists.
-- **Signal fingerprint**: the hash of a signal's kind, subject, evidence, and collector version; the same fingerprint is never stored twice as current.
+- **Signal fingerprint**: the hash of a signal's kind, subject, evidence, and collector version; required and unique per candidate among current signals. Evidence purge clears it.
 - **Superseded signal**: a signal whose evidence no longer holds, kept and still awaiting review when it was never reviewed.
 - **Integrity review**: a person's final "Mark reviewed" or "Dismiss with note" on one signal, kept in an append-only record.
 - **Interview statement**: a fact about a past position or a skill that a candidate stated in an interview, as a person recorded it.
