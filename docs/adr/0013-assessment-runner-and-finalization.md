@@ -78,8 +78,12 @@ and withhold interrupted answers from assessment reads regardless of retention.
 Both assembled privacy export paths omit interrupted answers and their saved
 timestamp, including for shared invitations without a recipient binding. The
 export provider checks authorization and current-recipient eligibility before
-projecting any fields. If the recipient digest does not match the current
-address, both exports omit the entire submission (§7.10).
+projecting any fields. For portal export, use the ATS-002 S3 session guard to
+revalidate the session under the candidate lock in the export transaction. Hold
+that lock through projection and commit. A session revoked before the lock is
+acquired receives 401 without an export request or audit record. Staff export
+uses its existing authorization. If the recipient digest does not match the
+current address, both exports omit the entire submission (§7.10).
 An authorized staff member can issue a fresh invitation. Recovery never scores
 partial answers from the incident.
 
