@@ -42,6 +42,7 @@ This epic builds the engine every later AI feature must pass through. It ships n
 - Custom consent purposes, custom notice texts per organization, and a consent text editor.
 - Deleting organizations or business units, and erasing staff users' personal data.
 - Proving control of a tax ID or a LinkedIn profile, a second factor on a portal session, and merging two candidates (ADR 0010, **Not covered**).
+- Telling the candidate by email or message that a scheduled erasure's date moved. The portal shows the current date and says why it can move (§7.6).
 - Legal advice. The Country Pack values in §6 are product defaults that an operator's counsel should review.
 
 ## 4. Conventions for every slice
@@ -211,7 +212,7 @@ Erasure deletes the candidate's payloads. The chained rows stay unchanged and st
 | `identity_checked_by` | uuid, nullable | For a request staff recorded, or a request in `awaiting_identity_check` released by staff: the user who stated that they checked the person's identity (§7.11). |
 | `identity_confirmed_via` | text, nullable | For a request that left `awaiting_identity_check`: `staff_check` or `email_link` (§7.5). |
 | `due_at` | timestamptz | Creation time, or `received_on` for a recorded request, plus the effective profile's deadline for that right (§6.2). |
-| `execute_after` | timestamptz, nullable | For `scheduled` erasures: the end of the legal hold. |
+| `execute_after` | timestamptz, nullable | For `scheduled` erasures: the end of the legal hold, as last computed. The sweeper re-checks the hold on that date and moves it later when the hold now ends later (§7.6). It never moves earlier. |
 | `created_at`, `completed_at` | timestamptz | |
 
 ### 5.7 Portal sign-in (CE, S3)
@@ -469,7 +470,12 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
 | `POST /v1/business-units/{bu}/candidates/{id}/erasure` | `privacy.manage` (users only, never an API key) | `{ confirm: true }` | same | `404`, `410` |
 
 - **Without a legal hold**, erasure is one atomic operation: every PII column of the candidate becomes null, free text in their requests is removed, the candidate's AI audit payloads are deleted (the chained rows stay), the candidate's stored objects are queued for hard deletion in the same transaction (the `object_deletions` outbox; the job deletes them with `ObjectStore::delete_permanently` after the commit, see below), active consents are withdrawn, and every portal session and link of the candidate is deleted. The response carries the erasure receipt (`request_id`, `erased_at`), which the portal shows so the candidate can keep it; no email is sent afterwards, because the address is gone.
-- **Under a legal hold** (`last_activity_at + legal_hold_days` is in the future), the request is `scheduled` with `execute_after` set to the end of the hold. Every consent is withdrawn at once, so no AI processing happens during the hold: until the erasure runs, a grant is refused (`409 erasure-scheduled`) and the consent guard (§7.2) treats every purpose as not consented. The sweeper erases on the date (§7.8). The portal shows the date.
+- **Under a legal hold** (`last_activity_at + legal_hold_days` is in the future), the request is `scheduled` with `execute_after` set to the end of the hold. Every consent is withdrawn at once, so no AI processing happens during the hold: until the erasure runs, a grant is refused (`409 erasure-scheduled`) and the consent guard (§7.2) treats every purpose as not consented. The sweeper erases on the date (§7.8), after it re-checks the hold. The portal shows the date and says that it can move later, and why.
+- **The date can move later (Board decision B6).** The end of the hold is computed when the erasure is scheduled, but its inputs can change before that date: staff activity moves `last_activity_at` (§5.1), and a change of the business unit's country or of the candidate's `country_code` changes the effective profile (§6.3), and with it `legal_hold_days`. So when `execute_after` has passed, whatever runs the scheduled erasure first (the sweeper, or a repeated portal or staff erasure request) locks the candidate row (ADR 0004 §1) and, in that transaction, recomputes the end of the hold as `last_activity_at + legal_hold_days` from the candidate's current row and current effective profile:
+  - **The hold now ends later** (after `now`): the request stays `scheduled`, `execute_after` is set to the new end, nothing is erased, every consent stays withdrawn, and another `erasure.scheduled` row is written to `audit_logs` with the request ID, the new `execute_after`, and the previous one. The date can move more than once, each time on the date last set, and only to a later date.
+  - **The hold has ended** (also when it now ends earlier than the date that was set, for example after a move to a country without a hold): the erasure runs as above. It never runs before the date that was set, because the sweeper looks at a request only once its `execute_after` has passed.
+  - **What the candidate sees.** The portal reads the date from the request (`GET /v1/portal/requests/{id}`), never from a copy, so the erasure page and the request page show the current `execute_after` on the next view, and the request list keeps the status `scheduled`. Until the date that was set, they show that date; from the sweeper run of that date, they show the new one. Next to the date, the portal says, in `en-US` and `pt-BR`: the organization must keep the candidate's records until that date because of a legal hold; if there is new activity on the candidate's application, or the rules that apply to it change, the date can move later; the data is erased on the date shown. No email or message tells the candidate that the date moved (§3).
+  - The re-check is the same whether the candidate or staff (§7.11) asked for the erasure. A repeated erasure request before `execute_after` answers with the scheduled request and its current date; one after it runs the re-check above and answers with the moved date or the receipt.
 - **Idempotent.** Erasing an anonymized candidate returns the original receipt. A portal erasure and the sweeper racing on one candidate produce one anonymization.
 - **How (ADR 0004 §7).** A `CandidateDataProvider` registry in `ats-core` lists, per module, the tables that hold candidate data and how to export and erase them; a schema test fails when a table with a `candidate_id` column is not claimed (only `privacy_consents` is exempt). Erasure is one transaction: lock the candidate row (an anonymized candidate returns the original receipt), call every provider's erase, write the withdrawals, insert one `object_deletions` row per object, enqueue `privacy.delete_objects` in the same transaction, complete the request, write `erasure.completed`, commit. The job payload is `{ organization_id, erasure_request_id }`; it deletes each object (a missing object counts as done) and then its row, and Underway retries failures.
 - Stored objects may exist for the seconds until that job runs; the receipt is issued at the commit, because Talvoro no longer reads the data from then on.
@@ -487,7 +493,7 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
 A daily Underway job, `privacy.retention_sweep` (cron `RETENTION_SWEEP_SCHEDULE`, default `0 3 * * *` UTC). It lists the organizations with due work through the system-scope function `privacy::sweep::organizations_due(now)` and enqueues one `privacy.sweep_organization` job per organization, with the organization ID only. Each of those works in its own tenant scope, under row-level security (ADR 0004 §7):
 
 1. writes an `expired` row for every grant whose `expires_at` has passed **and that is still the latest ledger row for its (candidate, purpose) pair**. A grant already followed by an `expired` or `withdrawn` row is skipped. Like every consent ledger writer, it locks the candidate row first (ADR 0004 §1), so it is ordered against a concurrent withdrawal or AI commit;
-2. runs every `scheduled` erasure whose `execute_after` has passed;
+2. runs every `scheduled` erasure whose `execute_after` has passed, after re-checking the legal hold under the candidate lock: when the hold now ends later, it moves `execute_after` to the new end and keeps the request `scheduled` instead of erasing (§7.6);
 3. anonymizes every non-anonymized candidate whose `retention_until` has passed (`retention.anonymized`), through the same erasure function as a request;
 4. re-enqueues `privacy.delete_objects` for the organization when its `object_deletions` rows are older than one day.
 
@@ -696,6 +702,17 @@ Depends on: S5, S6.
 8. After erasures, `POST /v1/ai-audit-logs/verify` still returns `verified: true` and counts the erased entries in `erased_entries` (test).
 9. The `FEATURE_MAP.md` row for this slice is added.
 
+### S7 follow-up. The legal hold re-check at the due date (backend, and one portal sentence)
+
+Board decision B6. Depends on: S7, and S8 for the portal sentence. A follow-up ticket of S7: it adds no `FEATURE_MAP.md` row; its tests run in S7's and S8's commands.
+
+1. When a scheduled erasure is due, the sweeper, or a repeated portal or staff erasure request, re-checks the hold under the candidate lock per §7.6: when it now ends later, `execute_after` moves to the new end, the request stays `scheduled`, nothing is erased, and an `erasure.scheduled` row records the request ID, the new date, and the previous one; otherwise the erasure runs as before.
+2. Test on the injectable clock, **later activity:** a US candidate's erasure is scheduled; a staff change moves `last_activity_at`; on the original date the sweep moves `execute_after` to `last_activity_at + 365 days` and erases nothing; on the new date it erases.
+3. Test on the injectable clock, **country change:** an erasure scheduled under a hold, then a change of the unit's country (and, in a second case, of the candidate's `country_code`) that makes the hold end later: the date moves as in criterion 2; a change that ends the hold earlier: the erasure runs on the original date, never before it.
+4. A second sweep on the same day changes nothing, and a sweep racing a repeated erasure request moves the date once and writes one `erasure.scheduled` row (test).
+5. **The candidate sees the new date (test):** after the date moves, `GET /v1/portal/requests/{id}` returns the new `execute_after` and the status `scheduled`, and a repeated `POST /v1/portal/erasure` answers `scheduled` with it.
+6. The portal's scheduled erasure view says, next to the date, in `en-US` and `pt-BR`, that the organization must keep the records until that date because of a legal hold, that new activity on the application or a change of the rules that apply to it can move the date later, and that the data is erased on the date shown; `frontend/e2e/privacy-portal-rights.spec.ts` checks the sentence in the US candidate's scheduled erasure.
+
 ### S8. Portal export, review, and erasure pages (frontend)
 
 Depends on: S4, S6, S7.
@@ -852,7 +869,7 @@ The Board answered both questions with A on 2026-12-01 and confirmed P1, P2, and
 | Q1 | Staff pages for candidates and privacy requests: in this epic, or with ATS-005? | **A**, in this epic: the minimal candidate list, create form, and detail page, the request register, and the review resolution form, plus the candidate masking E2E that ATS-001 moved to the first epic that shows candidates. A human review that only an API can resolve is not a human-in-the-loop product. | S9 |
 | Q2 | EE compliance export packs: which in this epic? | **A**, `dpo` and `eu_ai_act` now; `fcra` moves to the background check epic, because Talvoro holds no consumer reports before then (§3). | S10 |
 
-The Board approved ADR 0004 as written and asked for five points in this spec. None changes the ADR.
+The Board approved ADR 0004 as written and asked for five points in this spec (B1 to B5). None changes the ADR. B6 came later, from the Board's review of the S7 pull request.
 
 | ID | Board point | Where | Slices |
 | :--- | :--- | :--- | :--- |
@@ -861,6 +878,7 @@ The Board approved ADR 0004 as written and asked for five points in this spec. N
 | B3 | `input_digest` cannot be re-verified, because the inputs are never stored; it supports forensic comparison only while the salt exists. | §5.4 | S5 (criterion 11) |
 | B4 | Chain verification reads a whole organization chain: restrictive permission and a rate limit. | §7.7, §7.9, §7.10 | S5 (criterion 10), S10 (criterion 3) |
 | B5 | Production runs the API as a separate database role with only `SELECT` and `INSERT` on the three append-only tables, as staging does; the deployment documentation says so. Each migration that creates one of these tables also revokes `UPDATE`, `DELETE`, and `TRUNCATE` from every non-owner grantee (CTO addition). | §4 | S3 (criteria 11 and 12), S5 (criterion 12) |
+| B6 | A scheduled erasure re-checks the legal hold at its due date (review of the S7 pull request): under the candidate lock, the sweeper recomputes the end of the hold, and when it now ends later (staff activity moved `last_activity_at`, or the unit's or the candidate's country changed after scheduling) it moves `execute_after` and keeps the request `scheduled`. The portal says that the date can move, and why. | §5.6, §7.6, §7.8 | S7 follow-up (§9, after S7) |
 
 ### 11.2 Answered by the CTO (ADR 0004)
 
@@ -902,7 +920,7 @@ ADR 0010 answers the identity questions of the Board's owner requirement of 2026
 | P3 | This epic creates the minimal `candidates` record, owned by one business unit; later epics extend it. |
 | P4 | The business unit's pack and the candidate's country's pack combine into one effective profile; the controller's pack supplies the notices. |
 | P5 | Pack defaults of §6.2, overridable per business unit within the pack bounds. |
-| P6 | Erasure is immediate on the candidate's confirmation, except under a legal hold, where it is scheduled and every consent is withdrawn at once. Erasure keeps rows that counts depend on. |
+| P6 | Erasure is immediate on the candidate's confirmation, except under a legal hold, where it is scheduled and every consent is withdrawn at once; on the scheduled date the hold is re-checked, and the date moves later when the hold now ends later (decision B6). Erasure keeps rows that counts depend on. |
 | P7 | The portal shows that an AI evaluation happened and offers a human review; the evaluation's criteria, weights, and scores are in the export (right of access). The criteria summary per job stays in ATS-006. |
 | P8 | A candidate-created review request never changes a hiring outcome automatically. |
 | P9 | Portal links last 24 hours and are single-use; portal sessions last 2 hours with a 30-minute idle timeout; erasure needs a session created in the last 15 minutes. |
@@ -978,7 +996,7 @@ Added to `GLOSSARY.md` by S1, in a new "Privacy and AI audit" section.
 - **Human review request**: a candidate's request that a person review an AI evaluation about them.
 - **Dispute**: a candidate's statement that data held about them is wrong.
 - **Anonymization (erasure)**: removing every piece of a candidate's PII while keeping the rows that counts depend on.
-- **Legal hold**: the period a Country Pack requires records to be kept; erasure requested during it is scheduled for its end.
+- **Legal hold**: the period a Country Pack requires records to be kept; erasure requested during it is scheduled for its end, which is re-checked on that date and can move later.
 - **Retention sweeper**: the daily job that expires consents, runs scheduled erasures, and anonymizes candidates past their retention date.
 - **PII canary**: a unique marker string placed in every PII field in tests, to prove that erasure leaves no copy behind.
 - **Compliance export pack**: an Enterprise export for a data protection officer or a regulation (the EU AI Act now; FCRA with the background check epic).
