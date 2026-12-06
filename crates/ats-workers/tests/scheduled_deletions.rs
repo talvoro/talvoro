@@ -224,7 +224,7 @@ async fn two_intents_of_one_key_delete_every_version_each_at_its_due_time_across
     // Restarted at T0: the first intent deletes every version, and only its own row.
     world.clock.set(world.at(0));
     let expected = format!("{{\"organization_id\": \"{}\"}}", world.org);
-    assert_eq!(world.scheduled_run().await, [expected.clone()]);
+    assert_eq!(world.scheduled_run().await, std::slice::from_ref(&expected));
     assert_eq!(world.versions().await, 0);
     assert_eq!(world.rows().await, [world.at(30)]);
 
