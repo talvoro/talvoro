@@ -282,6 +282,6 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Integrity review**: a person's final "Mark reviewed" or "Dismiss with note" on one signal, kept in an append-only record.
 - **Interview statement**: a fact about a past position or a skill that a candidate stated in an interview, as a person recorded it.
 - **Profile consistency check**: the comparison of interview statements with the application's parsed resume, field by field, logging each exact mismatch.
-- **Network country**: the country that a Fast Apply request's IP address resolves to; the address itself is never stored.
+- **Network country**: the country inferred from the network used for a Fast Apply submission.
 - **Identity verifier**: the pluggable adapter of a regional identity verification provider, chosen per Country Pack and used only when the candidate opts in.
 - **Zero auto-rejection**: the guarantee, proven by a source test and a property test, that no integrity signal, review, or verification ever changes an application's stage.
