@@ -250,6 +250,7 @@ FROM portal_links l
 JOIN candidates c ON c.organization_id = l.organization_id
     AND c.business_unit_id = l.business_unit_id AND c.id = l.candidate_id
 WHERE l.token_sha256 = $1
+  AND l.used_at IS NULL AND l.expires_at > to_timestamp($2::float8 / 1000000)
 FOR SHARE OF c";
 
 const LOCK_LINK: &str = "\
@@ -289,6 +290,7 @@ pub async fn redeem(
     let token_sha256 = token.hash();
     let candidate = sqlx::query(LOCK_CANDIDATE)
         .bind(&token_sha256[..])
+        .bind(micros(clock.now()))
         .fetch_optional(tx.conn())
         .await?
         .ok_or(RedeemError::InvalidToken)?;

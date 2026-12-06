@@ -429,6 +429,54 @@ async fn assert_email_corrections(
 }
 
 #[tokio::test]
+async fn spent_and_expired_links_do_not_wait_for_the_candidate_lock() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let email = unique_email("invalid-link");
+    let id = candidate(&app, &acme, acme.unit, &email).await;
+
+    assert_eq!(
+        request_link(&app, "acme", &email, &next_peer())
+            .await
+            .status,
+        202
+    );
+    let expired = last_token(&sender, "acme");
+    app.clock.advance(Duration::from_secs(24 * 3600));
+    assert_eq!(
+        request_link(&app, "acme", &email, &next_peer())
+            .await
+            .status,
+        202
+    );
+    let spent = last_token(&sender, "acme");
+    assert_eq!(redeem(&app.router, &spent).await.status, 200);
+
+    let mut holder = testing::tenant_tx(&app.pool, acme.id).await;
+    testing::try_execute(
+        &mut holder,
+        "SELECT 1 FROM candidates WHERE organization_id = $1 AND id = $2 FOR UPDATE",
+        acme.id.as_uuid(),
+        uuid::Uuid::parse_str(&id).unwrap(),
+    )
+    .await
+    .expect("lock the candidate");
+    let pid = testing::backend_pid(&mut holder).await;
+
+    for (kind, token) in [("spent", spent), ("expired", expired)] {
+        let response = tokio::select! {
+            response = redeem(&app.router, &token) => response,
+            () = testing::until_someone_waits_on(&app.pool, pid) => {
+                panic!("{kind} link waits for the candidate lock");
+            }
+        };
+        common::team::assert_problem(&response, 400, "invalid-token");
+    }
+    holder.commit().await.unwrap();
+}
+
+#[tokio::test]
 async fn two_concurrent_redemptions_of_one_token_open_exactly_one_session() {
     let sender = Arc::new(RecordingEmailSender::new());
     let app = AuthApp::with_email(sender.clone()).await;

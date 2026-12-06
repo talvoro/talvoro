@@ -157,8 +157,21 @@ async fn migrating_existing_portal_credentials_revokes_them_and_accepts_new_link
     .execute(&mut *tx)
     .await
     .unwrap();
-    // An old server can issue credentials while the upgrade starts. The migration must wait
-    // for that transaction, then delete its rows before adding the required digest.
+    // Before the upgrade, an email correction leaves credentials for the old address in place.
+    let correction = sqlx::query(
+        "UPDATE candidates SET email = $4
+         WHERE organization_id = $1 AND business_unit_id = $2 AND id = $3",
+    )
+    .bind(org.as_uuid())
+    .bind(unit.as_uuid())
+    .bind(candidate.as_uuid())
+    .bind("corrected@example.com")
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(correction.rows_affected(), 1);
+
+    // The migration must wait for the legacy transaction to commit, then delete its credentials.
     let writer_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *tx)
         .await
