@@ -1,21 +1,25 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useSearch } from "@tanstack/react-router";
 
 import { useTranslation } from "react-i18next";
 
 import { AuthCard } from "@/components/auth/auth-card";
 import { QueryError, QueryLoading } from "@/components/shell/query-status";
-import { fetchPortalMe, isSignedOutOfPortal, PORTAL_ME_QUERY_KEY } from "@/lib/portal";
+import { loadPortalMe, PORTAL_ME_QUERY_KEY } from "@/lib/portal";
 
 import { PortalHome } from "./portal-home";
 import { PortalRequestCard } from "./portal-request-card";
 
-/** The portal home's query. A `401` is an answer (no session), not a failure to retry. */
+/**
+ * The portal home's query. A `401` is an answer (no session), not a failure to retry. An answer for
+ * another candidate than the cached one forgets what the portal loaded for the earlier one.
+ */
 export function usePortalMe() {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: PORTAL_ME_QUERY_KEY,
-    queryFn: ({ signal }) => fetchPortalMe(signal),
-    refetchOnWindowFocus: false,
+    queryFn: ({ signal }) => loadPortalMe(queryClient, signal),
+    refetchOnWindowFocus: "always",
   });
 }
 
@@ -30,10 +34,17 @@ export function PortalPage() {
   const me = usePortalMe();
 
   if (me.data) {
-    return <PortalHome organizationSlug={organizationSlug} me={me.data} />;
+    return (
+      <PortalHome organizationSlug={organizationSlug} me={me.data} candidateChanged={notice === "candidate-changed"} />
+    );
   }
-  if (me.isError && isSignedOutOfPortal(me.error)) {
-    return <PortalRequestCard organizationSlug={organizationSlug} reason={notice ?? "visit"} />;
+  if (me.data === null) {
+    return (
+      <PortalRequestCard
+        organizationSlug={organizationSlug}
+        reason={notice === undefined || notice === "candidate-changed" ? "visit" : notice}
+      />
+    );
   }
   if (me.isError) {
     return (

@@ -304,8 +304,17 @@ test.describe("Privacy portal consent", () => {
       app.t("privacy.consents.status.withdrawn"),
     );
     await expect(aiCard.getByTestId("consent-grant-ai_scoring")).toHaveText(app.t("privacy.consents.grant"));
-    // The withdrawal has a receipt of its own.
+    // The withdrawal has a receipt of its own, which the page reads for the current session.
+    const withdrawalAnswer = page.waitForResponse(
+      (response) =>
+        response.url().startsWith(apiUrl(app, "v1/portal/consents/receipts/")) &&
+        response.url() !== receiptUrl &&
+        response.request().method() === "GET",
+    );
     await aiCard.getByTestId("consent-receipt-link-ai_scoring").click();
+    const withdrawalResponse = await withdrawalAnswer;
+    expect(withdrawalResponse.status()).toBe(200);
+    const withdrawalReceiptUrl = withdrawalResponse.url();
     await expect(receipt).toHaveAttribute("data-action", "withdrawn");
     await expect(page.getByTestId("consent-receipt-action")).toHaveText(app.t("privacy.receipt.actions.withdrawn"));
     expect(page.url()).not.toContain(consentId);
@@ -314,7 +323,7 @@ test.describe("Privacy portal consent", () => {
       app.t("privacy.consents.status.withdrawn"),
     );
     await app.expectGlobalCriteria("privacy.home.title", {
-      apiRequests: [meUrl, linksUrl, sessionsUrl, consentUrl, receiptUrl],
+      apiRequests: [meUrl, linksUrl, sessionsUrl, consentUrl, receiptUrl, withdrawalReceiptUrl],
     });
     await screenshot(page, `privacy-consent-withdrawn-${testInfo.project.name}.png`, (name) =>
       testInfo.outputPath(name),
@@ -328,7 +337,7 @@ test.describe("Privacy portal consent", () => {
     await expect(portal).toHaveCount(0);
     await expect(page).toHaveURL(new URL(`/privacy/${slug}?notice=signed-out`, app.monitor.appOrigin).toString());
     await app.expectGlobalCriteria("privacy.home.title", {
-      apiRequests: [meUrl, linksUrl, sessionsUrl, consentUrl, receiptUrl, signOutUrl],
+      apiRequests: [meUrl, linksUrl, sessionsUrl, consentUrl, receiptUrl, withdrawalReceiptUrl, signOutUrl],
     });
     await screenshot(page, `privacy-signed-out-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
 
@@ -342,7 +351,7 @@ test.describe("Privacy portal consent", () => {
     await expect(page.getByTestId("privacy-request-form")).toBeVisible();
     await expectTokenKeptOutOfUrls(app, `/privacy/${slug}/open`, token, console);
     await app.expectGlobalCriteria("privacy.open.title", {
-      apiRequests: [meUrl, linksUrl, sessionsUrl, consentUrl, receiptUrl, signOutUrl],
+      apiRequests: [meUrl, linksUrl, sessionsUrl, consentUrl, receiptUrl, withdrawalReceiptUrl, signOutUrl],
     });
     await screenshot(page, `privacy-invalid-link-${testInfo.project.name}.png`, (name) => testInfo.outputPath(name));
   });
