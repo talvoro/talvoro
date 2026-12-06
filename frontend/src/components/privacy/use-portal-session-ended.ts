@@ -1,3 +1,5 @@
+import { useCallback } from "react";
+
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 
@@ -12,17 +14,20 @@ import { endPortalSession, isSignedOutOfPortal } from "@/lib/portal";
 export function usePortalSessionEnded(organizationSlug: string): (error: unknown) => boolean {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  return (error) => {
-    if (!isSignedOutOfPortal(error)) {
-      return false;
-    }
-    endPortalSession(queryClient);
-    void navigate({
-      to: "/privacy/$organizationSlug",
-      params: { organizationSlug },
-      search: { notice: "session-ended" },
-      replace: true,
-    });
-    return true;
-  };
+  return useCallback(
+    (error: unknown) => {
+      if (!isSignedOutOfPortal(error)) {
+        return false;
+      }
+      endPortalSession(queryClient);
+      void navigate({
+        to: "/privacy/$organizationSlug",
+        params: { organizationSlug },
+        search: { notice: "session-ended" },
+        replace: true,
+      });
+      return true;
+    },
+    [queryClient, navigate, organizationSlug],
+  );
 }

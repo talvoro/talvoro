@@ -23,7 +23,16 @@ import { PortalDetail, PortalSection } from "./portal-section";
  * evaluations of their data, their privacy requests, and their rights. Signing out ends the portal
  * session and shows the request form again.
  */
-export function PortalHome({ organizationSlug, me }: { organizationSlug: string; me: PortalMe }) {
+export function PortalHome({
+  organizationSlug,
+  me,
+  candidateChanged = false,
+}: {
+  organizationSlug: string;
+  me: PortalMe;
+  /** Another candidate signed in to this browser while a page showed the earlier one. */
+  candidateChanged?: boolean;
+}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -66,6 +75,14 @@ export function PortalHome({ organizationSlug, me }: { organizationSlug: string;
         </Button>
       </header>
 
+      <div role="status" aria-live="polite">
+        {candidateChanged ? (
+          <AuthNotice testId="privacy-candidate-changed">
+            <p className="font-medium">{t("privacy.home.candidateChangedTitle")}</p>
+            <p>{t("privacy.home.candidateChangedDescription")}</p>
+          </AuthNotice>
+        ) : null}
+      </div>
       <div role="alert" aria-live="assertive">
         {signOut.isError ? (
           <AuthNotice testId="privacy-sign-out-error" tone="error">

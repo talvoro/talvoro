@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useParams } from "@tanstack/react-router";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
 
 import { CircleAlert, Mail, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -20,13 +20,16 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   type ErasureReceipt,
-  eraseMyData,
-  fetchPortalRequest,
+  eraseShownCandidate,
+  fetchPortalMe,
+  forgetPortalCandidate,
+  isErasureRefused,
   isRecentSignInRequired,
+  isSamePortalCandidate,
   isSignedOutOfPortal,
   PORTAL_ME_QUERY_KEY,
   type PortalMe,
-  portalRequestQueryKey,
+  portalRequestQuery,
   requestPortalLink,
 } from "@/lib/portal";
 
@@ -49,6 +52,11 @@ type Erased = { receipt: ErasureReceipt; organizationName: string };
  *
  * A completed erasure ends the portal session on the server, so the page keeps the receipt from
  * the API's answer and forgets everything else the portal loaded.
+ *
+ * The erasure request names no candidate: it erases whoever the portal cookie, shared by every tab,
+ * signs in. So the page checks that the candidate signed in is still the one it shows, right
+ * before it sends the erasure and whenever the tab regains focus with the confirmation open; for
+ * another candidate it sends nothing and shows that candidate's overview instead.
  */
 export function ErasePage() {
   const { organizationSlug } = useParams({ from: "/privacy/$organizationSlug/erase" });
@@ -76,15 +84,68 @@ function EraseView({
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const sessionEnded = usePortalSessionEnded(organizationSlug);
   const formatDate = useFormatDate();
   const [confirming, setConfirming] = useState(false);
   const [scheduled, setScheduled] = useState<ErasureReceipt | null>(null);
   const holdUntil = me.profile.legal_hold_until ?? null;
   const underHold = holdUntil !== null && new Date(holdUntil).getTime() > Date.now();
+  // Another candidate signed in to this browser: forget the earlier one's data, and show the
+  // overview of the candidate signed in now, with the reason.
+  const candidateChanged = useCallback(
+    (current: PortalMe) => {
+      setConfirming(false);
+      forgetPortalCandidate(queryClient);
+      queryClient.setQueryData<PortalMe>(PORTAL_ME_QUERY_KEY, current);
+      void navigate({
+        to: "/privacy/$organizationSlug",
+        params: { organizationSlug },
+        search: { notice: "candidate-changed" },
+        replace: true,
+      });
+    },
+    [queryClient, navigate, organizationSlug],
+  );
+  useEffect(() => {
+    if (!confirming) {
+      return;
+    }
+    const controller = new AbortController();
+    const check = () => {
+      if (document.visibilityState !== "visible") {
+        return;
+      }
+      fetchPortalMe(controller.signal).then(
+        (current) => {
+          if (!controller.signal.aborted && !isSamePortalCandidate(me, current)) {
+            candidateChanged(current);
+          }
+        },
+        (error: unknown) => {
+          // Any other failure is left to the check that runs again before the erasure is sent.
+          if (!controller.signal.aborted) {
+            sessionEnded(error);
+          }
+        },
+      );
+    };
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      controller.abort();
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [confirming, me, candidateChanged, sessionEnded]);
   const erase = useMutation({
-    mutationFn: () => eraseMyData(),
-    onSuccess: (receipt) => {
+    mutationFn: () => eraseShownCandidate(me),
+    onSuccess: (outcome) => {
+      if (outcome.kind === "candidate-changed") {
+        candidateChanged(outcome.me);
+        return;
+      }
+      const { receipt } = outcome;
       setConfirming(false);
       if (receipt.status === "completed") {
         onErased({ receipt, organizationName: me.controller.organization_name });
@@ -119,6 +180,8 @@ function EraseView({
 
   const recentSignIn = erase.isError && isRecentSignInRequired(erase.error);
   const failed = erase.isError && !recentSignIn && !isSignedOutOfPortal(erase.error);
+  // "Nothing was erased" only after a definitive refusal; a lost answer leaves the result unknown.
+  const failure = failed ? (isErasureRefused(erase.error) ? "refused" : "unconfirmed") : null;
 
   return (
     <section
@@ -178,9 +241,27 @@ function EraseView({
             <p>{t("privacy.erase.recentSignInDescription")}</p>
           </AuthNotice>
         ) : null}
-        {failed ? (
+        {failure === "refused" ? (
           <AuthNotice testId="privacy-erase-error" tone="error">
             <p>{t("privacy.erase.failed")}</p>
+          </AuthNotice>
+        ) : null}
+        {failure === "unconfirmed" ? (
+          <AuthNotice testId="privacy-erase-unconfirmed" tone="error">
+            <p className="font-medium">{t("privacy.erase.unconfirmedTitle")}</p>
+            <p>{t("privacy.erase.unconfirmedDescription")}</p>
+            <p>
+              <Link
+                to="/privacy/$organizationSlug"
+                params={{ organizationSlug }}
+                data-testid="privacy-erase-unconfirmed-check"
+                // The cached overview predates the erasure: the home page reads it again.
+                onClick={() => void queryClient.resetQueries({ queryKey: PORTAL_ME_QUERY_KEY })}
+                className="text-foreground focus-visible:ring-ring/50 rounded-sm font-medium underline underline-offset-4 outline-hidden focus-visible:ring-[3px]"
+              >
+                {t("privacy.erase.unconfirmedCheck")}
+              </Link>
+            </p>
           </AuthNotice>
         ) : null}
       </div>
@@ -220,14 +301,15 @@ function EraseView({
                   {underHold ? t("privacy.erase.confirmScheduled") : t("privacy.erase.confirmNow")}
                 </AlertDialogDescription>
               </AlertDialogHeader>
-              {failed ? (
+              {failure ? (
                 <p
                   role="alert"
                   data-testid="privacy-erase-dialog-error"
+                  data-failure={failure}
                   className="text-destructive flex items-start gap-2 text-sm font-medium"
                 >
                   <CircleAlert size={16} strokeWidth={1.75} aria-hidden="true" className="mt-0.5 shrink-0" />
-                  {t("privacy.erase.failed")}
+                  {failure === "refused" ? t("privacy.erase.failed") : t("privacy.erase.unconfirmedDialog")}
                 </p>
               ) : null}
               <AlertDialogFooter>
@@ -308,13 +390,9 @@ function ErasureScheduledView({
 }) {
   const { t } = useTranslation();
   const formatDate = useFormatDate();
-  const request = useQuery({
-    queryKey: portalRequestQueryKey(requestId),
-    queryFn: ({ signal }) => fetchPortalRequest(requestId, signal),
-    enabled: executeAfter === null,
-    refetchOnWindowFocus: false,
-  });
-  const date = executeAfter ?? request.data?.execute_after ?? null;
+  const request = useQuery({ ...portalRequestQuery(requestId), enabled: executeAfter === null });
+  const read = request.data?.access === "granted" ? request.data.value : null;
+  const date = executeAfter ?? read?.execute_after ?? null;
 
   return (
     <section
@@ -336,7 +414,9 @@ function ErasureScheduledView({
             </span>
           ) : (
             <span className="text-muted-foreground" data-testid="privacy-erasure-scheduled-date-missing">
-              {request.isError ? t("privacy.requestPage.loadFailed") : t("privacy.requestPage.loading")}
+              {request.isError || request.data?.access === "denied"
+                ? t("privacy.requestPage.loadFailed")
+                : t("privacy.requestPage.loading")}
             </span>
           )}
         </PortalRow>

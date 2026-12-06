@@ -6,8 +6,7 @@ import { useTranslation } from "react-i18next";
 import { AuthCard, AuthNotice } from "@/components/auth/auth-card";
 import { useRequestLabels } from "@/components/candidates/candidate-labels";
 import { QueryError, QueryLoading } from "@/components/shell/query-status";
-import { isApiError } from "@/lib/api-client";
-import { fetchPortalRequest, isSignedOutOfPortal, type PortalRequestDetail, portalRequestQueryKey } from "@/lib/portal";
+import { currentPortalRead, type PortalRequestDetail, portalRequestQuery } from "@/lib/portal";
 
 import { MONO_CLASSES, USER_CONTENT, useFormatDate, useFormatDateTime } from "./portal-format";
 import { PortalRequestCard } from "./portal-request-card";
@@ -27,21 +26,18 @@ const REVIEW_KINDS: readonly string[] = ["human_review", "dispute"];
 export function PortalRequestPage() {
   const { organizationSlug, requestId } = useParams({ from: "/privacy/$organizationSlug/requests/$requestId" });
   const { t } = useTranslation();
-  const request = useQuery({
-    queryKey: portalRequestQueryKey(requestId),
-    queryFn: ({ signal }) => fetchPortalRequest(requestId, signal),
-    // An answer can arrive at any time: the page asks again each time it opens.
-    staleTime: 0,
-    refetchOnWindowFocus: false,
-  });
+  // The message and the answer show only once the current session read them: never from the cache
+  // of an earlier session or candidate. A `401` or `404` replaces the cached request.
+  const request = useQuery(portalRequestQuery(requestId));
+  const read = currentPortalRead(request);
 
-  if (request.data) {
-    return <RequestView organizationSlug={organizationSlug} request={request.data} />;
+  if (read?.access === "granted") {
+    return <RequestView organizationSlug={organizationSlug} request={read.value} />;
   }
-  if (request.isError && isSignedOutOfPortal(request.error)) {
+  if (read?.status === 401) {
     return <PortalRequestCard organizationSlug={organizationSlug} />;
   }
-  if (request.isError && isApiError(request.error) && request.error.status === 404) {
+  if (read?.status === 404) {
     return (
       <AuthCard
         testId="page-privacy-request-not-found"

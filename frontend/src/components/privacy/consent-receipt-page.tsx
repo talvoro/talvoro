@@ -5,8 +5,7 @@ import { useTranslation } from "react-i18next";
 
 import { AuthCard, AuthNotice } from "@/components/auth/auth-card";
 import { QueryError, QueryLoading } from "@/components/shell/query-status";
-import { isApiError } from "@/lib/api-client";
-import { type ConsentReceipt, fetchConsentReceipt, isSignedOutOfPortal, portalReceiptQueryKey } from "@/lib/portal";
+import { type ConsentReceipt, currentPortalRead, portalReceiptQuery } from "@/lib/portal";
 
 import { NoticeText } from "./notice-text";
 import { MONO_CLASSES, USER_CONTENT, useFormatDateTime } from "./portal-format";
@@ -21,21 +20,18 @@ import { PortalBackLink, PortalRow } from "./portal-section";
 export function ConsentReceiptPage() {
   const { organizationSlug, consentId } = useParams({ from: "/privacy/$organizationSlug/receipts/$consentId" });
   const { t } = useTranslation();
-  const receipt = useQuery({
-    queryKey: portalReceiptQueryKey(consentId),
-    queryFn: ({ signal }) => fetchConsentReceipt(consentId, signal),
-    // A receipt never changes.
-    staleTime: Number.POSITIVE_INFINITY,
-    refetchOnWindowFocus: false,
-  });
+  // The receipt shows only once the current session read it: never from the cache of an earlier
+  // session or candidate. A `401` or `404` replaces the cached receipt.
+  const receipt = useQuery(portalReceiptQuery(consentId));
+  const read = currentPortalRead(receipt);
 
-  if (receipt.data) {
-    return <ReceiptView organizationSlug={organizationSlug} receipt={receipt.data} />;
+  if (read?.access === "granted") {
+    return <ReceiptView organizationSlug={organizationSlug} receipt={read.value} />;
   }
-  if (receipt.isError && isSignedOutOfPortal(receipt.error)) {
+  if (read?.status === 401) {
     return <PortalRequestCard organizationSlug={organizationSlug} />;
   }
-  if (receipt.isError && isApiError(receipt.error) && receipt.error.status === 404) {
+  if (read?.status === 404) {
     return (
       <AuthCard
         testId="page-privacy-receipt-not-found"

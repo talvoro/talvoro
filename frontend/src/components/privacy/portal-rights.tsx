@@ -9,7 +9,7 @@ import { useTranslation } from "react-i18next";
 import { AuthNotice } from "@/components/auth/auth-card";
 import { Button } from "@/components/ui/button";
 import { saveJsonFile } from "@/lib/download";
-import { EXPORT_FILE_NAME, fetchPortalExport, isSignedOutOfPortal, PORTAL_ME_QUERY_KEY } from "@/lib/portal";
+import { downloadPortalExport, EXPORT_FILE_NAME, isSignedOutOfPortal, PORTAL_ME_QUERY_KEY } from "@/lib/portal";
 
 import { PortalSection } from "./portal-section";
 import { usePortalSessionEnded } from "./use-portal-session-ended";
@@ -50,12 +50,16 @@ export function PortalRights({ organizationSlug }: { organizationSlug: string })
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const sessionEnded = usePortalSessionEnded(organizationSlug);
+  // The export is saved inside the request, for the session that started it only: a sign-out or a
+  // replaced session cancels it. The mutation keeps only whether it was saved, never the document.
   const download = useMutation({
-    mutationFn: () => fetchPortalExport(),
-    onSuccess: (data) => {
-      saveJsonFile(data, EXPORT_FILE_NAME);
-      // Each export is recorded as a completed request: the list shows it.
-      void queryClient.invalidateQueries({ queryKey: PORTAL_ME_QUERY_KEY });
+    mutationFn: () => downloadPortalExport(queryClient, (data) => saveJsonFile(data, EXPORT_FILE_NAME)),
+    gcTime: 0,
+    onSuccess: (saved) => {
+      if (saved) {
+        // Each export is recorded as a completed request: the list shows it.
+        void queryClient.invalidateQueries({ queryKey: PORTAL_ME_QUERY_KEY });
+      }
     },
     onError: (error) => {
       sessionEnded(error);
@@ -83,7 +87,7 @@ export function PortalRights({ organizationSlug }: { organizationSlug: string })
           }
         >
           <div role="status" aria-live="polite">
-            {download.isSuccess ? (
+            {download.isSuccess && download.data ? (
               <AuthNotice testId="privacy-export-done">
                 <p>{t("privacy.rights.export.done", { file: EXPORT_FILE_NAME })}</p>
               </AuthNotice>

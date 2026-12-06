@@ -18,6 +18,7 @@ import {
   portalDate,
   requestPortalLinkOnPage,
   screenshot,
+  signInInOtherTab,
   signInToPortal,
 } from "./support/portal";
 import { OwnerApi, uniqueEmail } from "./support/team-api";
@@ -32,6 +33,15 @@ type CandidateExport = {
 };
 type RequestEntry = { id: string; kind: string; status: string; due_at: string };
 type ErasureBody = { request_id: string; status: string; erased_at?: string | null; execute_after?: string | null };
+
+/** A promise the test resolves itself: `opened` settles once `open` is called. */
+function latch(): { opened: Promise<void>; open: () => void } {
+  let open: () => void = () => undefined;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { opened, open };
+}
 
 const RECENT_SIGN_IN_REQUIRED = {
   type: "urn:talvoro:problem:recent-sign-in-required",
@@ -440,5 +450,229 @@ test.describe("Privacy portal rights", () => {
     await expect(page.getByTestId("field-review-kind")).toHaveText(app.t("candidates.requests.kinds.dispute"));
     await expect(page.getByTestId("field-review-evaluation")).toHaveCount(0);
     await app.expectGlobalCriteria("privacy.review.title", { apiRequests: baseRequests });
+  });
+
+  test("an erasure never reaches a candidate who signed in from another tab", async ({ app, page, account }) => {
+    test.setTimeout(300_000);
+    await useOwnClientAddress(page);
+    const meUrl = apiUrl(app, "v1/portal/me");
+    const erasureUrl = apiUrl(app, "v1/portal/erasure");
+    const baseRequests = [meUrl, apiUrl(app, "v1/portal/links"), apiUrl(app, "v1/portal/sessions")];
+    const changedUrl = new URL(
+      `/privacy/${account.organizationSlug}?notice=candidate-changed`,
+      app.monitor.appOrigin,
+    ).toString();
+    const erasures: string[] = [];
+    page.on("request", (request) => {
+      if (request.url() === erasureUrl) {
+        erasures.push(request.method());
+      }
+    });
+    await signInToPortal(app, account);
+
+    // The confirmation is open when a second candidate signs in from another tab of the same
+    // browser. When the candidate comes back to this tab, the page sees that the overview now
+    // belongs to someone else, closes the confirmation, and shows that candidate's overview.
+    await page.getByTestId("privacy-erase-open").click();
+    await page.getByTestId("privacy-erase-start").click();
+    await expect(page.getByTestId("privacy-erase-dialog")).toBeVisible();
+    const second = await signInInOtherTab(app, account, "second");
+    // Headless tabs never go to the background, so the focus this tab gets back is dispatched here.
+    expect(
+      await answerTo(page, "GET", meUrl, () => page.evaluate(() => window.dispatchEvent(new Event("focus")))),
+    ).toBe(200);
+    await expect(page.getByTestId("privacy-erase-dialog")).toHaveCount(0);
+    await expect(page).toHaveURL(changedUrl);
+    await expect(page.getByTestId("privacy-candidate-changed")).toContainText(
+      app.t("privacy.home.candidateChangedTitle"),
+    );
+    await expect(page.getByTestId("privacy-candidate-email")).toHaveText(second.email);
+    expect(erasures, "erasure requests").toEqual([]);
+    await app.expectGlobalCriteria("privacy.home.title", { apiRequests: baseRequests });
+    await screenshot(page, "privacy-candidate-changed");
+
+    // The confirmation is open again, and a third candidate signs in from the other tab. Confirming
+    // reads the overview first: it belongs to someone else, so no erasure is sent.
+    await page.getByTestId("privacy-erase-open").click();
+    await page.getByTestId("privacy-erase-start").click();
+    await expect(page.getByTestId("privacy-erase-dialog")).toBeVisible();
+    const third = await signInInOtherTab(app, account, "third");
+    await page.getByTestId("privacy-erase-confirm").click();
+    await expect(page).toHaveURL(changedUrl);
+    await expect(page.getByTestId("privacy-erase-dialog")).toHaveCount(0);
+    await expect(page.getByTestId("privacy-candidate-changed")).toContainText(
+      app.t("privacy.home.candidateChangedDescription"),
+    );
+    await expect(page.getByTestId("privacy-candidate-email")).toHaveText(third.email);
+    expect(erasures, "erasure requests").toEqual([]);
+    await app.expectGlobalCriteria("privacy.home.title", { apiRequests: baseRequests });
+    await second.tab.close();
+    await third.tab.close();
+  });
+
+  test("a request's message and answer are gone once another candidate signs in or the session ends", async ({
+    app,
+    page,
+    account,
+  }) => {
+    test.setTimeout(300_000);
+    await useOwnClientAddress(page);
+    const meUrl = apiUrl(app, "v1/portal/me");
+    const requestsUrl = apiUrl(app, "v1/portal/requests");
+    const signOutUrl = apiUrl(app, "v1/portal/sessions/current");
+    const baseRequests = [meUrl, apiUrl(app, "v1/portal/links"), apiUrl(app, "v1/portal/sessions"), requestsUrl];
+    const { unitId } = await signInToPortal(app, account);
+
+    // A review request, with its message and, once a person resolved it, the answer.
+    await page.getByTestId("privacy-review-new").click();
+    const message = `Please check my application ${randomUUID().slice(0, 8)}.`;
+    await page.getByTestId("field-review-message").fill(message);
+    const created = page.waitForResponse((response) => response.url() === requestsUrl);
+    await page.getByTestId("privacy-review-submit").click();
+    const request = (await (await created).json()) as RequestEntry;
+    const requestUrl = apiUrl(app, `v1/portal/requests/${request.id}`);
+    await expect(page.getByTestId("privacy-request-detail-message")).toHaveText(message);
+    const answer = `We checked it by hand ${randomUUID().slice(0, 8)}.`;
+    const owner = await OwnerApi.signIn(app.monitor.appOrigin, account);
+    await owner.resolveReview(unitId, request.id, { resolution: "confirmed", response: answer });
+    await owner.dispose();
+    await page.getByTestId("privacy-request-back").click();
+    expect(
+      await answerTo(page, "GET", requestUrl, () => page.getByTestId(`privacy-request-link-${request.id}`).click()),
+    ).toBe(200);
+    await expect(page.getByTestId("privacy-request-detail-response")).toHaveText(answer);
+
+    // Leaves the request page for the portal home, then comes back to it through the browser's
+    // history. The API's answer is held until the page was seen with no private text on it.
+    const reopen = async (): Promise<number> => {
+      await page.getByTestId("privacy-request-back").click();
+      await expect(page.getByTestId("page-privacy-request-detail")).toHaveCount(0);
+      const held = latch();
+      await page.route(requestUrl, async (route) => {
+        await held.opened;
+        await route.continue();
+      });
+      const answered = page.waitForResponse((response) => response.url() === requestUrl);
+      await page.goBack();
+      await expect(page.getByTestId("privacy-request-loading")).toBeVisible();
+      await expect(page.getByTestId("privacy-request-detail-message")).toHaveCount(0);
+      await expect(page.getByTestId("privacy-request-detail-response")).toHaveCount(0);
+      held.open();
+      const status = (await answered).status();
+      await page.unroute(requestUrl);
+      return status;
+    };
+
+    // Another candidate signs in from another tab: the request is not theirs (`404`).
+    app.monitor.expectErrorResponse({ url: requestUrl, status: 404 });
+    const other = await signInInOtherTab(app, account, "other");
+    expect(await reopen()).toBe(404);
+    await expect(page.getByTestId("page-privacy-request-not-found")).toBeVisible();
+    await expect(page.getByTestId("privacy-request-detail-message")).toHaveCount(0);
+    await expect(page.getByTestId("privacy-request-detail-response")).toHaveCount(0);
+    await expect(page.getByText(message)).toHaveCount(0);
+    await expect(page.getByText(answer)).toHaveCount(0);
+    await app.expectGlobalCriteria("privacy.requestPage.title", { apiRequests: [...baseRequests, requestUrl] });
+    await screenshot(page, "privacy-request-other-candidate");
+
+    // The session ends: the other tab signs out, and no portal session is left (`401`).
+    app.monitor.expectErrorResponse({ url: requestUrl, status: 401 });
+    await other.tab.getByTestId("privacy-sign-out").click();
+    await expect(other.tab.getByTestId("privacy-signed-out")).toBeVisible();
+    expect(await reopen()).toBe(401);
+    await expect(page.getByTestId("privacy-request-form")).toBeVisible();
+    await expect(page.getByTestId("privacy-request-detail-message")).toHaveCount(0);
+    await expect(page.getByTestId("privacy-request-detail-response")).toHaveCount(0);
+    await expect(page.getByText(message)).toHaveCount(0);
+    await expect(page.getByText(answer)).toHaveCount(0);
+    expect(app.monitor.apiRequests()).not.toContain(signOutUrl);
+    await app.expectGlobalCriteria("privacy.requestPage.title", { apiRequests: [...baseRequests, requestUrl] });
+    await other.tab.close();
+  });
+
+  test("an export still on its way when the candidate signs out is never saved", async ({ app, page, account }) => {
+    test.setTimeout(180_000);
+    await useOwnClientAddress(page);
+    const exportUrl = apiUrl(app, "v1/portal/export");
+    const signOutUrl = apiUrl(app, "v1/portal/sessions/current");
+    const baseRequests = [
+      apiUrl(app, "v1/portal/me"),
+      apiUrl(app, "v1/portal/links"),
+      apiUrl(app, "v1/portal/sessions"),
+    ];
+    await signInToPortal(app, account);
+    const downloads: string[] = [];
+    page.on("download", (download) => downloads.push(download.suggestedFilename()));
+
+    // The export's answer is held until the candidate signed out.
+    const sent = latch();
+    const held = latch();
+    await page.route(exportUrl, async (route) => {
+      sent.open();
+      await held.opened;
+      await route.continue();
+    });
+    await page.getByTestId("privacy-export-download").click();
+    await sent.opened;
+    await expect(page.getByTestId("privacy-export-download")).toHaveText(app.t("privacy.rights.export.downloading"));
+
+    const cancelled = page.waitForEvent("requestfailed", (request) => request.url() === exportUrl);
+    expect(await answerTo(page, "DELETE", signOutUrl, () => page.getByTestId("privacy-sign-out").click())).toBe(204);
+    await expect(page.getByTestId("privacy-signed-out")).toHaveText(app.t("privacy.request.signedOut"));
+    // The sign-out cancelled the export; its answer, released now, is never saved.
+    await cancelled;
+    held.open();
+    await expect(page.getByTestId("privacy-export-done")).toHaveCount(0);
+    expect(downloads, "downloads after the sign-out").toEqual([]);
+    await app.expectGlobalCriteria("privacy.home.title", { apiRequests: [...baseRequests, exportUrl, signOutUrl] });
+  });
+
+  test("an erasure whose answer is lost says the result is not confirmed, never that nothing was erased", async ({
+    app,
+    page,
+    account,
+  }) => {
+    test.setTimeout(180_000);
+    await useOwnClientAddress(page);
+    const meUrl = apiUrl(app, "v1/portal/me");
+    const erasureUrl = apiUrl(app, "v1/portal/erasure");
+    const baseRequests = [meUrl, apiUrl(app, "v1/portal/links"), apiUrl(app, "v1/portal/sessions")];
+    await signInToPortal(app, account);
+
+    // The erasure reaches the API, which erases the data; its answer never reaches the page.
+    app.monitor.expectFailedRequest(erasureUrl);
+    await page.route(erasureUrl, async (route) => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      await route.abort("connectionclosed");
+    });
+    await page.getByTestId("privacy-erase-open").click();
+    await page.getByTestId("privacy-erase-start").click();
+    const lost = page.waitForEvent("requestfailed", (request) => request.url() === erasureUrl);
+    await page.getByTestId("privacy-erase-confirm").click();
+    await lost;
+
+    const dialogError = page.getByTestId("privacy-erase-dialog-error");
+    await expect(dialogError).toHaveAttribute("data-failure", "unconfirmed");
+    await expect(dialogError).toHaveText(app.t("privacy.erase.unconfirmedDialog"));
+    await expect(page.getByTestId("privacy-erase-unconfirmed")).toContainText(app.t("privacy.erase.unconfirmedTitle"));
+    await expect(page.getByTestId("privacy-erase-unconfirmed")).toContainText(
+      app.t("privacy.erase.unconfirmedDescription"),
+    );
+    await expect(page.getByTestId("privacy-erase-error")).toHaveCount(0);
+    await expect(page.getByText(app.t("privacy.erase.failed"))).toHaveCount(0);
+    // The retry stays.
+    await expect(page.getByTestId("privacy-erase-confirm")).toBeEnabled();
+    await app.expectGlobalCriteria("privacy.erase.title", { apiRequests: [...baseRequests, erasureUrl] });
+    await screenshot(page, "privacy-erase-unconfirmed");
+
+    // The candidate checks the overview: the erasure did happen, so the session is gone.
+    await page.getByTestId("privacy-erase-cancel").click();
+    expect(await answerTo(page, "GET", meUrl, () => page.getByTestId("privacy-erase-unconfirmed-check").click())).toBe(
+      401,
+    );
+    await expect(page.getByTestId("privacy-request-form")).toBeVisible();
+    await expect(page.getByTestId("privacy-portal")).toHaveCount(0);
+    await app.expectGlobalCriteria("privacy.home.title", { apiRequests: [...baseRequests, erasureUrl] });
   });
 });

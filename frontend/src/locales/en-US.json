@@ -1358,7 +1358,9 @@
       "privacyContact": "Privacy contact",
       "noPrivacyContact": "Use this portal to reach the organization.",
       "noticeTitle": "Privacy notice",
-      "noticeDescription": "How your application data is used, for how long, and your rights."
+      "noticeDescription": "How your application data is used, for how long, and your rights.",
+      "candidateChangedTitle": "Someone else signed in",
+      "candidateChangedDescription": "Another privacy portal link was opened in this browser, so this page now shows the record it signed in to. Nothing was erased."
     },
     "consents": {
       "title": "Your consents",
@@ -1549,7 +1551,11 @@
       "receiptSignedOut": "You are signed out. The organization no longer holds your personal data, so this portal can no longer show it.",
       "scheduledTitle": "Your erasure is scheduled",
       "scheduledDescription": "A legal hold requires the organization to keep your record until the date below; your data is erased on that date. Every consent was withdrawn, so no AI processing happens until then.",
-      "scheduledFor": "Erasure scheduled for"
+      "scheduledFor": "Erasure scheduled for",
+      "unconfirmedTitle": "We could not confirm your erasure",
+      "unconfirmedDescription": "The answer to your erasure did not arrive, so we do not know whether your data was erased. Open your privacy overview and check your requests before you try again.",
+      "unconfirmedCheck": "Check your privacy overview",
+      "unconfirmedDialog": "We could not confirm whether your data was erased. Check your privacy overview before you try again."
     }
   }
 }

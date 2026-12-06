@@ -1358,7 +1358,9 @@
       "privacyContact": "Contato de privacidade",
       "noPrivacyContact": "Use este portal para falar com a organização.",
       "noticeTitle": "Aviso de privacidade",
-      "noticeDescription": "Como os dados da sua candidatura são usados, por quanto tempo e quais são os seus direitos."
+      "noticeDescription": "Como os dados da sua candidatura são usados, por quanto tempo e quais são os seus direitos.",
+      "candidateChangedTitle": "Outra pessoa entrou",
+      "candidateChangedDescription": "Outro link do portal de privacidade foi aberto neste navegador, então esta página agora mostra o cadastro desse link. Nada foi excluído."
     },
     "consents": {
       "title": "Seus consentimentos",
@@ -1549,7 +1551,11 @@
       "receiptSignedOut": "Você saiu do portal. A organização não guarda mais os seus dados pessoais, então este portal não pode mais exibi-los.",
       "scheduledTitle": "A sua exclusão está agendada",
       "scheduledDescription": "Uma retenção legal exige que a organização guarde o seu cadastro até a data abaixo; os seus dados são excluídos nessa data. Todos os consentimentos foram retirados, então nenhum processamento por IA acontece até lá.",
-      "scheduledFor": "Exclusão agendada para"
+      "scheduledFor": "Exclusão agendada para",
+      "unconfirmedTitle": "Não foi possível confirmar a exclusão",
+      "unconfirmedDescription": "A resposta à sua exclusão não chegou, então não sabemos se os seus dados foram excluídos. Abra a sua visão geral de privacidade e confira as suas solicitações antes de tentar de novo.",
+      "unconfirmedCheck": "Conferir a sua visão geral de privacidade",
+      "unconfirmedDialog": "Não foi possível confirmar se os seus dados foram excluídos. Confira a sua visão geral de privacidade antes de tentar de novo."
     }
   }
 }

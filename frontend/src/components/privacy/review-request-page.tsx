@@ -18,8 +18,6 @@ import {
   createReviewRequest,
   PORTAL_ME_QUERY_KEY,
   type PortalMe,
-  type PortalRequestDetail,
-  portalRequestQueryKey,
   REVIEW_KINDS,
   REVIEW_MESSAGE_MAX,
   type ReviewKind,
@@ -92,7 +90,6 @@ function ReviewRequestForm({ organizationSlug, me }: { organizationSlug: string;
           values.kind === "human_review" && values.evaluation !== NO_EVALUATION ? values.evaluation : null,
       }),
     onSuccess: (request) => {
-      queryClient.setQueryData<PortalRequestDetail>(portalRequestQueryKey(request.id), request);
       void queryClient.invalidateQueries({ queryKey: PORTAL_ME_QUERY_KEY });
       void navigate({
         to: "/privacy/$organizationSlug/requests/$requestId",
