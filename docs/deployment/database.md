@@ -143,9 +143,10 @@ the durable assessment gate under the exclusive fence. If the outage prevents th
 write, keep runner ingress and scoring consumers stopped during recovery until the
 closed gate is confirmed. Record the incident identifier. Cancel all remaining
 started attempts through tenant-scoped cancellation, without scoring them. Revoke
-runner access immediately. Answers protected by a legal hold stay stored until
-normal scheduled erasure. Preserve terminal results. Keep runner requests and signing-dependent work paused through
-the privilege checks below.
+runner access immediately. Preserve answers and their saved timestamp under an
+applicable legal hold, including when no erasure request exists yet. Normal
+erasure clears them when policy permits. Preserve terminal results. Keep runner
+requests and signing-dependent work paused through the privilege checks below.
 
 Restore and validate the serving routes while maintenance mode still controls
 traffic. The deployment operator then explicitly opens the recorded incident. The
