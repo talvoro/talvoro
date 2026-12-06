@@ -105,12 +105,17 @@ registry schema. Revoke public privileges on that schema and its objects, includ
 public execution on registry routines. Grant schema usage and execution of the fixed
 lock-and-read routine to the API and worker roles. Reserve rotation for the operator maintenance
 role. Runtime roles cannot inherit or assume either the owner or maintenance role.
+Create or replace registry routines and apply their restrictive grants in the same
+transaction. No committed definition may grant rotation to a runtime role.
 
 After fresh setup and after each upgrade, apply the application grants above and check
 effective privileges using the deployed API and worker identities. Confirm that they can
 call the lock-and-read routine but cannot write registry tables, create registry objects,
 execute rotation, or assume either privileged role. Check that the designated operator
-can rotate. To enable the runner on a single-role installation, first configure separate
+can rotate. Run this check before enabling or resuming the runner. A failed check
+keeps the runner disabled. Verify upgrades that introduce a routine using existing
+API and worker identities that already have schema usage. To enable the runner on a
+single-role installation, first configure separate
 runtime, registry owner, and maintenance roles.
 
 ## Connections
