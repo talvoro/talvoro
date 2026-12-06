@@ -28,7 +28,11 @@ Complete submit response reads within ten seconds and submit-status reads within
 seconds from network dispatch, including headers and body. Abort and invalidate an
 expired operation. Treat a submit timeout as an unknown commit outcome and a status
 timeout as a transient recovery failure. Retry status with backoff and keep the original
-pending body subject to the existing visible-interval and credential rules.
+pending body only until its hard local expiry under spec §7.6. Use the last trusted
+server clock sample anchored to the original observation's monotonic request start.
+Without a usable sample, use 30 seconds from the original submit dispatch. Later
+responses may shorten this deadline. At expiry clear the body, revisions, and queued
+replay while continuing status-only recovery.
 
 ## A2. Database time and durable finalization
 
@@ -52,11 +56,17 @@ Planned maintenance closes the durable database start gate exclusively before co
 started attempts. An admitted start holds the shared fence through transaction completion.
 Existing attempts keep access to runner and finalization paths during the drain. An
 emergency pause records a durable boundary shared by all replicas and finalization paths.
-Before release, cancel interrupted attempts whose editing deadline has been reached,
-including those still within the receipt grace period. Preserve results already committed
-before the boundary. A separate operational monitor checks overdue work even while all
-finalization jobs and sweeps are stopped. An independent alert evaluator checks the age
-of the last successful aggregate sample, including during maintenance.
+After the gate for runner reads and saves commits and serving ingress makes both
+paths available, observe database time and record it as the interruption's release
+boundary under the shared maintenance fence. Starts and scoring remain fenced until
+that record commits. Each scoring path must cancel an interrupted attempt whose
+editing deadline is at or before that boundary, including during receipt grace. A
+reconciliation pass may cancel the same attempts under the guarded locks. Preserve
+results committed before the pause and original deadlines for attempts that still had
+editing time at release. A separate operational monitor checks overdue work even while
+all finalization jobs and sweeps are stopped. Its aggregate carries the database time
+of observation. Publish only fresh, increasing observations from successful reads,
+and keep independent freshness alerting active through maintenance.
 
 ## A3. Lock order and move principal
 

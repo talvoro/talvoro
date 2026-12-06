@@ -123,12 +123,15 @@ unacknowledged jobs retained for retry. Runner ingress in maintenance returns th
 response specified in ATS-011 §7.5.
 
 For an emergency pause, use the interruption procedure in ATS-011 §7.6. Quiesce
-scoring and progression for open attempts at the pause boundary. Record the pause
-durably and finish cancelling interrupted attempts whose editing deadline has been
-reached before resuming runner traffic or finalization. An attempt in its receipt grace
-period also requires cancellation. Restarting or replacing a replica cannot authorize
-resumption. Keep the overdue monitor and its independent stale-sample alert running
-throughout maintenance.
+scoring and progression for open attempts at the durable pause boundary. After the
+privilege checks pass, prepare serving ingress and API replicas, commit opening the
+shared reads and saves gate, and confirm both paths are available through serving
+ingress. Record the database time observed after opening as the release boundary.
+Keep new starts and scoring fenced until the release record commits. Every scoring
+path checks the boundary and cancels an interrupted attempt whose editing deadline
+was reached by that time, even if the receipt grace period is still open. A replica
+restart cannot authorize resumption or move a recorded boundary. Keep the overdue
+monitor and its independent stale-sample alert running throughout maintenance.
 
 After fresh setup and each upgrade, compare effective privileges with an allowlist for
 every deployed API and worker identity. Enumerate the registry schema's routines by
