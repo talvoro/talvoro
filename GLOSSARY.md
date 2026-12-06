@@ -147,7 +147,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Human review request**: a candidate's request that a person review an AI evaluation about them.
 - **Dispute**: a candidate's statement that data held about them is wrong.
 - **Anonymization (erasure)**: removing every piece of a candidate's PII while keeping the rows that counts depend on.
-- **Legal hold**: the period a Country Pack requires records to be kept; erasure requested during it is scheduled for its end.
+- **Legal hold**: the period a Country Pack requires records to be kept; erasure requested during it is scheduled for its end, which is re-checked at the first daily sweep after it and can move later.
 - **Retention sweeper**: the daily job that expires consents, runs scheduled erasures, and anonymizes candidates past their retention date.
 - **PII canary**: a unique marker string placed in every PII field in tests, to prove that erasure leaves no copy behind.
 - **Compliance export pack**: an Enterprise export for a data protection officer or a regulation (the EU AI Act now; FCRA with the background check epic).
