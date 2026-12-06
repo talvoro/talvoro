@@ -536,6 +536,7 @@ impl PreparedApi {
             clock: self.state.clock.clone(),
             storage: self.state.storage.as_ref().map(ConfiguredStore::store),
             retention_sweep: ats_workers::retention_sweep_schedule(&self.retention_sweep_schedule)?,
+            deletions_due: ats_core::repo::object_deletions::DueClock::Database,
         };
         let workers = match Workers::start_with(self.state.pool.clone(), settings).await {
             Ok(workers) => workers,
