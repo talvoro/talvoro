@@ -189,7 +189,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Panel**: the people asked to submit a scorecard for one application at one stage.
 - **Scorecard**: one panelist's ratings, recommendation, and notes for one application at one stage; final once submitted.
 - **Blind review**: the rule that a panelist cannot read the other scorecards of a stage until they have submitted their own, enforced by the API.
-- **Held automations**: an application created by a public intake whose stage-entry automations wait until the candidate confirms; while held, no move of it sends anything.
+- **Held automations**: stage-entry automations deferred by the pipeline's Hold dispatch until release. Moves while held send no notifications. Fast Apply creates applications with Enqueue after proof of the contact key.
 - **Keyset cursor**: a page position given by the last row's sort key (`stage_entered_at`, `id`), so a page at any depth reads only its own rows.
 - **Live board event**: an IDs-only notice that a committed change touched a job's board, after which each open board refetches what it shows.
 - **Volume run**: the shared scheduled and on-demand load test (`ats-load`) that runs each epic's scenarios on a seeded dataset and compares them with their p95 budgets; for the pipeline board, 120,000 applications on one job. A green run is a release criterion.
@@ -225,7 +225,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Application submission**: one public submission of the application form: its contact key, resume, answers, other keys, and pending consent choices. It holds no candidate until it is confirmed.
 - **Confirming a submission**: proving its contact key, by an explicit confirm in a session opened by the emailed link or by the one-time code; it attaches the submission to the unit's holder of the key or creates a candidate, creates or extends the application, and records the consent choices.
 - **Confirmation session**: the 30-minute session that a confirmation link opens, bound to one unit and one email, in which the person confirms the submissions made under that email.
-- **Submission reference**: the short random code a public application shows on its confirmation page and repeats in its confirmation email, so the person can recognize their own submission; never a lookup key.
+- **Submission reference**: the short random code a public application shows on its confirmation page and repeats in its confirmation email, so the person can recognize their own submission. The staff erasure route does not accept a phone number or a reference: phone submissions go to manual privacy fulfilment: the organization answers the requester after its own identity check, and the expiry purge erases the submission within 72 hours, with no deletion outside the product.
 - **Dropped submission**: a public submission that stores nothing because it went over an intake limit, or that is deleted because its confirmation would give an application a sixth submission; staff see only a count per job.
 - **Expired submission**: an unconfirmed submission older than 48 hours; it can no longer be confirmed and is deleted within a day.
 - **Candidate document**: a stored file about a candidate, such as a resume, kept per confirmed submission.
