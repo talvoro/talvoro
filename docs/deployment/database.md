@@ -73,7 +73,11 @@ DATABASE_URL=postgres://talvoro_owner:…@db.example.com/talvoro ats-api migrate
 ```
 
 After the migrations, and again after any upgrade, run these statements as `talvoro_owner`. They
-are idempotent:
+are idempotent for the tenant-schema-only layout. For the protected layout,
+the installer reconciles application grants with the protected deletion
+policy inventory below. Keep the fleet fenced until reconciliation and
+validation commit. Never reapply the blanket grant to a serving fleet
+after that validation.
 
 ```sql
 -- Application tables in public: read and write for the API.
@@ -995,7 +999,13 @@ delete marker, and a single dispatch attempt. Dispatch only from a verified
 committed admission. Bind that admission to one dispatcher and consume its
 right to dispatch durably before handing off the request. Another process,
 a restarted dispatcher, and an automatic storage-client retry cannot reuse
-that right. A prior read, an uncommitted admission and a version listing
+that right. The original dispatcher may hand off only after it receives a
+definite successful commit result for consumption. After rollback, handoff
+is forbidden. If the commit result is unknown, the dispatcher abandons that
+handoff and stops any queued client send. Reconciliation reads committed
+state under the fence and verifies the dispatcher can no longer send before
+resolving the admission. Even a committed consumption observed after restart
+does not permit replay. A prior read, an uncommitted admission and a version listing
 confer no dispatch authority.
 
 Policy writers and admission reconcilers acquire the same conflicting
@@ -1036,6 +1046,20 @@ the disposition. Bind every operation to the authenticated capability,
 organization, and exact work identity. Neither a dispatcher nor an ordinary
 serving login can resolve an uncertain admission.
 
+The bootstrap records the dedicated deletion owner and reconciler in the
+protected database-local installation binding. It also records a protected
+capability mapping keyed by authenticated database login and operation, with
+a domain and authorized tenant scope for each policy writer or dispatcher.
+Only the database administrator provisions these bindings during a fenced
+installation or upgrade. The migration login reads and validates the binding
+under the installer lock and creates deletion objects as the dedicated owner.
+The reconciler uses a separate login. Serving identities cannot modify the
+binding or assume the owner or reconciler. Install and validation retries
+reuse the committed mapping. An absent, partial, or conflicting mapping fails
+closed. Rebinding requires fenced reprovisioning and validation before any
+affected service starts again. Validation and startup use the same committed
+mapping and verify the actual login and its effective privileges.
+
 Use one deletion privilege matrix for installer grants, deployment validation,
 and protected startup. The protected migration must enumerate the exact
 schema-qualified names and full argument signatures for these capabilities:
@@ -1050,6 +1074,23 @@ schema-qualified names and full argument signatures for these capabilities:
 Grant schema usage only to the dedicated owner and logins with a recorded
 deletion capability. A serving login receives the union for its recorded
 capabilities. Keep the reconciler capability separate from serving logins.
+In addition to protected-schema access, the migration inventories every
+persistent input used to authorize deletion and the operations that can
+change it. Include candidate activity, candidate and business-unit country,
+privacy profiles and retention or hold settings, request status, authority
+and ownership records, and object references and upload state where they
+affect eligibility. Include insertions, removals, cascades and indirect
+writers as well as updates. Protected startup checks this inventory against
+the installed database guards and effective grants. For inputs under
+`public`, remove direct mutation authority over the affected inputs and
+expose only the fixed, authorized domain operations that acquire the same
+policy fence before their decision and hold it through commit. For operations
+changing a shared policy input, cover every affected tenant within the
+transaction and acquire their fences in a stable order. Preserve the tenant
+and business-unit checks in those operations. Installation and startup must
+reject any effective write path that can sidestep the fence, including
+privileges inherited or assumable through other roles and PUBLIC.
+
 Deny serving logins all direct relation and column access in the deletion
 schema, object creation, and access to its owner role. Verify required
 privileges and reject extra callable functions, procedures, or overloads
