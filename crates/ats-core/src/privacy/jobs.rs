@@ -6,7 +6,6 @@
 //! [`ENQUEUE_DUE_DELETIONS_JOB`]. Every payload holds IDs only, and every step error has fixed
 //! text (Underway logs it with its `Display`).
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -106,8 +105,8 @@ pub enum PrivacyJobFailed {
 /// then its row; a missing object counts as deleted. Returns how many objects were deleted.
 /// Without a `store`, succeeds only when nothing is due.
 ///
-/// Each row is claimed first ([`delete_claimed`]), as the due runner claims it, so a row the
-/// runner holds or already deleted is skipped: one deletion intent has one deleter.
+/// Both deletion paths claim the intent and its object ([`delete_claimed`]). An intent another
+/// worker already finished, or whose object another worker is deleting, is skipped.
 pub async fn delete_objects(
     pool: &PgPool,
     store: Option<&dyn ObjectStore>,
@@ -149,11 +148,10 @@ enum Attempt {
     Failed,
 }
 
-/// Claims the row `id` ([`repo::object_deletions::claim`]), deletes its object while the claim
-/// holds, then deletes the row in the same transaction, so a crash repeats the deletion and never
-/// loses one. Both deletion paths delete through here, so a row has one deleter at a time, and a
-/// deleter whose read went stale (the row was deleted since, and its key may hold a replacement
-/// that a later intent deletes) skips it instead of deleting the key again.
+/// Claims the row `id` and its object ([`repo::object_deletions::claim`]), deletes the object while
+/// both locks hold, then deletes the row in the same transaction. Both worker paths use this
+/// claim, so separate intents for one object cannot delete concurrently. A stale reader skips a
+/// completed intent, leaving a replacement at its key for a later intent.
 ///
 /// When the object fails to delete, the due run records the failed attempt on the row
 /// ([`repo::object_deletions::record_failure`]); an erasure's job leaves the row as it was.
@@ -290,10 +288,8 @@ pub async fn enqueue_due_sweeps(
 /// read. Returns how many objects were deleted. Without a `store`, succeeds only when nothing is
 /// due.
 ///
-/// Each row is claimed before its object is deleted ([`delete_claimed`]), as an erasure's job
-/// claims it: a row another run or job holds is skipped and left to it, and a row deleted since
-/// this run read it is skipped too, so a stale read never deletes a replacement written at the
-/// key before the key's later intent is due.
+/// Each intent and its object are claimed before deletion ([`delete_claimed`]). Held or completed
+/// intents are skipped, and the run advances even if a whole page was skipped.
 ///
 /// One object that fails to delete never stops the others: its row stays, records the failed
 /// attempt and waits for its next one ([`repo::object_deletions::record_failure`]), and the run
@@ -308,25 +304,20 @@ pub async fn delete_due_objects(
     let database = |_: DbError| PrivacyJobFailed::DueDeletionDatabase;
     let mut deleted = 0;
     let mut failed = false;
-    // The rows this run already tried or skipped. A row whose next attempt falls within the run,
-    // or that another deleter still holds, comes back in a later batch; it is not tried again, so
-    // the run ends.
-    let mut seen = HashSet::new();
+    // Due time, creation time, and ID are stable even when a retry becomes eligible mid-run.
+    let mut after = None;
     loop {
         let mut tx = TenantTx::begin(pool, &scope).await.map_err(database)?;
-        let due = repo::object_deletions::due(&mut tx, clock, DUE_DELETION_BATCH)
-            .await
-            .map_err(database)?;
+        let mut due =
+            repo::object_deletions::due(&mut tx, clock, after.as_ref(), DUE_DELETION_BATCH)
+                .await
+                .map_err(database)?;
         tx.commit().await.map_err(database)?;
-        let due: Vec<_> = due
-            .into_iter()
-            .filter(|deletion| seen.insert(deletion.id))
-            .collect();
         if due.is_empty() {
             break;
         }
         let store = store.ok_or(PrivacyJobFailed::DueStorageNotConfigured)?;
-        for deletion in due {
+        for deletion in &due {
             match delete_claimed(pool, &scope, store, deletion.id, Claimant::DueRun(clock))
                 .await
                 .map_err(database)?
@@ -336,6 +327,7 @@ pub async fn delete_due_objects(
                 Attempt::Failed => failed = true,
             }
         }
+        after = due.pop();
     }
     if failed {
         Err(PrivacyJobFailed::DueObjectStore)

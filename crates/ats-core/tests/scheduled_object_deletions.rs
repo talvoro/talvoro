@@ -342,8 +342,13 @@ async fn the_upgrade_keeps_every_legacy_row_and_each_request_keeps_its_own() {
     deletion.erasure_request_id = Some(third);
     schedule(&pool, org, deletion).await.unwrap();
 
-    // Every intent stays with its key and due time. A request keeps its earliest row of an
-    // object; its later row of the same object stays as a standalone intent.
+    let mut later = intent(&twice, DeletionReason::Erasure, Due::At(minutes(4)));
+    later.erasure_request_id = Some(first);
+    for _ in 0..2 {
+        schedule(&pool, org, later.clone()).await.unwrap();
+    }
+
+    // Every intent keeps its key, due time, and request association.
     let shared_key = || shared.as_str().to_owned();
     let twice_key = || twice.as_str().to_owned();
     assert_eq!(
@@ -353,7 +358,8 @@ async fn the_upgrade_keeps_every_legacy_row_and_each_request_keeps_its_own() {
             (shared_key(), minutes(0), Some(third)),
             (shared_key(), minutes(1), Some(second)),
             (twice_key(), minutes(2), Some(first)),
-            (twice_key(), minutes(3), None),
+            (twice_key(), minutes(3), Some(first)),
+            (twice_key(), minutes(4), Some(first)),
             (shared_key(), minutes(30), None),
         ])
     );
