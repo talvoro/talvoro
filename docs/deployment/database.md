@@ -1128,6 +1128,11 @@ a request requires the matching committed domain disposition that
 authorizes deletion of that tenant's exact object for the registered
 reason. The optional request link does not itself grant authority. Both
 paths enforce current deletion policy and unresolved cutover restrictions.
+The originating disposition or independently verified recovery evidence
+must identify the immutable versions or delete markers that it authorizes
+for the obligation. A key or a listing of its current contents cannot
+establish that binding. When the authorized generations cannot be verified,
+leave the obligation unresolved for domain recovery.
 
 For request-less intents, reconcile by source producer and reason while
 legacy writers remain fenced. Use committed tenant records or an
@@ -1167,7 +1172,8 @@ authority-revoking writes. In a separate READ COMMITTED statement after
 acquiring the fence, read the claim and current eligibility. If allowed,
 commit a durable admission bound to the tenant, canonical storage
 destination, exact object version or delete marker, and a single dispatch
-attempt. Resolve the destination from verified installation configuration.
+attempt. Select that version or marker only from the obligation's verified
+authorization before admission. Resolve the destination from verified installation configuration.
 Its identity covers the backend, storage authority and namespace, including
 the bucket or filesystem root and tenant prefix, as applicable. Bind
 consumption to the same destination. Before consumption and again at
@@ -1227,7 +1233,8 @@ establishing the terminal outcome of every possibly
 accepted request for the admission, or proving that no request left the
 dispatcher and that it can no longer send. For an ambiguous handoff, require
 provider-side evidence tied to that request and destination that the operation
-has finished or can no longer take effect. A client timeout, an empty local
+has finished or can no longer take effect. Evidence for a different request
+or destination leaves the admission unresolved. A client timeout, an empty local
 queue, a restarted dispatcher, or an expired work lease does not establish a
 terminal provider outcome. When authoritative evidence is unavailable, keep the
 admission unresolved and keep conflicting policy writes fenced.
@@ -1661,7 +1668,11 @@ organization. Reject proof missing or bound to a different producer,
 organization, queue, work identity, or transaction. Verify each denial leaves
 both organizations' business and queue state unchanged. With an otherwise claimable tenant task in the same queue, verify a scoped
 worker receives no payload or lease outside its scope. Repeat with an expired
-lease eligible for reclaim. For each holder operation, use an otherwise current
+lease eligible for reclaim. For claim and reclaim separately, keep the
+scoped worker's transaction open while an authorized worker on a separate
+connection acquires the out-of-scope task and attempt locks without waiting.
+Verify unchanged out-of-scope rows before the authorized worker proceeds.
+For each holder operation, use an otherwise current
 lease with a login whose scope excludes the task's organization. Verify the
 task and attempt remain unchanged. Verify the corresponding in-scope operations
 succeed. Verify independently supplied worker scope or work identity is rejected. Verify permitted enqueue
