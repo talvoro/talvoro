@@ -1138,6 +1138,24 @@ obligation. A key or a listing of its current contents cannot establish that
 binding. When the complete destination and generation cannot be verified,
 leave the obligation unresolved for domain recovery.
 
+The originating domain operation records the full set of affected storage
+references against the organization and disposition before removing their
+source rows. For each reference, the protected inventory resolves every
+required version and delete marker from the trusted record of object writes
+and a complete authoritative backend inventory of the source-bound
+destination. Check all pages and reconcile both sources. Listing results
+establish inventory coverage only when independently bound to the authorized
+object lineage. An unmatched result does not authorize removal. Use the same
+disposition to fence new writes, including multipart completion, and reconcile
+all previously admitted writes to a terminal outcome. Include any resulting
+authorized generation before sealing the inventory. A late write for an
+unrelated or replacement object does not expand deletion authority. Record
+the inventory, its scope and completeness evidence durably, including a
+verified empty inventory. Keep the obligation open until write settlement
+and completeness are proven. Backends that cannot provide these guarantees
+leave the affected work unresolved. Neither an empty listing nor a subset
+of successful removals can prove completeness.
+
 For request-less intents, reconcile by source producer and reason while
 legacy writers remain fenced. Use committed tenant records or an
 authenticated historical record of the source domain transaction that
@@ -1253,6 +1271,26 @@ Terminal failure, no dispatch, and a partial set of verified removals leave
 the remaining work outstanding across restart and cutover. Any eligible retry
 for a remaining removal requires fresh policy authorization, admission, and
 verified consumption.
+
+For request-linked erasure, record the expected obligation set with the
+anonymization transaction. Under the policy fence, derive request-level
+storage completion from that set and the verified inventories and durable
+removals for each member. The final completion write is idempotent and
+commits with its audit event. A verified empty set can complete immediately.
+An unknown set, unknown inventory, pending write, terminal failure, or
+unverified removal leaves request-level storage completion unrecorded.
+
+In the protected layout, the existing erasure receipt's status and timestamp
+continue to report the scheduled request or database anonymization milestone.
+Include `storage_status` (`pending` or `complete`) and a nullable
+`storage_completed_at` as separate facts. Show the candidate the distinction
+in the existing receipt without including object identifiers or storage
+errors or changing portal session revocation. The authorized operator
+projection uses the same request-level status and marks unresolved failures
+as needing attention. The audit distinguishes database anonymization from
+verified storage completion with a separate content-free completion event.
+An unverified historical request has pending storage status until trusted
+evidence establishes its completion.
 
 Keep admissions, dispatch consumption, and pending restrictions in a
 protected schema outside the application grants on `public`. The owner
@@ -1691,7 +1729,16 @@ For renewal, completion, failure, and deferral, use an otherwise current
 lease with a login whose scope excludes the task's organization. Keep the
 refused transaction open and verify that an authorized worker on another
 connection acquires both rows without waiting. Verify both rows are unchanged
-before that worker proceeds and that the corresponding in-scope operation succeeds. Verify independently supplied worker scope or work identity is rejected. Verify permitted enqueue
+before that worker proceeds and that the corresponding in-scope operation
+succeeds. For claim, reclaim, renewal, completion, failure, and deferral,
+also run a held-lock case. Independently vary the organization within the
+same queue and the queue within the same organization, with an eligible
+target and current lease where required. On a separate authorized
+connection hold the target task lock, then repeat with only the target
+attempt lock held. In each case require the denied call to return its normal
+scope denial while the lock is still held, without a lock timeout, payload,
+lease, or state change. Keep the post-refusal lock checks. Verify independently
+supplied worker scope or work identity is rejected. Verify permitted enqueue
 and claim deliver exactly the authorized organization and typed work identity
 to the handler, and inconsistent stored input cannot dispatch. Verify that an
 existing task's input and retention stay fixed
