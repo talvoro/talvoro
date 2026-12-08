@@ -443,14 +443,19 @@ existing bootstrap path.
 After the bootstrap commits, the database administrator runs the
 installation grant reconciler for the approved reservation. Reconcile the
 schema usage and exact routine signatures from the deletion privilege
-matrix, using the union of active tuples and approved staged tuples for
-each affected login. Commit the grant changes atomically. A login
-receiving its first capability acquires the required grants at this step.
-Keep existing tenants' grants in place. A staged tuple may contribute to
-routine access, but the routines require an active tenant and a matching
-active tuple before doing tenant work.
+matrix, using the union of active tuples, grant-installed inactive tuples,
+and the exact approved tuples for this reservation. Mark only this
+reservation's tuples grant-installed in the same transaction that installs
+the effective grants. Provisioning and startup verification use the same
+installation fence: startup takes it before reading the committed tuples
+and effective grants and holds it through the check. The expected grants
+are the union of active and grant-installed tuples. A staged tuple whose
+grants have yet to commit contributes nothing to that union. A rollback
+preserves both the previous expected set and the previous effective set.
+The routines require an active tenant and a matching active tuple before
+doing tenant work, including when its login already has the routine grant.
 
-In a separate transaction, verify the committed bootstrap, exact staged
+In a separate transaction, verify the committed bootstrap, exact grant-installed
 tuples, and effective grants with the same privilege matrix. Activate the
 organization through the fixed administrator operation under the same
 tenant fence. Serialize grant reconciliation, capability changes, and
@@ -1183,9 +1188,9 @@ schema-qualified names and full argument signatures for these capabilities:
 | Dedicated admission reconciler | Read the minimum disposition evidence and resolve a specific admission without changing pending restrictions |
 | Any other login, including deployment validation and release | None |
 
-Grant schema usage only to the dedicated owner and logins with a recorded
-deletion capability. A serving login receives the union for its recorded
-capabilities. Keep the reconciler capability separate from serving logins.
+Grant schema usage only to the dedicated owner and logins with an active
+or grant-installed deletion capability. A serving login receives the union
+for those capabilities. Keep the reconciler capability separate from serving logins.
 In addition to protected-schema access, the migration inventories every
 persistent input used to authorize deletion and the operations that can
 change it. Include candidate activity, candidate and business-unit country,
@@ -1262,7 +1267,11 @@ mismatched, or reused registrations. A retry in a new transaction gets a
 new registration and must respect the disposition of the previous attempt.
 
 Write the protected marker with the operation ID and transaction binding
-in the same transaction as its effects. Enforce uniqueness on the operation
+in the same rollback scope as all guarded effects. Invoke the fixed
+operation within one atomic database scope. No partial effect may survive
+without its marker or survive rollback of that marker. Keep each
+registration single-use in the trusted transaction authority outside
+the database savepoint, including when the operation rolls back. Enforce uniqueness on the operation
 ID and on the installation, writer epoch, timeline, and top-level transaction
 ID. No two independent operations may share a marker or a journal outcome.
 Keep the eligible target set fixed within a writer epoch. Change that set
@@ -1275,8 +1284,15 @@ as committed or releasing a provider request, verify every eligible
 failover target has durably replayed that watermark and record the
 verified outcome in the journal. A rollback can retire a registration
 only with affirmative evidence of noncommit and that the transaction
-cannot later commit. Losing a response leaves the registration open until
-the outcome is verified. A standalone deployment records the same
+cannot later commit. A committed top-level transaction can instead have an
+affirmatively discarded operation. Establish that disposition only from
+trusted, complete history of the exact original transaction, which proves
+the top-level commit and that the marker and all guarded effects were
+discarded together. A missing marker on a replacement or restored database
+cannot establish this disposition. Verify the terminal history on the
+eligible targets and durably record the discarded disposition before
+releasing the registration. Losing a response leaves the registration open
+until the outcome is verified. A standalone deployment records the same
 outcomes and local durable WAL watermarks in the independent journal.
 It has no replica replay requirement. See PostgreSQL 17's
 [transaction ID functions](https://www.postgresql.org/docs/17/functions-info.html#FUNCTIONS-PG-SNAPSHOT),
@@ -1286,12 +1302,23 @@ and [synchronous replication](https://www.postgresql.org/docs/17/warm-standby.ht
 The failover controller must fence the old writer epoch, the previous
 primary, and dispatchers, including queued provider sends, before the
 replacement can serve destructive storage traffic or conflicting policy
-writes. Verify the replacement against the journal's recorded watermarks
-and reconcile **every** outstanding registration from the fenced epoch.
+writes. Fence all journal writers for that epoch, including registration
+and outcome writers, and obtain its authenticated final journal position
+and digest from an independently durable, rollback-protected authority
+outside the recovery domain of both the database and the journal. The
+authority serializes epoch closure with journal appends and seals a
+watermark that covers every registration and outcome accepted before
+closure. Recover the complete journal through that watermark and verify
+the epoch, sequence continuity, and digest against the seal. Refuse an
+older readable copy even if its records agree with the database. A missing,
+stale, or unverifiable seal keeps both paths closed. Verify the replacement
+against the sealed journal's watermarks and reconcile **every** outstanding
+registration from the fenced epoch under the new fenced recovery epoch.
 For a committed operation, verify its marker and effects in the accepted
 database history and establish durability on the new eligible target set.
 Clear a registration as aborted only with trusted proof that the original
-transaction could not have committed. A missing marker on the replacement,
+transaction could not have committed. Apply the committed-but-discarded
+rule above only with its affirmative evidence. A missing marker on the replacement,
 even if it satisfies every previously recorded watermark, is insufficient:
 the original primary may have committed before the journal outcome was
 recorded. If the outcome cannot be proved, keep both paths fenced across
@@ -1305,7 +1332,8 @@ Apply the same closed recovery procedure before serving from a standalone
 restore. Before exposing the restored database, fence destructive storage
 access, queued provider sends, and conflicting policy writes outside the
 restored state. Start a new writer epoch with both paths closed. Compare
-the restored timeline and replay position with the independent journal.
+the restored timeline and replay position with the complete journal verified
+against the same independently authenticated epoch seal.
 Prove the committed markers and their effects survived, using retained
 WAL and trusted history to recover any missing committed state. Reconcile
 every unresolved registration and provider handoff before reopening. A
