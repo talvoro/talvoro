@@ -6786,7 +6786,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Service Unavailable: the candidate's record stayed locked by another change after the link was used. No cookie is set; request a new link. */
+            /** @description No cookie is set. For urn:talvoro:problem:service-unavailable, retry with the same link. If the commit outcome was unknown and the retry returns Invalid Token, request a new link. For urn:talvoro:problem:portal-link-consumed, the link was used but sign-in could not finish. Request a new link. */
             503: {
                 headers: {
                     [name: string]: unknown;

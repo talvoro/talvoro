@@ -287,13 +287,25 @@ pub async fn redeem(
     trace_id: Option<TraceId>,
 ) -> Result<Redeemed, RedeemError> {
     let mut tx = SystemTx::begin_read_committed(pool).await?;
+    let role_lock_timeout = super::bound_candidate_lock_wait(tx.conn(), pool).await?;
     let token_sha256 = token.hash();
     let candidate = sqlx::query(LOCK_CANDIDATE)
         .bind(&token_sha256[..])
         .bind(micros(clock.now()))
         .fetch_optional(tx.conn())
-        .await?
-        .ok_or(RedeemError::InvalidToken)?;
+        .await;
+    let candidate = match candidate {
+        Ok(Some(candidate)) => candidate,
+        Ok(None) => {
+            tx.rollback().await?;
+            return Err(RedeemError::InvalidToken);
+        }
+        Err(err) => {
+            tx.rollback().await?;
+            return Err(err.into());
+        }
+    };
+    super::set_lock_timeout(tx.conn(), &role_lock_timeout).await?;
     let organization_id = OrganizationId::from_uuid(candidate.try_get("organization_id")?);
     let business_unit_id = BusinessUnitId::from_uuid(candidate.try_get("business_unit_id")?);
     let candidate_id = CandidateId::from_uuid(candidate.try_get("candidate_id")?);

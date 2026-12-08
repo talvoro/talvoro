@@ -706,6 +706,128 @@ async fn a_portal_write_on_a_single_connection_pool_times_out_and_frees_the_conn
 }
 
 #[tokio::test]
+async fn redemption_preserves_pool_capacity_and_does_not_spend_the_link_on_timeout() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let id = candidate(&app, &acme, acme.unit, &unique_email("redemption-timeout")).await;
+    let token = last_token(&sender, "acme");
+
+    // Observe contention from outside the two-slot API pool.
+    let mut settings = app.test_db.settings();
+    settings.max_connections = 2;
+    let pool = ats_core::db::connect(&settings).await.unwrap();
+    let router = common::auth_router(&pool, app.clock.clone(), app.passwords.clone(), Vec::new());
+    let mut writer = testing::tenant_tx(&app.pool, acme.id).await;
+    testing::try_execute(
+        &mut writer,
+        "UPDATE candidates SET full_name = 'Updated Name' WHERE organization_id = $1 AND id = $2",
+        acme.id.as_uuid(),
+        uuid::Uuid::parse_str(&id).unwrap(),
+    )
+    .await
+    .expect("update the candidate");
+    let pid = testing::backend_pid(&mut writer).await;
+
+    let first = redeem(&router, &token);
+    tokio::pin!(first);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            response = &mut first => panic!("redemption completed before waiting: {}", response.text),
+            () = testing::until_someone_waits_on(&app.pool, pid) => {}
+        }
+        tokio::select! {
+            response = &mut first => panic!("redemption completed before the capacity check: {}", response.text),
+            () = async {
+                let excess = redeem(&router, &token).await;
+                common::team::assert_problem(&excess, 503, "service-unavailable");
+                assert!(!excess.headers.contains_key("set-cookie"));
+                let ready = common::get(&router, "/readyz").await;
+                assert_eq!(ready.status, 200, "{}", ready.text);
+            } => {}
+        }
+        let response = first.await;
+        common::team::assert_problem(&response, 503, "service-unavailable");
+        assert!(response.headers.contains_key("retry-after"));
+        assert!(!response.headers.contains_key("set-cookie"));
+    })
+    .await
+    .expect("redemption is bounded and leaves a connection free while the candidate is locked");
+    writer.commit().await.unwrap();
+
+    let retry = redeem(&router, &token).await;
+    assert_eq!(retry.status, 200, "{}", retry.text);
+    assert_eq!(retry.json()["candidate"]["full_name"], "Updated Name");
+    assert!(!retry.portal_cookie().is_empty());
+}
+
+#[tokio::test]
+async fn sign_in_after_link_consumption_requires_a_new_link_if_the_overview_times_out() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let id = candidate(&app, &acme, acme.unit, &unique_email("overview-timeout")).await;
+    let token = last_token(&sender, "acme");
+    let candidate_id = uuid::Uuid::parse_str(&id).unwrap();
+
+    // Hold the live link to pause redemption after it shares the candidate lock. Queue a
+    // candidate writer before releasing the link, so it can run before the overview's recheck.
+    let mut holder = share_candidate(&app, &acme, &id).await;
+    testing::try_execute(
+        &mut holder,
+        "SELECT 1 FROM portal_links WHERE organization_id = $1 AND candidate_id = $2
+           AND used_at IS NULL FOR UPDATE",
+        acme.id.as_uuid(),
+        candidate_id,
+    )
+    .await
+    .expect("lock the link");
+    let pid = testing::backend_pid(&mut holder).await;
+    let sign_in = redeem(&app.router, &token);
+    tokio::pin!(sign_in);
+    tokio::select! {
+        response = &mut sign_in => panic!("sign-in completed before waiting: {}", response.text),
+        waiting = tokio::time::timeout(Duration::from_secs(5), testing::until_someone_waits_on(&app.pool, pid)) => {
+            waiting.expect("redemption waits on the held link");
+        }
+    }
+
+    let mut writer = testing::tenant_tx(&app.pool, acme.id).await;
+    let write = testing::try_execute(
+        &mut writer,
+        "UPDATE candidates SET full_name = 'Updated Name' WHERE organization_id = $1 AND id = $2",
+        acme.id.as_uuid(),
+        candidate_id,
+    );
+    let mut write = std::pin::pin!(write);
+    tokio::select! {
+        result = &mut write => panic!("the writer did not queue: {result:?}"),
+        waiting = tokio::time::timeout(Duration::from_secs(5), testing::until_waiters_on(&app.pool, pid, 2)) => {
+            waiting.expect("the writer queues behind the candidate lock");
+        }
+    }
+    holder.commit().await.unwrap();
+
+    let response = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            response = &mut sign_in => panic!("sign-in completed before the writer: {}", response.text),
+            result = &mut write => assert_eq!(result.unwrap(), 1),
+        }
+        sign_in.await
+    })
+    .await
+    .expect("the overview times out while the candidate is still locked");
+    common::team::assert_problem(&response, 503, "portal-link-consumed");
+    assert!(!response.headers.contains_key("set-cookie"));
+    assert!(!response.headers.contains_key("retry-after"));
+
+    // The original redemption committed even though the browser got no cookie.
+    common::team::assert_problem(&redeem(&app.router, &token).await, 400, "invalid-token");
+    let sessions = testing::snapshot(&app.pool, "portal_sessions").await;
+    assert_eq!(sessions.iter().filter(|row| row.contains(&id)).count(), 1);
+}
+
+#[tokio::test]
 async fn two_concurrent_redemptions_of_one_token_open_exactly_one_session() {
     let sender = Arc::new(RecordingEmailSender::new());
     let app = AuthApp::with_email(sender.clone()).await;
@@ -1171,6 +1293,22 @@ async fn portal_and_staff_sessions_never_open_each_others_routes() {
     assert_eq!(out.status, 204);
     let portal_me = portal_call(&app.router, "GET", "/v1/portal/me", &portal, None).await;
     assert_eq!(portal_me.status, 200, "{}", portal_me.text);
+}
+
+#[test]
+fn create_portal_session_documents_recovery_before_and_after_link_consumption() {
+    let doc: Value = serde_json::from_str(&openapi::to_json()).unwrap();
+    let response = &doc["paths"]["/v1/portal/sessions"]["post"]["responses"]["503"];
+    let description = response["description"].as_str().unwrap();
+    assert!(
+        description.contains("retry with the same link"),
+        "{description}"
+    );
+    assert!(
+        description.contains("portal-link-consumed"),
+        "{description}"
+    );
+    assert!(description.contains("request a new link"), "{description}");
 }
 
 /// Every portal operation that checks a session can answer the retryable `503` when the

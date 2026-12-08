@@ -112,11 +112,7 @@ pub async fn optional_portal_session(
     let Some(token) = portal_token(headers) else {
         return Ok(None);
     };
-    let admission = state
-        .portal_admission
-        .clone()
-        .try_acquire_owned()
-        .map_err(ApiError::service_unavailable)?;
+    let admission = admit_portal_request(state)?;
     let principal =
         portal::sessions::authenticate(&state.pool, &token, state.clock.as_ref()).await?;
     Ok(principal.map(|principal| PortalContext {
@@ -125,6 +121,15 @@ pub async fn optional_portal_session(
         clock: state.clock.clone(),
         _admission: Arc::new(admission),
     }))
+}
+
+/// Reserves capacity for portal work before it can acquire a shared pool connection.
+pub(crate) fn admit_portal_request(state: &AppState) -> Result<OwnedSemaphorePermit, ApiError> {
+    state
+        .portal_admission
+        .clone()
+        .try_acquire_owned()
+        .map_err(ApiError::service_unavailable)
 }
 
 #[cfg(test)]

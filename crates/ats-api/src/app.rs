@@ -269,7 +269,7 @@ impl AppState {
     pub fn new(pool: PgPool) -> Self {
         Self {
             erasure: Erasure::new(pool.clone()),
-            // Signed-in portal traffic can take at most half of a multi-connection pool.
+            // Portal sign-in and signed-in requests share at most half of a multi-connection pool.
             portal_admission: Arc::new(Semaphore::new(
                 (pool.options().get_max_connections() as usize / 2).max(1),
             )),

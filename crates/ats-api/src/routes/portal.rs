@@ -17,6 +17,7 @@ use std::fmt;
 use ats_core::auth::link_token::LinkToken;
 use ats_core::auth::validate;
 use ats_core::country_packs::{NoticeKind, Purpose};
+use ats_core::db::DbError;
 use ats_core::ids::ConsentId;
 use ats_core::portal::PortalAccess;
 use ats_core::portal::consents::{self, ConsentError, ConsentRequest, Decision, Receipt};
@@ -40,7 +41,8 @@ use uuid::Uuid;
 use crate::app::AppState;
 use crate::auth::ClientIp;
 use crate::auth::portal::{
-    PortalContext, cleared_portal_cookie, optional_portal_session, portal_cookie,
+    PortalContext, admit_portal_request, cleared_portal_cookie, optional_portal_session,
+    portal_cookie,
 };
 use crate::error::{ApiError, ApiJson, ProblemDetails};
 use crate::request_id::RequestId;
@@ -587,7 +589,7 @@ pub async fn request_portal_link(
         (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin. The link still works.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 410, description = "Candidate Anonymized: the candidate's personal data was erased.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation Failed: a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 503, description = "Service Unavailable: the candidate's record stayed locked by another change after the link was used. No cookie is set; request a new link.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "No cookie is set. For urn:talvoro:problem:service-unavailable, retry with the same link. If the commit outcome was unknown and the retry returns Invalid Token, request a new link. For urn:talvoro:problem:portal-link-consumed, the link was used but sign-in could not finish. Request a new link.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
 )]
 pub async fn create_portal_session(
@@ -598,6 +600,7 @@ pub async fn create_portal_session(
 ) -> Result<Response, ApiError> {
     let trace = trace_id(&request_id).to_owned();
     let token = LinkToken::parse(&request.token).ok_or(ApiError::InvalidToken)?;
+    let _admission = admit_portal_request(&state)?;
     let redeemed = links::redeem(
         &state.pool,
         &token,
@@ -624,17 +627,26 @@ pub async fn create_portal_session(
     // before loading the overview so a correction cannot change the email between these steps.
     let mut tx = principal
         .begin(&state.pool, PortalAccess::Read, state.clock.as_ref())
-        .await?
+        .await
+        .map_err(after_link_consumed)?
         .ok_or(ApiError::InvalidToken)?;
     let me = overview::overview(&mut tx, principal, state.clock.now(), public_origin(&state))
-        .await?
+        .await
+        .map_err(after_link_consumed)?
         .ok_or(ApiError::InvalidToken)?;
-    tx.commit().await?;
+    tx.commit().await.map_err(after_link_consumed)?;
     let mut response = (StatusCode::OK, Json(portal_me(me))).into_response();
     let response_headers = response.headers_mut();
     response_headers.insert(SET_COOKIE, portal_cookie(&redeemed.token));
     response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
+}
+
+fn after_link_consumed(err: DbError) -> ApiError {
+    match err {
+        DbError::Unavailable(_) | DbError::LockTimeout => ApiError::PortalLinkConsumed(err),
+        err => err.into(),
+    }
 }
 
 /// Sign out of the privacy portal.
