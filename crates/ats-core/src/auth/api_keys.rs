@@ -529,7 +529,7 @@ mod tests {
         );
         assert_eq!(supported(GrantRole::Admin, Some(unit)), None);
         for role in BusinessUnitRole::ALL {
-            let expected = issuable(role).then(|| ApiKeyGrant::BusinessUnit {
+            let expected = issuable(role).then_some(ApiKeyGrant::BusinessUnit {
                 business_unit_id: unit,
                 role,
             });
