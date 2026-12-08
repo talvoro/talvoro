@@ -375,7 +375,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Header synonym**: a column header that a Country Pack recognizes as a Talvoro field, used to suggest a column mapping.
 - **Import planner**: the pure function that decides, for each row and against the unit's existing records, whether the row creates, merges, skips, or is refused.
 - **Dry-run preview**: the planner's result for every row of a batch, with counts and line-level errors, computed before anything is written.
-- **Merge (import)**: an application or missing identity key added to one candidate when the import row shares a non-phone identity key with that candidate contradicts none of their keys, and reliable evidence binds the source record to that candidate at collection.
+- **Merge (import)**: an application or missing identity key added to one candidate when the import row shares a non-phone identity key with that candidate, contradicts none of their keys, and reliable evidence binds the source record to that candidate at collection.
 - **Unconfirmed phone match (import)**: a row whose only shared identity key with a candidate is their phone number. The import reports a line-level error and leaves both candidate keys and applications untouched.
 - **Key mismatch (import)**: a row whose keys point to one candidate but disagree with one of that candidate's stored keys; it is refused, never merged.
 - **Commit (import)**: the background run that writes a previewed batch, row by row, through the same core functions as the REST API, deciding each row again.
