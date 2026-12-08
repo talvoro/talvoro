@@ -84,33 +84,30 @@ REVOKE UPDATE, DELETE, TRUNCATE ON privacy_consents, audit_logs, ai_scoring_audi
 GRANT SELECT, INSERT ON privacy_consents, audit_logs, ai_scoring_audit_logs TO talvoro_api;
 ```
 
-The migration login also owns the Underway queue schema. After running the
-queue migrations, apply the following object-specific grants as its owner to
-each API or worker login that runs the combined serving process. That process
-registers queues and starts workers before serving. A separately deployed
-producer gets a separate identity with grants only for its exercised enqueue
-operations. A separately deployed consumer gets its own grants for
-registration, leasing, scheduling, and completion as applicable. Keep the
-combined login's grants for deployments that actually run the combined
-process. Underway's queue tables are deployment-wide infrastructure, and
-their grants form part of the trusted worker boundary. Tenant-facing code
-uses the scoped enqueue path and never exposes a queue-table interface.
-Assessment state changes still require their tenant and issuance fences.
-Verify the relevant operations with each deployed identity and review new
-queue objects explicitly on upgrade. Keep schema creation, object ownership,
-and the Underway migration ledger with the migration login.
+The migration login owns the Underway schema, tables, migration ledger, and
+queue routines. In the protected layout, the installer provisions fixed queue
+operations for registration, enqueue, scheduling, claim, lease renewal,
+completion, failure, and deferral. Grant each serving identity execution only
+for the operations it uses. A separate producer gets only its registration
+and enqueue operations. Worker identities get the operations they use to
+schedule and process jobs. A combined process gets the union. Keep the
+transactional enqueue on the caller's tenant connection as required by ADR
+0008 §2. Preserve scheduled execution and processing of jobs already queued
+before cutover.
 
-```sql
-GRANT USAGE ON SCHEMA underway TO talvoro_api;
-GRANT INSERT ON underway.task_queue TO talvoro_api;
-GRANT SELECT, INSERT, UPDATE
-    ON underway.task, underway.task_schedule TO talvoro_api;
-GRANT SELECT, INSERT, UPDATE ON underway.task_attempt TO talvoro_api;
-```
-
-Check effective privileges and remove any direct, inherited, or default queue
-`DELETE` and `TRUNCATE` grants on serving identities. Run optional task cleanup and schedule
-removal through a separately authorized maintenance identity.
+The routines may write only the fields their operations own. Set task input,
+queue identity, and retention on enqueue and keep them immutable during
+worker transitions. On every lease-bound mutation, atomically match the
+queue, task, current attempt and lease, and check with database time that
+the lease is still valid. The claim and expired-lease recovery operations
+apply their own locked eligibility checks. Keep SQL fixed, qualify objects,
+and use a fixed trusted search path in any owner-executed routine. Install
+routines and restrictive grants in the same transaction. Serving identities
+have no direct queue-table write privileges, including through alternate roles
+or column grants. Grant routine execution explicitly and keep task cleanup
+and schedule removal with a separate maintenance identity. Recheck effective
+privileges, including inherited and default grants, whenever the queue schema
+or runtime role bindings change.
 
 Run the API and the workers as `talvoro_api`, and let only the owner migrate:
 
@@ -329,13 +326,18 @@ signing generation, then the new key fingerprint and canonical origin. It
 acquires and freshly reads the gate under the exclusive maintenance fence
 before calling the private registry routine with the exclusive generation
 lock. It requires the matching closed incident and changing deployment
-revision. During a planned change it also requires a completed drain with
-zero started attempts. Beginning deployment changes already disqualifies
-planned abort. Provision the first registry record through the same entry
-point in the closed installation state and allow generation zero only for
-the uninitialized singleton. The registry never returns to generation
-zero. The gate
-transition takes the expected state, expected revision, incident identifier,
+revision to be visible from an earlier committed transaction. The protected
+configuration row records the database's top-level transaction ID
+(`pg_current_xact_id()`, stored as `xid8`) when that changing revision is
+created. The rotation routine refuses if the stored ID is missing or equals
+its current top-level ID, including under a savepoint. During a planned
+change it also requires a completed drain with zero started attempts.
+Beginning deployment changes already disqualifies planned abort. For the
+first registry record, the installer commits the closed installation state
+and initial changing revision with that same transaction stamp. A later
+transaction may use the rotation entry point with expected generation zero
+only for the uninitialized singleton. The registry never returns to
+generation zero. The gate transition takes the expected state, expected revision, incident identifier,
 and requested transition. The core operation is the supported operator entry
 point. The database routine enforces the boundary for every invocation. It
 rejects isolation other than READ COMMITTED, acquires the exclusive fence in
@@ -392,14 +394,18 @@ exclusive gate fence. Compare the successful validation result with the
 current incident, transition revision, deployment revision, and signing
 generation. Check for started attempts, then check live database time
 against the original probe-start deadline. The transaction records the
-pending release and reserves that result in the same write, while admission
-stays closed. Rollback leaves the gate unchanged.
+pending release, stamps it with the database's current top-level transaction
+ID, and reserves that result in the same write while admission stays closed.
+Rollback leaves the gate unchanged.
 
-On a new transaction, the operator calls `confirm_release` with the gate
+In a new transaction, the operator calls `confirm_release` with the gate
 revision, incident, and validation run ID. It takes the same fence and
-observes the committed pending release with fresh reads. Only a matching
-release observed strictly before the original 60-second deadline can
-complete. Recheck the configuration phase, revisions and signing
+freshly reads the pending release. It refuses if the staging transaction ID
+is missing or equals its current top-level ID, including under a savepoint.
+A matching pending row read from another transaction under READ COMMITTED
+establishes that staging committed. Check database time after that read and
+require it to be strictly before the original 60-second deadline. Recheck
+the configuration phase, revisions and signing
 generation while fenced. Completion consumes the evidence and opens the
 gate atomically. This second transaction records that the first committed
 and was observed within the window. Admission starts only after completion
@@ -418,12 +424,13 @@ submissions table. A direct call that cannot establish the required isolation,
 scope, or visibility leaves the gate state, incident, and revision unchanged.
 
 The installer checks owners, role attributes, protected schema and object
-privileges, and the exact executable signatures before commit in
-protected-roles mode. Missing or inconsistent provisioning fails the installer.
+privileges, the exact executable signatures, and the queue-operation grants
+before commit in protected-roles mode. Missing or inconsistent provisioning fails the installer.
 Check relation and column grants, default privileges, role membership and
 grants reachable through `SET ROLE`, in addition to direct privileges.
 The live startup check uses the same expected layout with the actual
-deployed identities. A failed check leaves the service paused. Repeat the
+deployed identities. In this layout registration and ordinary jobs use the
+protected queue operations even if assessment runner capability is off. A failed check leaves the service paused. Repeat the
 revoke and grant sequence in migrations that add or replace protected routines.
 
 #### Single-role development and CI
@@ -475,8 +482,13 @@ the required column privilege, the migration ledger and tenant rows survive
 the cutover, and the new runtime can perform tenant-scoped operations with
 forced row-level security. Start the normal API and worker process as the new
 runtime. Verify schedule registration and scheduling, and confirm an ordinary
-job queued before cutover completes. Verify the serving login has no effective
-queue `DELETE` or `TRUNCATE` privileges.
+job queued before cutover completes. Verify the serving login has no
+effective direct queue writes, including column-specific grants and role
+assumption. Verify that an existing task's input and retention stay fixed
+through the queue routines. Verify that completion, renewal, failure, and
+deferral with an invalid, expired, or superseded lease leave the current
+task and its attempt unchanged, and that the current holder can complete
+valid work.
 Check privilege inheritance, role assumption, and default and existing
 object grants. Try a reconnecting old pool during the final drain and after
 owner login is restored for migrations. Verify its connections fail and no
@@ -497,11 +509,15 @@ start. Require zero started attempts and valid deployment evidence before
 planned resume and refuse planned abort after deployment changes begin.
 Verify direct operator execution of the private rotation routine is denied
 and the gate entry point refuses rotation during a stable planned drain.
-Exercise rotation during the matching closed changing revision and verify
-that planned abort remains refused. Independently delay the zero-started
-check and delay commit of the pending release to the evidence deadline.
-Verify both cases leave admission closed, including after a restart, and
-only fresh validation can release the incident.
+Verify that rotation in the transaction that began the changing revision
+is refused, including at a savepoint, with the signing generation unchanged.
+Commit the changing revision, rotate in a separate transaction, and verify
+that planned abort remains refused. Verify first-install rotation succeeds
+only after the closed installation state commits. Verify that release
+confirmation in the staging transaction is refused. Commit staging at or
+after expiry and verify that admission stays closed after restart.
+Independently delay the zero-started check to expiry and verify that only
+fresh validation can release the incident.
 Directly abort a
 matching planned drain with an active untimed attempt and confirm its status
 and deadline are preserved. Verify stale or wrong-incident requests cannot
