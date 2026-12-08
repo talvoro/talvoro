@@ -1,8 +1,9 @@
 //! The retention sweeper (consent and privacy spec §7.8; ADR 0004 §7).
 //!
-//! [`organizations_due`] is the one system-scope read: it lists the organizations with due work.
-//! It spans every organization by design (ADR 0004 §7), so it lives here, outside `repo/` and its
-//! tenant-scoped query tests, and returns organization IDs only. [`sweep_organization`] then works inside one organization, under row-level security, in four
+//! [`organizations_due`] and [`organizations_with_due_deletions`] are the system-scope reads: they
+//! list the organizations with due work. They span every organization by design (ADR 0004 §7;
+//! offers and onboarding spec §7.17), so they live here, outside `repo/` and its tenant-scoped
+//! query tests, and return organization IDs only. [`sweep_organization`] then works inside one organization, under row-level security, in four
 //! steps. Each step locks at most [`BATCH_SIZE`] candidates per transaction, selected by state
 //! with `FOR UPDATE SKIP LOCKED`, and repeats until a batch comes back empty. Finished work no
 //! longer matches, so a second run changes nothing, two runs split the work, and a run that
@@ -20,12 +21,14 @@ use crate::privacy::erasure::{Erasure, Requester};
 use crate::privacy::registry::{CandidateRef, PrivacyError};
 use crate::repo;
 use crate::repo::candidate_data::SweepStep;
+use crate::repo::object_deletions::DueClock;
 use crate::tenancy::{SystemTx, TenantScope, TenantTx};
 
 /// The most candidates one sweeper transaction locks.
 pub const BATCH_SIZE: i64 = 100;
 
-/// How old an outbox row is before the sweeper enqueues its deletion job again.
+/// How long an erasure's outbox row has been written and due before the sweeper enqueues its
+/// deletion job again.
 pub const STALE_DELETION_AGE: SignedDuration = SignedDuration::from_hours(24);
 
 /// What one organization sweep did.
@@ -37,13 +40,14 @@ pub struct SweepReport {
     pub scheduled_erasures: u64,
     /// Candidates anonymized because their retention ended.
     pub retention_anonymized: u64,
-    /// Deletion jobs enqueued again for outbox rows older than a day.
+    /// Deletion jobs enqueued again for erasure outbox rows written and due more than a day ago.
     pub deletions_enqueued: u64,
 }
 
 /// System scope: the organizations that have due work at `now`, in ID order. A grant past its
 /// expiry that is still its pair's latest row, a scheduled erasure past its hold, a candidate past
-/// their retention date without a live `talent_pool` grant, or an outbox row older than a day.
+/// their retention date without a live `talent_pool` grant, or an erasure's outbox row written
+/// and due more than a day ago.
 pub async fn organizations_due(
     pool: &PgPool,
     now: Timestamp,
@@ -77,7 +81,8 @@ WHERE EXISTS (
           AND later.purpose = g.purpose AND later.occurred_at > g.occurred_at))
   OR EXISTS (
     SELECT 1 FROM object_deletions d
-    WHERE d.organization_id = o.id AND d.created_at <= to_timestamp($2::float8 / 1000000))
+    WHERE d.organization_id = o.id AND d.erasure_request_id IS NOT NULL
+      AND GREATEST(d.created_at, d.due_at) <= to_timestamp($2::float8 / 1000000))
 ORDER BY o.id";
     let stale = now
         .checked_sub(STALE_DELETION_AGE)
@@ -86,6 +91,29 @@ ORDER BY o.id";
     let ids: Vec<uuid::Uuid> = sqlx::query_scalar(DUE)
         .bind(repo::micros(now))
         .bind(repo::micros(stale))
+        .fetch_all(tx.conn())
+        .await?;
+    tx.commit().await?;
+    Ok(ids.into_iter().map(OrganizationId::from_uuid).collect())
+}
+
+/// System scope: the organizations with an `object_deletions` row due on `clock` and not waiting
+/// for its next attempt after a failed one, in ID order (offers and onboarding spec §7.17).
+pub async fn organizations_with_due_deletions(
+    pool: &PgPool,
+    clock: &DueClock,
+) -> Result<Vec<OrganizationId>, DbError> {
+    const DUE: &str = "SELECT o.id FROM organizations o
+WHERE EXISTS (
+    SELECT 1 FROM object_deletions d
+    WHERE d.organization_id = o.id
+      AND d.due_at <= COALESCE(to_timestamp($1::float8 / 1000000), now())
+      AND (d.next_attempt_at IS NULL
+           OR d.next_attempt_at <= COALESCE(to_timestamp($1::float8 / 1000000), now())))
+ORDER BY o.id";
+    let mut tx = SystemTx::begin(pool).await?;
+    let ids: Vec<uuid::Uuid> = sqlx::query_scalar(DUE)
+        .bind(clock.bind())
         .fetch_all(tx.conn())
         .await?;
     tx.commit().await?;
@@ -236,8 +264,8 @@ async fn erase_batches(
     }
 }
 
-/// Step 4: enqueues the deletion job again for every erasure whose outbox rows are older than a
-/// day, so a lost job never leaves an object behind.
+/// Step 4: enqueues the deletion job again for every erasure whose outbox rows were written and
+/// due more than a day ago, so a lost job never leaves an object behind.
 async fn reenqueue_stale_deletions(
     erasure: &Erasure,
     scope: &TenantScope,
