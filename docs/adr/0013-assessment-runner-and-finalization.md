@@ -47,11 +47,13 @@ settings still match. Hold the fence through the guarded transaction. A
 planned drain still admits runner writes and scoring for started attempts.
 Refused staff issuance leaves submission, link version, deadline, delivery
 state, issuance audit, and queue unchanged. Before a closed deployment can
-enter the changing phase, the controller confirms that all previously
-admitted provider handoffs have completed or can no longer start. The
-[database runbook](../deployment/database.md) defines fleet accounting from
-before the final guard through the provider call and requires positive drain
-or termination evidence for each worker instance.
+enter the changing phase, the database transition requires committed
+validator evidence that all previously admitted provider handoffs have
+completed or can no longer start. This evidence binds the closed incident,
+gate and configuration revisions, and the complete worker inventory
+recorded at closure. The [database runbook](../deployment/database.md)
+defines how workers register and how the validator verifies drain or
+termination for each instance.
 
 Only capable workers consume assessment invitation work or dispatch pending
 `send_assessment` runs. A capable worker is enabled and has verified the

@@ -106,8 +106,15 @@ may hold an attempt lock while acquiring its task lock. After acquiring the
 locks, sample the live database clock
 (`clock_timestamp()`) and require it to be strictly before lease expiry.
 If the lease expires during the lock wait, leave both rows unchanged.
-The claim and expired-lease recovery operations
-apply their own locked eligibility checks. Keep SQL fixed, qualify objects,
+Every holder operation also requires a running task and its current active
+attempt. Renewal keeps that attempt active. Completion, failure, and
+deferral close the attempt and invalidate its lease in the same transaction
+as the task transition, even when failure schedules another attempt.
+Retain ended attempts as history. A delayed operation from an ended attempt
+leaves the task, result, and history unchanged. Initial claim applies its
+own locked eligibility checks. Reclaim requires an expired active attempt
+and remaining attempts, then closes the old attempt and installs the new
+active attempt with a new lease atomically. Keep SQL fixed, qualify objects,
 and use a fixed trusted search path in any owner-executed routine. Install
 routines and restrictive grants in the same transaction. Serving identities
 have no direct queue-table write privileges, including through alternate roles
@@ -371,17 +378,27 @@ under the shared maintenance fence before taking signing or tenant locks
 with matching signing settings.
 
 Before the controller invokes `configure_deployment` to begin changes,
-close admission and positively confirm that the previous serving fleet
-cannot still hand off an invitation. Inventory all worker instances that
-could have passed the final guard before closure, across replicas and
-deployment generations. A worker tracks an in-flight handoff from before
+close admission and establish that the previous serving fleet cannot still
+hand off an invitation. Require each instance to register its unique
+process identity in the protected fleet inventory before it can pass the
+final guard. Serialize registration, guard admission, and closure with
+the maintenance fence. Closure records the complete inventory of instances
+that could still have an admitted handoff, across replicas and deployment
+generations. Remove an instance from the live inventory only after its
+handoff path is disabled and all in-flight work has ended, or after
+verified termination. Each restart uses a new process identity. A worker tracks an in-flight handoff from before
 it enters the final guard until the provider call returns or the worker
 abandons the send with no remaining continuation that can invoke the provider.
 During shutdown, stop registering new handoffs before reporting the worker
-drained. Accept a drain acknowledgment from that exact instance for the
-current closure or positive confirmation that the instance has stopped and
-cannot resume. Treat missing instances, incomplete inventory, and uncertain
-shutdown as a failed drain. An expired lease, an empty database activity
+drained. The validator independently verifies drain acknowledgments from the exact
+instances in the snapshot or positive confirmation that an instance has
+stopped and cannot resume. It records the evidence in the protected gate
+schema in a committed transaction, bound to the closed incident, transition
+revision, configuration revision, and inventory snapshot. The operator
+cannot write or supply substitute evidence. Treat missing instances,
+incomplete inventory, and uncertain shutdown as a failed drain. Even an
+empty snapshot requires a committed validator record. An expired lease, an
+empty database activity
 view, or the absence of active provider calls does not establish quiescence.
 Repeat the check for the current closure after a controller restart. Keep the
 durable gate closed during deployment, including for any replacement worker.
@@ -391,13 +408,18 @@ The controller marks the revision stable under the same fence
 only after all changes complete and the intended deployment is observable.
 The operator uses `configure_deployment` with the expected closed transition
 revision, incident, current configuration revision, and requested phase
-transition. To begin changes for a planned drain, first acquire the
-exclusive fence, freshly check the planned incident and revisions, and use
-the system-scoped zero-started check across organizations described below.
-If any started attempt remains, leave the gate, revision, and evidence
-unchanged so the attempt can finish and planned abort stays available.
-Beginning changes advances the revision and invalidates current
-evidence. Completing changes requires the matching changing revision and
+transition. Before beginning changes for either closure mode, the routine
+acquires the exclusive fence, freshly checks the incident and revisions,
+and verifies committed validator evidence covering every instance in the
+bound inventory snapshot. For a planned drain it also uses the
+system-scoped zero-started check across organizations described below.
+Missing or mismatched drain evidence or a remaining started attempt in a
+planned drain leaves the phase, revision, and evidence unchanged. A
+remaining attempt can finish and planned abort stays available. Beginning
+changes advances the revision and invalidates current evidence. If a
+further configuration change is needed while the same gate remains
+continuously closed, the validator must bind its drain evidence to the
+new transition's current configuration revision before that transition. Completing changes requires the matching changing revision and
 marks it stable. Stale requests leave the record unchanged. In any
 transaction using both fences, take the maintenance fence first. Validation
 and release hold the shared registry lock through commit. The gate owner
