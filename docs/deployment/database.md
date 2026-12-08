@@ -147,14 +147,21 @@ approves and protects a baseline for the installation, authenticated database
 login, and provisioning revision before applying the grants and bindings.
 That baseline enumerates the exact routine signatures, queue-operation
 pairs, and organization scopes for enqueue, recovery, and any other scoped
-operation. Record fleet scope explicitly where approved. Publish the approved
-baseline with the provisioning revision; the installer and serving logins
-cannot derive or overwrite the baseline from the observed bindings or grants.
-Before accepting traffic or claiming work, API and worker startup compare
-the approved baseline with the effective grants and observed bindings from
-one committed view under the provisioning fence. Missing or unverifiable
-approval, a mismatched revision, or any missing, changed, or unexpected
-entry refuses readiness, including when the runner is disabled. An API-only
+operation. Record fleet scope explicitly where approved. An authenticated,
+rollback-protected provisioning authority outside the served database's
+recovery domain records the current approved revision and baseline digest
+for each installation and login. Database publication may mirror that
+approval. Only the provisioning authority can establish which approval is
+current, including after a revocation. The installer and serving logins
+cannot derive or overwrite approval from observed bindings or grants.
+Before accepting traffic or claiming work, API and worker startup obtain the
+current approval from that authority and compare its revision and digest
+with the local baseline and the effective grants and bindings from one
+committed view under the provisioning fence. A missing, stale, mismatched,
+or unverifiable approval, or any missing, changed, or unexpected entry,
+refuses readiness, including with the runner disabled. A restored database
+cannot make an older approval current. Restore readiness by reconciling
+the live grants and bindings with the current approved baseline. An API-only
 producer has only registration and enqueue for its bound queues. An ordinary
 worker has no assessment queue pairs. Maintenance-only cleanup never enters
 a serving login's allowed set.
@@ -1373,10 +1380,21 @@ timeline, and replay watermark. It must also identify the selected target
 database instance and the current recovery epoch, including the specific
 restore or promotion of that instance, and attest that this target durably
 contains the registered marker and guarded effects through the boundary.
-Under the recovery fence, resolve the database instance and recovery epoch
-about to serve from the independent authority and verify that the evidence
-matches them. Reject an authentic proof from another boundary, target, or prior
-restore or promotion, including one with the same lineage and replay position.
+Under the recovery fence, bind release to the current target instance,
+restore or promotion identity, and recovery epoch from the independent
+authority. Verify that identity on the actual live database connection used
+for release, and require the replay evidence to match. Authenticate the
+live instance through infrastructure evidence outside the restored database.
+A hostname, lineage, or identifier copied from a backup cannot establish
+this identity. Guarded dispatch and conflicting policy-write entry points
+verify the current release and the same identity on their actual database
+sessions before any guarded effect. Repeat the check on a new or
+reconnected session and whenever the release epoch changes. Never transfer
+a prior session's verification to a replacement connection. Missing,
+unverifiable, or mismatched identity or release evidence keeps the affected
+path closed. Reject an authentic proof from another boundary, target, or
+prior restore or promotion, including one with the same lineage and replay
+position.
 Compare the complete boundary set used for that decision with the set
 independently authenticated by the current authority. Missing, unexpected, or
 unverifiable records keep both paths fenced across restart.
