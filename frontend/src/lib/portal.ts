@@ -418,6 +418,11 @@ export function endErasedPortalSession(queryClient: QueryClient): void {
   announcePortalSessionChange();
 }
 
+/** The review was sent, but the portal cannot tell whether the API saved it. */
+export class ReviewSubmissionUnconfirmedError extends Error {
+  override readonly name = "ReviewSubmissionUnconfirmedError";
+}
+
 /** Files a review request only while the opening session still matches the current overview. */
 export async function requestReviewForShownCandidate(
   queryClient: QueryClient,
@@ -435,8 +440,22 @@ export async function requestReviewForShownCandidate(
   if (changed() || !isSamePortalCandidate(shown, current) || !isSessionForAddress(current, organizationSlug)) {
     return null;
   }
-  const request = await createReviewRequest(body, client);
-  return changed() ? null : request;
+  let request: PortalRequestEntry;
+  try {
+    request = await createReviewRequest(body, client);
+  } catch (error) {
+    if (isApiError(error) && error.status >= 400 && error.status < 500 && error.status !== 408) {
+      throw error;
+    }
+    throw new ReviewSubmissionUnconfirmedError("The review submission could not be confirmed", { cause: error });
+  }
+  if (changed()) {
+    return null;
+  }
+  if (typeof request?.id !== "string" || !request.id) {
+    throw new ReviewSubmissionUnconfirmedError("The review response did not include a request ID");
+  }
+  return request;
 }
 
 /**

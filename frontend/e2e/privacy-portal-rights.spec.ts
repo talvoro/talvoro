@@ -618,6 +618,52 @@ test.describe("Privacy portal rights", () => {
     });
   });
 
+  test("a review with a lost response asks the candidate to check the overview before retrying", async ({
+    app,
+    page,
+    account,
+  }) => {
+    test.setTimeout(180_000);
+    await useOwnClientAddress(page);
+    await signInToPortal(app, account);
+    const requestsUrl = apiUrl(app, "v1/portal/requests");
+    const message = "Please review how my application was handled.";
+    await page.getByTestId("privacy-review-new").click();
+    const field = page.getByTestId("field-review-message");
+    await field.fill(message);
+
+    // The API creates the review, but its response never reaches the browser.
+    app.monitor.expectFailedRequest(requestsUrl);
+    await page.route(requestsUrl, async (route) => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(201);
+      await route.abort("connectionclosed");
+    });
+    const lost = page.waitForEvent("requestfailed", (request) => request.url() === requestsUrl);
+    const submit = page.getByTestId("privacy-review-submit");
+    await submit.click();
+    await lost;
+
+    const notice = page.getByTestId("privacy-review-error");
+    await expect(notice).toContainText(app.t("privacy.review.unconfirmed"));
+    await expect(notice).not.toContainText(app.t("privacy.review.failed"));
+    await expect(field).toHaveValue(message);
+    await expect(submit).toBeEnabled();
+    await app.expectGlobalCriteria("privacy.review.title", {
+      apiRequests: [
+        apiUrl(app, "v1/portal/me"),
+        apiUrl(app, "v1/portal/links"),
+        apiUrl(app, "v1/portal/sessions"),
+        requestsUrl,
+      ],
+    });
+    await screenshot(page, "privacy-review-unconfirmed");
+
+    await page.getByTestId("privacy-review-unconfirmed-check").click();
+    const openRows = page.getByTestId("privacy-requests").getByRole("row").and(page.locator('[data-status="open"]'));
+    await expect(openRows).toHaveCount(1);
+  });
+
   test("a review draft is cleared when the session changes", async ({ app, page, account }) => {
     test.setTimeout(180_000);
     await useOwnClientAddress(page);

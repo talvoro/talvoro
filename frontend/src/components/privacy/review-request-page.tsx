@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { ParseKeys } from "i18next";
@@ -25,6 +25,7 @@ import {
   REVIEW_KINDS,
   REVIEW_MESSAGE_MAX,
   type ReviewKind,
+  ReviewSubmissionUnconfirmedError,
   requestReviewForShownCandidate,
 } from "@/lib/portal";
 import { serverFieldErrors } from "@/lib/server-errors";
@@ -160,6 +161,10 @@ function ReviewRequestForm({
       if (sessionEnded(error)) {
         return;
       }
+      if (error instanceof ReviewSubmissionUnconfirmedError) {
+        void queryClient.invalidateQueries({ queryKey: PORTAL_ME_QUERY_KEY, refetchType: "none" });
+        return;
+      }
       if (isApiError(error) && serverFieldErrors(error, ["message"] as const).length > 0) {
         form.setError("message", { type: "server", message: "privacy.review.validation.messageRequired" });
         form.setFocus("message");
@@ -167,10 +172,9 @@ function ReviewRequestForm({
     },
   });
   const { errors } = form.formState;
-  const generalError =
-    mutation.isError && !(isApiError(mutation.error) && mutation.error.status === 401) && !errors.message
-      ? t("privacy.review.failed")
-      : null;
+  const unconfirmed = mutation.error instanceof ReviewSubmissionUnconfirmedError;
+  const showGeneralError =
+    mutation.isError && !(isApiError(mutation.error) && mutation.error.status === 401) && !errors.message;
 
   return (
     <section
@@ -277,16 +281,27 @@ function ReviewRequestForm({
           )}
         </FieldShell>
         <div role="alert" aria-live="assertive">
-          {generalError ? (
+          {unconfirmed || showGeneralError ? (
             <p
               data-testid="privacy-review-error"
               className="text-destructive flex items-start gap-2 text-sm font-medium"
             >
               <CircleAlert size={16} strokeWidth={1.75} aria-hidden="true" className="mt-0.5 shrink-0" />
-              {generalError}
+              {unconfirmed ? t("privacy.review.unconfirmed") : t("privacy.review.failed")}
             </p>
           ) : null}
         </div>
+        {unconfirmed ? (
+          <Link
+            to="/privacy/$organizationSlug"
+            params={{ organizationSlug }}
+            data-testid="privacy-review-unconfirmed-check"
+            onClick={() => void queryClient.resetQueries({ queryKey: PORTAL_ME_QUERY_KEY })}
+            className="text-foreground focus-visible:ring-ring/50 w-fit rounded-sm text-sm font-medium underline underline-offset-4 outline-hidden focus-visible:ring-[3px]"
+          >
+            {t("privacy.receipt.back")}
+          </Link>
+        ) : null}
         <div className="flex justify-end">
           <Button type="submit" disabled={mutation.isPending} data-testid="privacy-review-submit">
             {mutation.isPending ? t("privacy.review.submitting") : t("privacy.review.submit")}

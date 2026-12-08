@@ -1489,6 +1489,7 @@
         "messageTooLong": "Shorten your message to 2,000 characters or fewer."
       },
       "failed": "We could not send your request. Try again.",
+      "unconfirmed": "We could not confirm whether your request was sent. Check your privacy overview for the request before you try again.",
       "submit": "Send request",
       "submitting": "Sending…"
     },

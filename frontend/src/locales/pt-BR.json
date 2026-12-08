@@ -1489,6 +1489,7 @@
         "messageTooLong": "Reduza a sua mensagem para no máximo 2.000 caracteres."
       },
       "failed": "Não foi possível enviar a sua solicitação. Tente de novo.",
+      "unconfirmed": "Não foi possível confirmar se a sua solicitação foi enviada. Verifique se ela aparece na visão geral de privacidade antes de tentar de novo.",
       "submit": "Enviar solicitação",
       "submitting": "Enviando…"
     },
