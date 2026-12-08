@@ -39,10 +39,19 @@ or without email, and share all return the same Problem Details
 `503 service-unavailable` with whole-second `Retry-After` and
 `Cache-Control: private, no-store` when runner issuance is disabled or unavailable.
 Check before tenant entity locks and leave submission, link version, deadline,
-delivery state, issuance audit, and queue unchanged. A stage-entry send takes
-its existing retry path without creating an issuance. A delivery already
-queued cannot make a provider call on a disabled instance.
+delivery state, issuance audit, and queue unchanged.
 
+Only capable workers consume assessment invitation work or dispatch pending
+`send_assessment` runs. A capable worker is enabled and has verified the
+protected layout and active signing settings. Filter or route both initial work
+and recovery to capable workers. If capability is lost before delivery claim
+or stage-entry issuance, leave the work durably pending without recording a
+delivery claim, charging an attempt, or scheduling ordinary failure retries.
+Check signing admission before making those changes. Preserve any earlier
+claim and its normal fenced recovery, including its original attempt charge.
+When no capable worker exists, hold just assessment work until one becomes
+available. Other stage automations keep their own consumers and retry behavior.
+Re-enabled workers resume through the normal guarded claim and run checks.
 
 Use a derived HMAC-SHA256 credential as in spec §7.5. Encode the submission UUID as 16 bytes and the link version and signing generation as fixed-width, big-endian integers. Authenticate all three fields in the `assessment-link` domain and encode the payload and MAC with unpadded base64url. The API and invitation worker require the same 32-byte `ASSESSMENT_LINK_KEY` and its generation. The token stays out of persisted records, queue payloads, logs, and exports.
 
@@ -146,10 +155,17 @@ act on the same incident and when an earlier close is replayed after reopening.
 
 In the READ COMMITTED reopening transaction, after acquiring the fence and checking
 the expected state, run a fixed deployment-only existence check for started
-submissions across every organization. Use a named operation in `ats-core` that establishes and verifies transaction-local
-system scope as in ADR 0003 before that fresh statement. Run with forced row-level
-security in effect, as a non-superuser without `BYPASSRLS`. Missing scope or a failed check prevents reopening. The check
-returns only a boolean, and starts stay fenced through commit. Cancellation stays
+submissions across every organization. Call the privileged routine through a
+named operation in `ats-core`. The routine itself rejects any transaction
+isolation level other than READ COMMITTED before changing the gate. Use a
+`VOLATILE` routine with separate statements for exclusive fence acquisition and
+the fresh gate and submission reads. For the fixed existence check, the routine
+establishes and verifies system scope itself as in ADR 0003, with the scope
+setting limited to the routine call and restored on exit. Run with forced
+row-level security in effect, as a non-superuser without `BYPASSRLS`. Missing
+scope, unverified post-fence visibility, or a failed check prevents reopening,
+including for direct operator calls. The check returns only a boolean, and
+starts stay fenced through commit. Cancellation stays
 tenant-scoped and counts only after commit. A rolled-back cancellation or opening
 leaves the gate closed. After a restart or an uncertain outcome, read the durable
 gate and incident before proceeding. Until the checks pass and the current gate
