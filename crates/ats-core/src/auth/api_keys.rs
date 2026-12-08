@@ -515,7 +515,7 @@ mod tests {
     /// a unit. Every other stored combination is outside it, in both editions.
     #[test]
     fn only_the_grants_of_section_5_5_are_supported() {
-        let unit = Some(BusinessUnitId::new());
+        let unit = BusinessUnitId::new();
         let supported = |role, business_unit_id| {
             StoredGrant {
                 role,
@@ -527,20 +527,24 @@ mod tests {
             supported(GrantRole::Admin, None),
             Some(ApiKeyGrant::OrganizationAdmin)
         );
-        assert_eq!(supported(GrantRole::Admin, unit), None);
+        assert_eq!(supported(GrantRole::Admin, Some(unit)), None);
         for role in BusinessUnitRole::ALL {
             let expected = issuable(role).then(|| ApiKeyGrant::BusinessUnit {
-                business_unit_id: unit.unwrap(),
+                business_unit_id: unit,
                 role,
             });
-            assert_eq!(supported(GrantRole::Unit(role), unit), expected, "{role:?}");
+            assert_eq!(
+                supported(GrantRole::Unit(role), Some(unit)),
+                expected,
+                "{role:?}"
+            );
             assert_eq!(supported(GrantRole::Unit(role), None), None, "{role:?}");
         }
         assert!(!issuable(BusinessUnitRole::ClientReviewer));
         for grant in [
             ApiKeyGrant::OrganizationAdmin,
             ApiKeyGrant::BusinessUnit {
-                business_unit_id: unit.unwrap(),
+                business_unit_id: unit,
                 role: BusinessUnitRole::Interviewer,
             },
         ] {
