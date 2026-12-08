@@ -1012,6 +1012,10 @@ Depends on: S1, ATS-004 S1, ATS-004 S2, ATS-001 S8a1, ATS-002 I1 (§11.4). Waits
     before handoff. Keep the object version or marker identical in the
     two destinations. Verify neither destination receives a destructive
     request and the obligation stays unresolved for reconciliation.
+    Change the configured storage namespace before admission while keeping
+    the same key and version or marker identifier. Verify the original source
+    authorization remains bound to its namespace, there is no admission or
+    destructive request for either destination, and the obligation stays open.
     Replace the object at the same destination before admission and,
     separately, at the provider boundary after the final metadata read.
     On every supported protected backend, verify the replacement survives
@@ -1052,6 +1056,17 @@ Depends on: S1, ATS-004 S1, ATS-004 S2, ATS-001 S8a1, ATS-002 I1 (§11.4). Waits
     with zero retry requests. After matching evidence and reconciliation,
     verify any eligible retry sends only after a new admission and a separate
     verified consumption outcome before handoff.
+    In separate cases, reconcile matching evidence of terminal failure and
+    reconcile removal of only one of two required versions or markers.
+    Restart the reconciler and verify that the first case retains the required
+    removal and the second retains the verified removal and the remaining work.
+    Verify that either eligible retry requires a fresh admission and verified
+    consumption, and that only durable removal evidence for all required
+    versions or markers completes the obligation.
+    With the scoped worker transaction still open after each refusal of
+    renewal, completion, failure, and deferral, verify that an authorized
+    connection locks the other organization's task and attempt without waiting.
+    Check that both rows are unchanged before the authorized operation proceeds.
     In separate cases roll back consumption and lose its commit response
     with both committed and rolled-back outcomes. Verify zero calls across
     dispatcher restart and that fenced reconciliation reads the actual

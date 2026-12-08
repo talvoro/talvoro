@@ -114,7 +114,10 @@ For tenant tasks, use the canonical organization stored with the task.
 When the operation has an organization scope, enforce it on the locked task
 before returning any payload, issuing a lease, or changing state. This applies
 to claim, expired-lease recovery, renewal, completion, failure, and deferral.
-Filter claim candidates by scope and recheck after locking. An absent binding
+Apply the authorized queue and organization predicates before taking any
+task row lock, including for an explicit task or attempt identifier. Recheck
+the locked task before locking its attempt or returning data. A refused
+out-of-scope operation takes neither row lock. An absent binding
 for a scoped operation denies access. Fleet access requires an explicit fleet
 binding. A lease proves attempt ownership only within the authorized scope. Assessment work also requires the assessment
 capability and gate checks for the operation. Deferral of an already held
@@ -1129,9 +1132,10 @@ authorizes deletion of that tenant's exact object for the registered
 reason. The optional request link does not itself grant authority. Both
 paths enforce current deletion policy and unresolved cutover restrictions.
 The originating disposition or independently verified recovery evidence
-must identify the immutable versions or delete markers that it authorizes
-for the obligation. A key or a listing of its current contents cannot
-establish that binding. When the authorized generations cannot be verified,
+must bind the organization, backend, storage authority, namespace, exact
+key, and every immutable version or delete marker authorized for the
+obligation. A key or a listing of its current contents cannot establish that
+binding. When the complete destination and generation cannot be verified,
 leave the obligation unresolved for domain recovery.
 
 For request-less intents, reconcile by source producer and reason while
@@ -1175,8 +1179,10 @@ destination, exact object version or delete marker, and a single dispatch
 attempt. Select that version or marker only from the obligation's verified
 authorization before admission. Resolve the destination from verified installation configuration.
 Its identity covers the backend, storage authority and namespace, including
-the bucket or filesystem root and tenant prefix, as applicable. Bind
-consumption to the same destination. Before consumption and again at
+the bucket or filesystem root and tenant prefix, as applicable. Compare
+the resolved destination with the source-authorized destination before
+creating the admission. If they differ, send no destructive request and
+leave the obligation unresolved. Bind consumption to the same destination. Before consumption and again at
 handoff, verify the effective destination of the provider request against
 the admission. Pin that destination through dispatch and reject any
 redirect or fallback that changes it. The destructive operation must address the admitted immutable version or
@@ -1238,6 +1244,15 @@ or destination leaves the admission unresolved. A client timeout, an empty local
 queue, a restarted dispatcher, or an expired work lease does not establish a
 terminal provider outcome. When authoritative evidence is unavailable, keep the
 admission unresolved and keep conflicting policy writes fenced.
+
+Record the terminal dispatch outcome separately from erasure completion.
+Under the policy fence, persist verified removal evidence for each required
+version or marker against its exact authorized destination and key. Retire
+the obligation only when every required removal has durable evidence.
+Terminal failure, no dispatch, and a partial set of verified removals leave
+the remaining work outstanding across restart and cutover. Any eligible retry
+for a remaining removal requires fresh policy authorization, admission, and
+verified consumption.
 
 Keep admissions, dispatch consumption, and pending restrictions in a
 protected schema outside the application grants on `public`. The owner
@@ -1672,10 +1687,11 @@ lease eligible for reclaim. For claim and reclaim separately, keep the
 scoped worker's transaction open while an authorized worker on a separate
 connection acquires the out-of-scope task and attempt locks without waiting.
 Verify unchanged out-of-scope rows before the authorized worker proceeds.
-For each holder operation, use an otherwise current
-lease with a login whose scope excludes the task's organization. Verify the
-task and attempt remain unchanged. Verify the corresponding in-scope operations
-succeed. Verify independently supplied worker scope or work identity is rejected. Verify permitted enqueue
+For renewal, completion, failure, and deferral, use an otherwise current
+lease with a login whose scope excludes the task's organization. Keep the
+refused transaction open and verify that an authorized worker on another
+connection acquires both rows without waiting. Verify both rows are unchanged
+before that worker proceeds and that the corresponding in-scope operation succeeds. Verify independently supplied worker scope or work identity is rejected. Verify permitted enqueue
 and claim deliver exactly the authorized organization and typed work identity
 to the handler, and inconsistent stored input cannot dispatch. Verify that an
 existing task's input and retention stay fixed
