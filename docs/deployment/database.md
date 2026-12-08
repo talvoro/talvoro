@@ -99,8 +99,11 @@ The routines may write only the fields their operations own. Set task input,
 queue identity, and retention on enqueue and keep them immutable during
 worker transitions. On every lease-bound mutation, atomically match the
 queue, task, current attempt and lease, and check with database time that
-the lease is still valid. First acquire the locks that serialize the task
-and current attempt. Then sample the live database clock
+the lease is still valid. Claim, expired-lease recovery, renewal, completion,
+failure, and deferral all lock the task row before locking or creating an
+attempt row. Keep both locks through the transaction. No protected operation
+may hold an attempt lock while acquiring its task lock. After acquiring the
+locks, sample the live database clock
 (`clock_timestamp()`) and require it to be strictly before lease expiry.
 If the lease expires during the lock wait, leave both rows unchanged.
 The claim and expired-lease recovery operations
@@ -365,9 +368,26 @@ and release. Staff issuance, stage-entry issuance, delivery claims and claim
 recovery, and the final delivery guard must each require open admission
 under the shared maintenance fence before taking signing or tenant locks
 (ADR 0013 A1). This check applies to a still-running or restarted process
-with matching signing settings. Drain already-admitted provider handoffs
-before changing the deployment. The provider call remains outside the
-database transaction. The controller marks the revision stable under the same fence
+with matching signing settings.
+
+Before the controller invokes `configure_deployment` to begin changes,
+close admission and positively confirm that the previous serving fleet
+cannot still hand off an invitation. Inventory all worker instances that
+could have passed the final guard before closure, across replicas and
+deployment generations. A worker tracks an in-flight handoff from before
+it enters the final guard until the provider call returns or the worker
+abandons the send with no remaining continuation that can invoke the provider.
+During shutdown, stop registering new handoffs before reporting the worker
+drained. Accept a drain acknowledgment from that exact instance for the
+current closure or positive confirmation that the instance has stopped and
+cannot resume. Treat missing instances, incomplete inventory, and uncertain
+shutdown as a failed drain. An expired lease, an empty database activity
+view, or the absence of active provider calls does not establish quiescence.
+Repeat the check for the current closure after a controller restart. Keep the
+durable gate closed during deployment, including for any replacement worker.
+The provider call remains outside the database transaction.
+
+The controller marks the revision stable under the same fence
 only after all changes complete and the intended deployment is observable.
 The operator uses `configure_deployment` with the expected closed transition
 revision, incident, current configuration revision, and requested phase
