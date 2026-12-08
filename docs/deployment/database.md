@@ -995,18 +995,42 @@ a restarted dispatcher, and an automatic storage-client retry cannot reuse
 that right. A prior read, an uncommitted admission and a version listing
 confer no dispatch authority.
 
-Under the same fence, a conflicting policy change must wait or return a
-retryable result while an admission is unresolved. It cannot report success
-or commit the conflicting change. Each admitted provider request is
+Under the same fence, an authorized conflicting policy change records a
+durable pending restriction when an earlier admission is unresolved.
+Commit that restriction before returning a retryable result. The policy
+change itself cannot commit or report success while the earlier request
+can still be dispatched. The pending restriction is bound to the tenant,
+the affected policy scope, and the authorized operation. Repeating that
+operation keeps the existing pending restriction. Every later admission
+checks pending restrictions in its fresh read under the fence. Resolving the
+earlier admission leaves the restriction in effect, including across
+restart and cutover. The owning domain operation applies the restriction,
+or explicitly resolves it after a fresh authorization and policy read
+under the fence. Record the disposition and retire the pending record in
+the same transaction as that decision. Each admitted provider request is
 single-use and has a bounded execution deadline. The durable admission
 survives connection loss, process restart and cutover. Resolve it only after
 the handoff has happened with a known disposition, or after trusted evidence
 proves the old dispatcher can no longer send and no destructive request is
 still queued for dispatch. A lost session, elapsed deadline or expired work
 lease alone proves neither. If the disposition is uncertain, surface the
-admission for reconciliation and keep the conflict fenced. The legacy worker
-may drain destructive calls only if it follows this contract. Otherwise
-keep its destructive storage access fenced as specified above.
+admission for reconciliation and keep the conflict fenced.
+
+Keep admissions, dispatch consumption, and pending restrictions in a
+protected schema outside the application grants on `public`. The owner
+is a dedicated NOLOGIN role with no membership or assumption path from
+ordinary serving identities. Fixed, separately authorized operations cover
+admission, consumption by the bound dispatcher, policy changes by the
+owning domain, and reconciliation by a dedicated identity that can verify
+the disposition. Bind every operation to the authenticated capability,
+organization, and exact work identity. Neither a dispatcher nor an ordinary
+serving login can resolve an uncertain admission. The installer and
+deployment validation check schema ownership, all effective direct and
+inherited privileges, role assumption, and each callable signature in
+both fresh installs and upgrades. Require the same protection before a
+legacy worker can drain destructive calls. A single-role owner deployment
+or other legacy fleet that cannot enforce it keeps destructive storage
+access fenced until the protected path takes over.
 
 A committed restriction that precedes admission prevents that request.
 A restriction pending behind one dispatch must be applied or reevaluated
@@ -1075,20 +1099,25 @@ each upgrade, verify that the retained owner can run migrations and grant
 the required column privilege, the migration ledger and tenant rows survive
 cutover, and the replacement runtime can perform tenant-scoped operations
 with forced row-level security. Confirm that an ordinary job queued before
-each cutover completes. In each source layout carry delayed tasks for
-two organizations in one tenant queue across cutover. Verify authorized
-eligibility recognizes each original delayed task and recovery creates
-no duplicate. At the due time claim those same tasks and verify that
-each runs only the authorized work in its own organization. Verify a
-well-formed delayed task whose identity resolves but lacks independent
-authority is quarantined and never claimed or used to regenerate work.
-Add an unproven duplicate of an authorized job and verify it cannot reuse
-the original dispatch evidence. After provisioning, restart the protected
+each cutover is reconciled. For every positive original-job preservation
+fixture, identify the source release and producer and name the records
+that release actually emits independently of the dispatch row for authority,
+original scheduling, and retry state. Exercise both source layouts with
+real producer output. Where that evidence exists, carry delayed tasks
+for two organizations in one tenant queue across cutover. Verify that
+recovery preserves the original IDs, creates no duplicate, and runs
+only the authorized work in each organization when due. Verify an
+unproven duplicate cannot reuse the original evidence. Where the source
+lacks that evidence, exercise quarantine and explicit retirement or
+separately authorized replacement. Assert that an unresolved row is
+never claimed or used as authority for replacement. This applies to the
+legacy per-organization retention and deletion sweep producers, which
+do not emit independent per-dispatch schedule or attempt history. After provisioning, restart the protected
 API and ordinary worker with the runner off and unresolved quarantine.
 Verify startup and direct fixed queue operations refuse admission until
 cutover completion commits. Interrupt replacement creation before commit
 and verify the disposition and enqueue roll back together. Verify recovery
-preserves both verified jobs and their schedules. In each source layout,
+preserves any independently verified originals and their schedules. In each source layout,
 enqueue `privacy.delete_objects` through the actual legacy erasure producer
 and let the legacy worker record a retry. Use only evidence the legacy
 deployment actually records. Exercise retirement without promotion of that
@@ -1114,11 +1143,16 @@ and backoff and that the restricted intent stays visible without dispatch.
 Verify both orders around provider handoff. If the policy change commits
 first, no destructive request can be sent. If admission commits first,
 terminate the fence-holding database session before handoff and verify the
-conflicting change remains uncommitted while the request could still be
-sent. Fence the old dispatcher and prove that it cannot send afterward,
-then reconcile the admission and commit the restriction. Verify zero
-destructive calls in that order, including from delayed work and after
-restart. Also verify that termination before admission commits gives no
+policy writer commits a pending restriction before returning a retryable
+result. Keep the policy change itself uncommitted while the request could
+still be sent. Fence the old dispatcher and prove that it cannot send
+afterward, then reconcile the admission. Before the policy writer retries,
+restart the consumer with due work and verify it sends zero destructive
+requests. Verify that a successful policy retry replaces the pending
+restriction atomically with the committed policy state. Check that ordinary
+serving identities cannot directly mutate or remove any protected admission,
+consumption, or restriction record, including through inherited grants or
+role assumption. Also verify that termination before admission commits gives no
 dispatch authority, and that an ambiguous provider result cannot permit
 an unauthorized retry.
 In each source layout reconcile
