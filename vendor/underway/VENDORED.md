@@ -1,6 +1,6 @@
 # Vendored: underway 0.2.0
 
-This directory is the published crates.io package of [Underway](https://github.com/maxcountryman/underway), unpacked as is, with one change. Its `LICENSE-MIT` and `LICENSE-APACHE` files are kept. The root `Cargo.toml` points Cargo at this copy through `[patch.crates-io]`; our crates still depend on `underway = "0.2"`.
+This directory is the published crates.io package of [Underway](https://github.com/maxcountryman/underway), with the changes listed below. Its `LICENSE-MIT` and `LICENSE-APACHE` files are kept. The root `Cargo.toml` points Cargo at this copy through `[patch.crates-io]`; our crates still depend on `underway = "0.2"`.
 
 | | |
 | :--- | :--- |
@@ -9,7 +9,7 @@ This directory is the published crates.io package of [Underway](https://github.c
 | SHA-256 of the `.crate` (matches the crates.io index `cksum`) | `23fb5ddbfb7aa972b046337c7392bd6c6f6571381bb57fb60632a1bd5573bb03` |
 | Upstream commit (`.cargo_vcs_info.json`) | `207999d3fd1d28bcf06b9222ef1659fa34cf4cef` |
 
-## The change
+## Local changes
 
 One line in `Cargo.toml`, in `[dependencies.sqlx]`:
 
@@ -18,7 +18,12 @@ One line in `Cargo.toml`, in `[dependencies.sqlx]`:
 +    "runtime-tokio",
 ```
 
-Nothing else differs from the tarball. The code is not formatted, linted, or edited, and this file is the only addition. The crate is excluded from the workspace, so `cargo fmt --all` and `cargo clippy --workspace` do not touch it.
+Two return type annotations make the borrow from `&self` explicit and resolve Rust's `mismatched_lifetime_syntaxes` warnings:
+
+- `src/queue.rs` returns `Cow<'_, str>` from `InProgressTask::lock_key`.
+- `src/scheduler.rs` returns `ZonedScheduleIterator<'_>` from `ZonedSchedule::iter`.
+
+These annotations preserve the existing lifetime inference. The crate is excluded from the workspace, so `cargo fmt --all` and `cargo clippy --workspace` do not check it as a workspace member.
 
 ## Why
 
@@ -30,4 +35,4 @@ Delete this directory and the `[patch.crates-io]` entry when an Underway release
 
 ## Updating
 
-Do not edit files here by hand. To move to a new version, unpack the new `.crate`, check its SHA-256 against the crates.io index, apply only the change above, and update the table.
+Do not edit files here by hand. To move to a new version, unpack the new `.crate`, check its SHA-256 against the crates.io index, reapply the changes above if the new release still needs them, and update the table and change list.
