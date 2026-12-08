@@ -30,6 +30,8 @@ use uuid::Uuid;
 
 /// The migration under test.
 const SCHEDULED_DELETIONS: i64 = 20261213000000;
+/// The migration that keeps one row per erasure request and object.
+const REQUEST_IDENTITY: i64 = 20261216000000;
 const T0: &str = "2026-03-02T09:00:00Z";
 
 fn t0() -> Timestamp {
@@ -142,15 +144,13 @@ fn intent(key: &ObjectKey, reason: DeletionReason, due: Due) -> NewDeletion<'_> 
     }
 }
 
-#[tokio::test]
-async fn the_migration_keeps_existing_rows_as_erasure_intents_due_when_written() {
-    let test_db = TestDatabase::create().await;
-    let pool = db::connect(&test_db.settings()).await.unwrap();
+/// Runs every migration before `version`.
+async fn migrated_before(pool: &PgPool, version: i64) {
     let before = Migrator {
         migrations: Cow::Owned(
             MIGRATOR
                 .iter()
-                .filter(|migration| migration.version < SCHEDULED_DELETIONS)
+                .filter(|migration| migration.version < version)
                 .cloned()
                 .collect(),
         ),
@@ -158,7 +158,66 @@ async fn the_migration_keeps_existing_rows_as_erasure_intents_due_when_written()
         locking: true,
         no_tx: false,
     };
-    before.run(&pool).await.unwrap();
+    before.run(pool).await.unwrap();
+}
+
+/// Writes a row with plain SQL in system scope, as a database before the migration under test
+/// holds it.
+async fn legacy_row(
+    pool: &PgPool,
+    org: OrganizationId,
+    request: Option<Uuid>,
+    object: &ObjectKey,
+    due: Timestamp,
+) {
+    let mut tx = system(pool).await;
+    sqlx::query(
+        "INSERT INTO object_deletions (id, organization_id, erasure_request_id, object_key,
+             reason, created_at, due_at)
+         VALUES ($1, $2, $3, $4, $5, to_timestamp($6::float8 / 1e6),
+             to_timestamp($6::float8 / 1e6))",
+    )
+    .bind(Uuid::new_v4())
+    .bind(org.as_uuid())
+    .bind(request)
+    .bind(object.as_str())
+    .bind(if request.is_some() {
+        "erasure"
+    } else {
+        "superseded"
+    })
+    .bind(due.as_microsecond())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// Every row of `org`: its key, due time and erasure request, oldest first.
+async fn intents_of(
+    pool: &PgPool,
+    org: OrganizationId,
+) -> BTreeSet<(String, Timestamp, Option<Uuid>)> {
+    let mut tx = system(pool).await;
+    let rows: Vec<(String, i64, Option<Uuid>)> = sqlx::query_as(
+        "SELECT object_key, (extract(epoch FROM due_at) * 1000000)::bigint, erasure_request_id
+         FROM object_deletions WHERE organization_id = $1",
+    )
+    .bind(org.as_uuid())
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    rows.into_iter()
+        .map(|(key, at, request)| (key, Timestamp::from_microsecond(at).unwrap(), request))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_migration_keeps_existing_rows_as_erasure_intents_due_when_written() {
+    let test_db = TestDatabase::create().await;
+    let pool = db::connect(&test_db.settings()).await.unwrap();
+    migrated_before(&pool, SCHEDULED_DELETIONS).await;
     let (org, _) = testing::create_organization(&pool, "before-migration").await;
     let request = erasure_request(&pool, org, "before-migration").await;
     let object = key(org);
@@ -253,6 +312,93 @@ async fn intents_of_one_key_coexist_by_due_time_and_repeat_as_no_ops() {
     assert!(invalid.is_err());
     let reasons: BTreeSet<&str> = DeletionReason::ALL.iter().map(|r| r.as_str()).collect();
     assert_eq!(reasons.len(), 5);
+}
+
+#[tokio::test]
+async fn the_upgrade_keeps_every_legacy_row_and_each_request_keeps_its_own() {
+    let test_db = TestDatabase::create().await;
+    let pool = db::connect(&test_db.settings()).await.unwrap();
+    migrated_before(&pool, REQUEST_IDENTITY).await;
+    let (org, _) = testing::create_organization(&pool, "legacy-rows").await;
+    let first = erasure_request(&pool, org, "legacy-first").await;
+    let second = erasure_request(&pool, org, "legacy-second").await;
+    let (shared, twice) = (key(org), key(org));
+    // Two requests queued one object; one request queued another object at two due times; a
+    // standalone intent deletes the shared object later.
+    legacy_row(&pool, org, Some(first), &shared, minutes(0)).await;
+    legacy_row(&pool, org, Some(second), &shared, minutes(1)).await;
+    legacy_row(&pool, org, Some(first), &twice, minutes(2)).await;
+    legacy_row(&pool, org, Some(first), &twice, minutes(3)).await;
+    legacy_row(&pool, org, None, &shared, minutes(30)).await;
+
+    db::migrate(&pool).await.unwrap();
+
+    // Every intent stays with its key and due time. A request keeps its earliest row of an
+    // object; its later row of the same object stays as a standalone intent.
+    let shared_key = || shared.as_str().to_owned();
+    let twice_key = || twice.as_str().to_owned();
+    assert_eq!(
+        intents_of(&pool, org).await,
+        BTreeSet::from([
+            (shared_key(), minutes(0), Some(first)),
+            (shared_key(), minutes(1), Some(second)),
+            (twice_key(), minutes(2), Some(first)),
+            (twice_key(), minutes(3), None),
+            (shared_key(), minutes(30), None),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn two_requests_keep_their_own_row_of_one_object_due_at_one_time() {
+    let (_db, pool) = migrated().await;
+    let (org, _) = testing::create_organization(&pool, "two-requests").await;
+    let first = erasure_request(&pool, org, "two-requests-first").await;
+    let second = erasure_request(&pool, org, "two-requests-second").await;
+    let shared = key(org);
+    // Both erasures queue the object at once, in one sweep, so at one time; each repeats.
+    for request in [first, second, first, second] {
+        let mut deletion = intent(&shared, DeletionReason::Erasure, Due::AtOnce);
+        deletion.erasure_request_id = Some(request);
+        schedule(&pool, org, deletion).await.unwrap();
+    }
+    // A standalone intent of the same key and time is its own row, and repeats as a no-op.
+    for _ in 0..2 {
+        schedule(
+            &pool,
+            org,
+            intent(&shared, DeletionReason::Superseded, Due::At(t0())),
+        )
+        .await
+        .unwrap();
+    }
+    let shared_key = || shared.as_str().to_owned();
+    assert_eq!(
+        intents_of(&pool, org).await,
+        BTreeSet::from([
+            (shared_key(), t0(), Some(first)),
+            (shared_key(), t0(), Some(second)),
+            (shared_key(), t0(), None),
+        ])
+    );
+
+    // Each request's job finds and deletes its own row.
+    let root = tempfile::tempdir().unwrap();
+    let store = local_store(root.path());
+    for request in [first, second] {
+        let input = DeleteObjects {
+            organization_id: org.as_uuid(),
+            erasure_request_id: request,
+        };
+        assert_eq!(
+            jobs::delete_objects(&pool, Some(store.as_ref()), input).await,
+            Ok(1)
+        );
+    }
+    assert_eq!(
+        intents_of(&pool, org).await,
+        BTreeSet::from([(shared_key(), t0(), None)])
+    );
 }
 
 #[tokio::test]

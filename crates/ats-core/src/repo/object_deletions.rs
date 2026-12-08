@@ -144,19 +144,38 @@ impl From<ScheduleError> for DbError {
     }
 }
 
-/// Queues `deletion` in `tx`, written at `now`. Queuing an intent of the same key and due time
-/// again keeps one row. A key outside the transaction's organization is refused.
+/// Queues `deletion` in `tx`, written at `now`. Queuing it again keeps one row: an erasure's
+/// intent is one per request and key, so two requests that queue one object each keep their own
+/// row; a standalone intent is one per key and due time. A key outside the transaction's
+/// organization is refused.
 pub async fn schedule(
     tx: &mut TenantTx,
     deletion: &NewDeletion<'_>,
     now: Timestamp,
 ) -> Result<(), ScheduleError> {
-    const INSERT: &str = "INSERT INTO object_deletions
+    macro_rules! insert {
+        ($conflict:literal) => {
+            concat!(
+                "INSERT INTO object_deletions
     (id, organization_id, erasure_request_id, object_key, reason, created_at, due_at)
 VALUES ($2, $1, $3, $4, $5, to_timestamp($6::float8 / 1000000),
     CASE WHEN $7::float8 IS NULL THEN LEAST(to_timestamp($6::float8 / 1000000), now())
          ELSE to_timestamp($7::float8 / 1000000) END)
-ON CONFLICT (organization_id, object_key, due_at) DO NOTHING";
+ON CONFLICT ",
+                $conflict,
+                " DO NOTHING"
+            )
+        };
+    }
+    const OF_REQUEST: &str = insert!(
+        "(organization_id, erasure_request_id, object_key) WHERE erasure_request_id IS NOT NULL"
+    );
+    const STANDALONE: &str =
+        insert!("(organization_id, object_key, due_at) WHERE erasure_request_id IS NULL");
+    let sql = match deletion.erasure_request_id {
+        Some(_) => OF_REQUEST,
+        None => STANDALONE,
+    };
     let organization = tx.organization_id().as_uuid();
     if !deletion.object_key.belongs_to(organization) {
         return Err(ScheduleError::ForeignKey);
@@ -165,8 +184,8 @@ ON CONFLICT (organization_id, object_key, due_at) DO NOTHING";
         Due::AtOnce => None,
         Due::At(at) => Some(micros(at)),
     };
-    record_query(INSERT);
-    sqlx::query(INSERT)
+    record_query(sql);
+    sqlx::query(sql)
         .bind(organization)
         .bind(Uuid::new_v4())
         .bind(deletion.erasure_request_id)
@@ -246,6 +265,44 @@ LIMIT $3";
         .fetch_all(tx.conn())
         .await?;
     pending_rows(rows)
+}
+
+/// Which reader claims a row, and so which rows it may claim.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Claimant<'a> {
+    /// The due runner: a row due on this clock whose next attempt, if any, is due too ([`due`]).
+    DueRun(&'a DueClock),
+    /// An erasure's job: a row due on the database clock ([`pending`]).
+    ErasureJob,
+}
+
+/// Claims the row `id` for this transaction, so it is the row's only deleter until it ends, and
+/// re-reads it. `None` when the row is gone (another deleter finished it), is held by another
+/// transaction, or is no longer one `claimant` may claim. The caller deletes the object while it
+/// holds the claim, then deletes the row or records the failure in the same transaction.
+pub(crate) async fn claim(
+    tx: &mut TenantTx,
+    id: Uuid,
+    claimant: Claimant<'_>,
+) -> Result<Option<PendingDeletion>, DbError> {
+    const CLAIM: &str = "SELECT id, object_key, attempts FROM object_deletions
+WHERE /*tenant*/organization_id = $1 AND id = $2
+  AND due_at <= COALESCE(to_timestamp($3::float8 / 1000000), now())
+  AND (NOT $4 OR next_attempt_at IS NULL
+       OR next_attempt_at <= COALESCE(to_timestamp($3::float8 / 1000000), now()))
+FOR UPDATE SKIP LOCKED";
+    let (clock, waits_for_retry) = match claimant {
+        Claimant::DueRun(clock) => (clock.bind(), true),
+        Claimant::ErasureJob => (None, false),
+    };
+    let rows: Vec<(Uuid, String, i32)> = sqlx::query_as(&tenant_sql(CLAIM))
+        .bind(tx.organization_id().as_uuid())
+        .bind(id)
+        .bind(clock)
+        .bind(waits_for_retry)
+        .fetch_all(tx.conn())
+        .await?;
+    Ok(pending_rows(rows)?.pop())
 }
 
 /// Records a failed attempt to delete `deletion`'s object: one more attempt, and the next one
