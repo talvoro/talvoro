@@ -148,11 +148,12 @@ Create or replace registry routines and apply their restrictive grants in the sa
 transaction. No committed definition may grant rotation to a runtime role.
 
 Apply the same schema and ownership restrictions to the assessment maintenance gate.
-The runtime identities can execute only the fixed gate routine that acquires the
+Every runtime identity can execute the fixed gate routine that acquires the
 transaction's shared fence and then reads the committed gate state, incident
 identifier, and transition revision. With an advisory fence, use separate SQL
 statements at READ COMMITTED and verify that the routine takes a fresh snapshot
-for the read. Require equivalent post-acquisition visibility for any other locking
+for the read. Only runtime identities recorded as delivery workers also receive
+the two fixed fleet admission routines below. Require equivalent post-acquisition visibility for any other locking
 design. Apply the same visibility rule to operator transitions under the exclusive
 fence. If a fresh read cannot be established, keep the operation paused. Runtime
 identities have no direct access to gate tables or transition routines. Grant transition execution only to the deployment
@@ -183,7 +184,9 @@ connected to the target database. Set the following `psql` variables to that
 installation's role names using `--set=name=value` and run the bootstrap with
 `--set=ON_ERROR_STOP=1`. The SQL interpolates the role names as quoted identifiers.
 For distinct API and worker logins, repeat the runtime grants and revokes for
-each login and include each in the recorded runtime role array. Provision the operator and validator credentials separately outside this
+each login and include each in the recorded runtime role array. Record the
+subset that runs invitation delivery as delivery worker roles. This example
+uses one combined API and worker login. Provision the operator and validator credentials separately outside this
 script. Give only the deployment validator service the validator credential.
 
 ```text
@@ -247,11 +250,14 @@ CREATE TABLE assessment_installation.binding (
     gate_owner name NOT NULL,
     operator_role name NOT NULL,
     validator_role name NOT NULL,
-    runtime_roles name[] NOT NULL CHECK (cardinality(runtime_roles) > 0)
+    runtime_roles name[] NOT NULL CHECK (cardinality(runtime_roles) > 0),
+    delivery_worker_roles name[] NOT NULL
+        CHECK (delivery_worker_roles <@ runtime_roles)
 );
 INSERT INTO assessment_installation.binding
 VALUES (true, 'protected_roles', :'migration_role', :'registry_owner',
-        :'gate_owner', :'operator_role', :'validator_role', ARRAY[:'runtime_role'::name]);
+        :'gate_owner', :'operator_role', :'validator_role',
+        ARRAY[:'runtime_role'::name], ARRAY[:'runtime_role'::name]);
 REVOKE ALL ON SCHEMA assessment_installation
     FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
 REVOKE ALL ON TABLE assessment_installation.binding
@@ -276,7 +282,9 @@ Run `ats-api provision-assessment` as the recorded migration login, with
 database-local transaction lock, reads the singleton from the fixed
 `assessment_installation.binding` table, and verifies the table and schema
 ownership and effective privileges. It verifies that each recorded role
-exists, the roles are distinct, the migration identity matches
+exists, the privileged and runtime roles are distinct, the delivery worker
+roles are a nonempty subset of the runtime roles for an enabled deployment,
+the migration identity matches
 `session_user`, and the schema owners match the record. Missing or
 inconsistent bindings fail before it changes any protected objects. Use
 fixed SQL for object names and PostgreSQL `format('%I', role_name)` for
@@ -316,6 +324,15 @@ REVOKE ALL ON ALL ROUTINES IN SCHEMA assessment_gate
     FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.lock_and_read()
     TO :"runtime_role", :"operator_role";
+-- In this example the runtime login also runs invitation delivery.
+GRANT EXECUTE ON FUNCTION assessment_gate.register_delivery_worker()
+    TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.admit_delivery_worker(uuid)
+    TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.read_delivery_drain(bigint, uuid, bigint)
+    TO :"validator_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.record_delivery_drain(bigint, uuid, bigint, uuid, uuid[])
+    TO :"validator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.transition(text, bigint, uuid, text)
     TO :"operator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.configure_deployment(bigint, uuid, bigint, text)
@@ -379,29 +396,65 @@ with matching signing settings.
 
 Before the controller invokes `configure_deployment` to begin changes,
 close admission and establish that the previous serving fleet cannot still
-hand off an invitation. Require each instance to register its unique
-process identity in the protected fleet inventory before it can pass the
-final guard. Serialize registration, guard admission, and closure with
-the maintenance fence. Closure records the complete inventory of instances
-that could still have an admitted handoff, across replicas and deployment
-generations. Remove an instance from the live inventory only after its
-handoff path is disabled and all in-flight work has ended, or after
-verified termination. Each restart uses a new process identity. A worker tracks an in-flight handoff from before
-it enters the final guard until the provider call returns or the worker
-abandons the send with no remaining continuation that can invoke the provider.
-During shutdown, stop registering new handoffs before reporting the worker
-drained. The validator independently verifies drain acknowledgments from the exact
-instances in the snapshot or positive confirmation that an instance has
-stopped and cannot resume. It records the evidence in the protected gate
-schema in a committed transaction, bound to the closed incident, transition
-revision, configuration revision, and inventory snapshot. The operator
-cannot write or supply substitute evidence. Treat missing instances,
-incomplete inventory, and uncertain shutdown as a failed drain. Even an
-empty snapshot requires a committed validator record. An expired lease, an
-empty database activity
-view, or the absence of active provider calls does not establish quiescence.
-Repeat the check for the current closure after a controller restart. Keep the
-durable gate closed during deployment, including for any replacement worker.
+hand off an invitation. A delivery worker calls `register_delivery_worker()` once per process and
+commits the registration before its first final guard. Under the shared
+maintenance fence the routine requires open admission and checks that
+`session_user` is a recorded delivery worker role. It creates a unique
+database-issued registration ID and an independent unguessable handle
+bound to that login. Store the current top-level transaction ID with the
+registration and refuse admission from that transaction. The worker keeps the handle in process memory and
+never shares or logs it. The protected inventory and the validator's
+snapshot expose the registration ID without the handle.
+
+The worker calls `admit_delivery_worker(handle)` in the final guard
+transaction before signing and tenant locks. The routine takes the shared
+fence, freshly checks open admission, and requires a committed live
+registration bound to the caller's login and handle. Hold the fence through
+the final guard commit. The routine grants no tenant access or authority to
+change the gate. A worker tracks each in-flight handoff from before entering
+the guard until the provider call returns or the worker abandons the send
+with no continuation that can invoke the provider. The worker disables
+new handoffs before reporting drain and never reuses a drained registration.
+Restarts register again. Closure takes the exclusive fence and freezes a
+snapshot of all live registrations across replicas and deployment generations.
+Any instance admitted before closure is included. Keep registrations in the
+inventory until the database can retire them based on committed drain
+evidence. Preserve the closed snapshot through subsequent configuration
+revisions while the gate stays continuously closed.
+
+The validator calls `read_delivery_drain(gate_revision, incident,
+configuration_revision)` under the shared fence to read the exact closed
+snapshot ID and its registration IDs. The validator independently verifies
+drain or irreversible termination for each registration through the
+deployment supervisor. Require authenticated per-process evidence bound to
+the registration and the closed snapshot. A drain acknowledgment confirms
+that the registration is permanently disabled on that process, even if a
+planned abort later lets that process start using a fresh registration.
+The supervisor binds registration
+IDs to authenticated process instances and deployment generations. Use
+that binding to verify the sender of each drain acknowledgment, even when
+workers share a database login. A reported process ID or an acknowledgment
+from another instance cannot establish drain. An expired lease, an empty
+database activity view, or the absence of active provider calls cannot
+establish quiescence.
+
+The validator calls `record_delivery_drain(gate_revision, incident,
+configuration_revision, snapshot_id, verified_registration_ids)` after
+those checks. Under the exclusive fence this fixed routine freshly checks
+the closed incident, revisions, and snapshot, and requires the verified set
+to equal the snapshot exactly, with no missing, unknown, null, or duplicate
+IDs. It records the result with the database's top-level transaction ID.
+Even an empty snapshot requires an explicit record. The operator and runtime
+cannot write or supply evidence. The phase-entry routine accepts a
+matching record visible from an earlier committed transaction and rejects
+one stamped with its own transaction ID. It retires covered live
+registrations in the phase change transaction so old handles cannot admit
+work after reopening. Repeat evidence checks after controller restart.
+Keep the durable gate closed during deployment, including for replacement
+workers. A planned abort before phase entry preserves in-flight attempts.
+An instance that already stopped accepting handoffs stays stopped and must
+register afresh before serving again. The validator can verify that the
+old registration is permanently disabled when a later closure includes it.
 The provider call remains outside the database transaction.
 
 The controller marks the revision stable under the same fence
@@ -640,11 +693,16 @@ database read.
 After fresh setup and each upgrade, compare effective privileges with an allowlist for
 every deployed API and worker identity. Enumerate the registry and gate schemas' routines by
 qualified name and full argument signature, including overloads and procedures. Resolve
-effective privileges through direct, inherited, assumable, and PUBLIC grants. The fixed
-lock-and-read signature in each schema is the only routine any runtime identity
-may execute there. Verify schema usage, deny direct table access and object creation,
-and deny inheritance or assumption of the owner and maintenance roles. Check that
-only the designated operator can rotate the registry or transition the gate. An additional callable signature or any other failed check keeps all
+effective privileges through direct, inherited, assumable, and PUBLIC grants. The registry allowlist
+permits runtime execution only of its fixed lock-and-read signature. The gate
+allowlist permits that gate's lock-and-read for runtime logins and the two
+fleet routines only for recorded delivery worker logins. Only the validator
+may read the closed drain snapshot and record evidence through the fixed
+drain signatures or invoke the validation routines. Only the operator may
+invoke transition, deployment configuration, signing rotation through the
+gate, and release confirmation. Verify schema usage, deny direct protected
+table access and object creation for those logins, and deny inheritance or
+assumption of privileged roles by runtime identities. An additional callable signature or any other failed check keeps all
 entry points paused. To enable the runner on a single-role installation, first configure
 separate runtime, registry owner, and maintenance roles.
 

@@ -52,8 +52,10 @@ validator evidence that all previously admitted provider handoffs have
 completed or can no longer start. This evidence binds the closed incident,
 gate and configuration revisions, and the complete worker inventory
 recorded at closure. The [database runbook](../deployment/database.md)
-defines how workers register and how the validator verifies drain or
-termination for each instance.
+defines the worker-only registration and admission routines and the
+validator-only snapshot read and evidence write routines. It binds drain or
+termination evidence to an authenticated process instance and its registration
+in the closed snapshot.
 
 Only capable workers consume assessment invitation work or dispatch pending
 `send_assessment` runs. A capable worker is enabled and has verified the
@@ -161,7 +163,12 @@ An authorized staff member can issue a fresh invitation. Recovery never scores
 partial answers from the incident.
 
 Store the gate in a protected non-public schema, outside runtime bulk grants.
-Runtime identities may execute only its fixed shared-lock-and-read routine.
+Runtime identities may execute its fixed shared-lock-and-read routine.
+Only configured invitation delivery worker identities may also execute the
+fixed fleet registration and admission routines. The validator alone can
+read the closed fleet snapshot and record drain evidence through the dedicated
+routines. Runtime, validator, and operator identities have no direct gate
+table access.
 Every gate decision reads the committed state, incident identifier, and transition
 revision after obtaining the required fence. With an advisory fence, use READ
 COMMITTED and acquire the fence and read the gate in separate SQL statements. A
