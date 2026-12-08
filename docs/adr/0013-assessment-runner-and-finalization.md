@@ -153,19 +153,26 @@ Only the database deployment maintenance role can execute gate transitions.
 Tenant roles, sessions, and API keys grant no maintenance authority.
 Planned abort matches the planned-drain state, revision, and incident under
 the exclusive fence. It reopens starts even with active attempts and preserves
-those attempts and their deadlines. It cannot open an emergency incident.
+those attempts and their deadlines. It applies only before deployment changes
+begin and cannot open an emergency incident. Planned resume matches the
+planned-drain state after a completed drain and upgrade. It requires current
+deployment validation and the same fresh zero-started check as emergency
+reopen.
 Emergency reopen matches the emergency-closed state, revision, and incident
 under the same fence. It requires completed cancellation, a successful and
 unexpired deployment validation record for the exact incident and revision,
 and the fresh zero-started check below. The transition verifies and consumes
-the protected record in its own transaction. The database runbook defines
-the validation lifecycle and operator grants. Each close or open request names the
+the protected record in its own transaction. The separate deployment validator
+records the result, bound to the closed incident, transition revision, active
+signing generation, and stable deployment configuration revision checked.
+Each run completes once and expires from probe start. The database runbook
+defines the validation lifecycle and grants. Each close or open request names the
 expected gate state and transition revision and its incident identifier. Persist the
 last incident across reopening and advance the revision on each committed transition.
 A duplicate or stale request cannot change the gate. This applies when two controllers
 act on the same incident and when an earlier close is replayed after reopening.
 
-Only in the READ COMMITTED emergency-reopen transaction, after acquiring the fence and checking
+In the READ COMMITTED planned-resume or emergency-reopen transaction, after acquiring the fence and checking
 the expected state, run a fixed deployment-only existence check for started
 submissions across every organization. Call the privileged routine through a
 named operation in `ats-core`. The routine itself rejects any transaction

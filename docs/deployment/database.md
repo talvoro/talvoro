@@ -95,10 +95,14 @@ and the Underway migration ledger with the migration login.
 ```sql
 GRANT USAGE ON SCHEMA underway TO talvoro_api;
 GRANT INSERT ON underway.task_queue TO talvoro_api;
-GRANT SELECT, INSERT, UPDATE, DELETE
+GRANT SELECT, INSERT, UPDATE
     ON underway.task, underway.task_schedule TO talvoro_api;
 GRANT SELECT, INSERT, UPDATE ON underway.task_attempt TO talvoro_api;
 ```
+
+Check effective privileges and remove any direct, inherited, or default queue
+`DELETE` grants on serving identities. Run optional task cleanup and schedule
+removal through a separately authorized maintenance identity.
 
 Run the API and the workers as `talvoro_api`, and let only the owner migrate:
 
@@ -141,8 +145,8 @@ write each follow this order.
 
 #### Provision the protected roles
 
-The production layout adds two non-login schema owners and an operator login
-to the application owner and runtime login above.
+The production layout adds two non-login schema owners, an operator login,
+and a separate validator login to the application owner and runtime login above.
 Select the layout in the deployment procedure. For a tenant-schema-only
 installation, run `ats-api migrate` without provisioning protected roles.
 For a protected installation, bootstrap the target database, run
@@ -160,13 +164,14 @@ connected to the target database. Set the following `psql` variables to that
 installation's role names using `--set=name=value` and run the bootstrap with
 `--set=ON_ERROR_STOP=1`. The SQL interpolates the role names as quoted identifiers.
 For distinct API and worker logins, repeat the runtime grants and revokes for
-each login and include each in the recorded runtime role array. Provision the operator credential outside
-this script.
+each login and include each in the recorded runtime role array. Provision the operator and validator credentials separately outside this
+script. Give only the deployment validator service the validator credential.
 
 ```text
 registry_owner   talvoro_assessment_registry_owner
 gate_owner       talvoro_assessment_gate_owner
 operator_role    talvoro_assessment_operator
+validator_role   talvoro_assessment_validator
 migration_role   talvoro_owner
 runtime_role     talvoro_api
 ```
@@ -184,12 +189,17 @@ CREATE ROLE :"gate_owner" NOLOGIN NOINHERIT
 CREATE ROLE :"operator_role" LOGIN NOINHERIT
     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
 
+CREATE ROLE :"validator_role" LOGIN NOINHERIT
+    NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+
 CREATE SCHEMA assessment_registry AUTHORIZATION :"registry_owner";
 CREATE SCHEMA assessment_gate AUTHORIZATION :"gate_owner";
 REVOKE ALL ON SCHEMA assessment_registry, assessment_gate
-    FROM PUBLIC, :"runtime_role", :"operator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
 GRANT USAGE ON SCHEMA assessment_registry, assessment_gate
     TO :"runtime_role", :"operator_role";
+GRANT USAGE ON SCHEMA assessment_gate TO :"validator_role";
+GRANT USAGE ON SCHEMA assessment_registry TO :"gate_owner";
 
 -- New routines otherwise grant EXECUTE to PUBLIC. Revoke the global defaults
 -- within this database for each actual creator.
@@ -202,9 +212,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE :"gate_owner"
 GRANT :"registry_owner", :"gate_owner"
     TO :"migration_role" WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
 REVOKE :"registry_owner", :"gate_owner",
-    :"operator_role", :"migration_role" FROM :"runtime_role";
-REVOKE :"registry_owner", :"gate_owner",
+    :"operator_role", :"validator_role", :"migration_role" FROM :"runtime_role";
+REVOKE :"registry_owner", :"gate_owner", :"validator_role",
     :"migration_role" FROM :"operator_role";
+REVOKE :"registry_owner", :"gate_owner", :"operator_role",
+    :"migration_role" FROM :"validator_role";
 
 CREATE SCHEMA assessment_installation AUTHORIZATION :"migration_role";
 SET LOCAL ROLE :"migration_role";
@@ -215,15 +227,16 @@ CREATE TABLE assessment_installation.binding (
     registry_owner name NOT NULL,
     gate_owner name NOT NULL,
     operator_role name NOT NULL,
+    validator_role name NOT NULL,
     runtime_roles name[] NOT NULL CHECK (cardinality(runtime_roles) > 0)
 );
 INSERT INTO assessment_installation.binding
 VALUES (true, 'protected_roles', :'migration_role', :'registry_owner',
-        :'gate_owner', :'operator_role', ARRAY[:'runtime_role'::name]);
+        :'gate_owner', :'operator_role', :'validator_role', ARRAY[:'runtime_role'::name]);
 REVOKE ALL ON SCHEMA assessment_installation
-    FROM PUBLIC, :"runtime_role", :"operator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
 REVOKE ALL ON TABLE assessment_installation.binding
-    FROM PUBLIC, :"runtime_role", :"operator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
 GRANT USAGE ON SCHEMA assessment_installation TO :"runtime_role";
 GRANT SELECT ON TABLE assessment_installation.binding TO :"runtime_role";
 SET LOCAL ROLE NONE;
@@ -233,8 +246,9 @@ COMMIT;
 On an existing deployment, reconcile the same ownership, membership, and
 default-privilege state before applying the assessment migration. Remove any
 broad default grants for these creators, both database-wide and in the protected
-schemas. Check effective access through intermediate roles as well. Neither
-runtime nor the operator may assume the migration login or either schema owner.
+schemas. Check effective access through intermediate roles as well. Runtime, operator, and validator may not assume the migration login or
+either schema owner. Verify that neither deployment login can assume the
+other, including through intermediate roles.
 The database administrator and the explicitly authorized migration login are the
 provisioning identities. The operator is the only serving login that can rotate
 the registry or transition the gate.
@@ -265,31 +279,33 @@ The routine identities below are the deployment contract for S2.
 ```sql
 SET LOCAL ROLE :"registry_owner";
 REVOKE ALL ON ALL TABLES IN SCHEMA assessment_registry
-    FROM PUBLIC, :"runtime_role", :"operator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA assessment_registry
-    FROM PUBLIC, :"runtime_role", :"operator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
 REVOKE ALL ON ALL ROUTINES IN SCHEMA assessment_registry
-    FROM PUBLIC, :"runtime_role", :"operator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
 GRANT EXECUTE ON FUNCTION assessment_registry.lock_and_read()
-    TO :"runtime_role";
+    TO :"runtime_role", :"gate_owner";
 GRANT EXECUTE ON FUNCTION assessment_registry.rotate(bigint, bytea, text)
     TO :"operator_role";
 
 SET LOCAL ROLE :"gate_owner";
 REVOKE ALL ON ALL TABLES IN SCHEMA assessment_gate
-    FROM PUBLIC, :"runtime_role", :"operator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA assessment_gate
-    FROM PUBLIC, :"runtime_role", :"operator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
 REVOKE ALL ON ALL ROUTINES IN SCHEMA assessment_gate
-    FROM PUBLIC, :"runtime_role", :"operator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.lock_and_read()
     TO :"runtime_role", :"operator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.transition(text, bigint, uuid, text)
     TO :"operator_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.configure_deployment(bigint, uuid, bigint, text)
+    TO :"operator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.begin_validation(bigint, uuid)
-    TO :"operator_role";
+    TO :"validator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.finish_validation(bigint, uuid, uuid, boolean)
-    TO :"operator_role";
+    TO :"validator_role";
 SET LOCAL ROLE NONE;
 GRANT USAGE ON SCHEMA public TO :"gate_owner";
 GRANT SELECT (status) ON public.assessment_submissions
@@ -306,35 +322,67 @@ and requested transition. The core operation is the supported operator entry
 point. The database routine enforces the boundary for every invocation. It
 rejects isolation other than READ COMMITTED, acquires the exclusive fence in
 a separate statement before reading current state, then checks the expected state, revision, and incident under the fence.
-A matching planned abort may reopen start admission with active attempts.
-It rejects an emergency incident. Emergency reopen requires the matching
-emergency state, current deployment validation, and a fresh
-cross-organization check that there are no started attempts.
+A planned abort reopens start admission while preserving existing attempts.
+Use it only before deployment changes begin. It refuses once the deployment
+revision has advanced since the planned close. A successful planned resume
+requires a completed drain and validated deployment. An emergency reopen
+requires committed cancellation and validated deployment. Both operations
+check the matching closed state, incident, and revision and verify that no
+started attempts remain across organizations. Each transition refuses a
+request for the other kind of closure.
 
-The operator runs validation through the deployment controller while traffic
-is paused. Under the exclusive fence, `begin_validation` verifies the closed
-incident and revision, invalidates any earlier result, and returns a unique
-validation run ID. The controller verifies the intended serving fleet's
-readiness, signing state, and effective privileges. It records the result
-via `finish_validation` using the incident, revision, and current run ID.
-The gate owner stores it in the protected gate schema with the database
-observation time. A superseded run cannot record a result. Runtime roles
-cannot record validation or read or write the validation table directly.
-Treat checks that fail, time out, or cannot be verified as failed. Start a
-new validation before changing the release, signing configuration, or
-privileges after a check. The transition itself reads the current stored
-result under the same fence. It accepts only a successful result for the
-exact closed incident and revision from the current validation run, recorded
-within the previous 60 seconds by the database clock. Opening consumes it
-in the same transaction. Missing, failed, expired, and superseded results
-leave the gate unchanged. The operator repeats validation if it expires
-before reopening. Use a `VOLATILE` routine and keep the fence until the
-transaction ends. To perform the emergency reopening check, the installer grants the
+Before applying a fleet, release, signing, or privilege change during a
+closed incident, the deployment controller commits an increment of the
+durable deployment configuration revision under the exclusive gate fence
+and records the intended deployment in its manifest for that revision.
+The increment invalidates earlier observations and marks the revision
+as changing. While changing, keep traffic fenced and refuse validation
+and release. The controller marks the revision stable under the same fence
+only after all changes complete and the intended deployment is observable.
+The operator uses `configure_deployment` with the expected closed transition
+revision, incident, current configuration revision, and requested phase
+transition. Beginning changes advances the revision and invalidates current
+evidence. Completing changes requires the matching changing revision and
+marks it stable. Stale requests leave the record unchanged. During a closed incident, signing rotation must
+participate in this protocol, taking the maintenance fence before the
+registry lock. In any transaction using both fences, take the maintenance
+fence first. Validation completion and opening take the shared registry lock
+in that order and hold it through commit. The installer grants the gate owner
+usage of the registry schema and execution of its fixed lock-and-read routine
+for this check. It grants no direct registry table access or rotation to the
+gate owner. Keep deployment changes serialized through the controller
+until service resumes. An out-of-band or uncertain change requires another
+revision and fresh validation before release.
+
+Use a separate validator identity to check the intended serving release,
+fleet, signing state, and effective privileges while public traffic is
+paused. Under the exclusive fence, `begin_validation` checks the matching
+closed incident and the stable configuration revision. It replaces any
+earlier run and records a unique run ID, the current signing generation,
+the deployment revision, and the database clock time before the probes.
+The validator checks the observed deployment against the manifest for that
+revision, including release and fleet identity. It records the result
+via `finish_validation` with the incident, transition revision, and run ID.
+Missing, failed, timed-out, or unverifiable checks cannot produce a successful
+result. Completion holds the same fence, requires unchanged bindings and a
+stable configuration, and records the result at most once per run. The gate
+owner stores that result in the protected gate schema. Only the validator
+can begin or finish validation. Only the operator can transition the gate.
+Neither can directly read or write the validation table.
+
+The opening transaction compares all bindings to the current fenced state,
+including the active signing generation and stable deployment configuration
+revision. It accepts only a successful result for that incident and
+transition revision, less than 60 seconds after the database time recorded
+at probe start. Opening consumes the result in the same transaction.
+Refusal or rollback leaves the gate state unchanged. Use a `VOLATILE`
+routine and keep the fence until the transaction ends. For the planned
+resume and emergency reopening checks,the installer grants the
 gate owner only `USAGE` on `public` and `SELECT (status)` on the assessment submissions
 table. The transition establishes and verifies system scope internally for
 that fixed check and restores the caller's scope when the routine exits.
 The check runs with forced row-level security and exposes only whether a
-started attempt exists. The operator has no direct privilege on the
+started attempt exists. Neither deployment login has direct privilege on the
 submissions table. A direct call that cannot establish the required isolation,
 scope, or visibility leaves the gate state, incident, and revision unchanged.
 
@@ -351,7 +399,7 @@ revoke and grant sequence in migrations that add or replace protected routines.
 
 The application owner, migration login, API login, and worker login can share
 one non-superuser role with no `BYPASSRLS`. Leave the runner disabled and
-leave the two protected owners and the operator unprovisioned in this
+leave the two protected owners and both deployment logins unprovisioned in this
 topology. Run the normal tenant-schema migration for this database. It installs
 the assessment tables and forced row-level security. Do not run the protected
 installer. A tenant-schema-only fixture verifies that the local binding and
@@ -389,13 +437,15 @@ Single-role CI verifies forced row-level security, cross-tenant denial, normal
 template behavior, the disabled-runner responses and absence of issuance side
 effects. Run enabled runner, rotation, and maintenance-gate journeys in a
 separate PostgreSQL fixture with the production role split, including the
-non-owner runtime and operator identities. That fixture verifies both a fresh
+non-owner runtime, operator, and validator identities. That fixture verifies both a fresh
 install and an upgrade starting from an already-migrated single-role database
 with tenant rows. Verify that the retained owner can run migrations and grant
 the required column privilege, the migration ledger and tenant rows survive
 the cutover, and the new runtime can perform tenant-scoped operations with
 forced row-level security. Start the normal API and worker process as the new
-runtime and verify an ordinary job queued before the cutover completes.
+runtime. Verify schedule registration and scheduling, and confirm an ordinary
+job queued before cutover completes. Verify the serving login has no effective
+queue deletion privileges.
 Check privilege inheritance, role assumption, and default and existing
 object grants. Try a reconnecting old pool during the final drain and after
 owner login is restored for migrations. Verify its connections fail and no
@@ -406,7 +456,15 @@ committed started submission in a different organization, cannot reopen with
 it present, and can reopen after cancellation commits and current deployment
 validation succeeds. With zero started attempts, exercise a direct reopen
 before validation, after failure, after expiry, and with another revision's
-result. Verify the gate stays closed in each case. Directly abort a
+result. Verify the gate stays closed in each case. Verify the operator cannot
+record validation and the validator cannot transition the gate. Refuse a
+delayed completion after the release or signing state changes, and a second
+completion for the same run. Verify that late completion cannot refresh the
+60-second window. Exercise the full successful planned upgrade: close,
+drain, pause, deploy, validate the new revision, resume, and admit a new
+start. Require zero started attempts and valid deployment evidence before
+planned resume and refuse planned abort after deployment changes begin.
+Directly abort a
 matching planned drain with an active untimed attempt and confirm its status
 and deadline are preserved. Verify stale or wrong-incident requests cannot
 change either gate. Check that the routine restores the caller's original scope. On one PostgreSQL cluster, provision an
@@ -425,7 +483,12 @@ starts to commit or roll back. Keep saves, submits, status reads, and finalizati
 available for existing attempts, including untimed ones. Wait until all started attempts
 have reached a terminal state and their admitted writes have finished. If the drain cannot
 finish in the maintenance window, defer the upgrade. Reopen only the matching
-planned drain under the fence. The planned-abort operation rejects emergency incidents.
+planned drain under the fence. The planned-abort operation rejects emergency
+incidents and any planned drain that has entered deployment changes.
+After a successful drain, keep the start gate closed, pause the fleet as
+described below, and perform the upgrade. Once changes are complete, validate
+the new deployment and invoke planned resume for the matching incident.
+Never cancel attempts as part of a planned resume.
 
 Before changing the schema or reapplying grants, pause runner requests, invitation
 issuance, and every signing-dependent worker across all replicas, including previous
@@ -443,13 +506,17 @@ applicable legal hold, including when no erasure request exists yet. Normal
 erasure clears them when policy permits. Preserve terminal results. Keep runner
 requests and signing-dependent work paused through the privilege checks below.
 
-Restore and validate the serving routes while maintenance mode still controls
-traffic. The deployment operator then explicitly opens the recorded incident. The
+For either a completed planned upgrade or an emergency recovery, restore and
+validate the serving routes while maintenance mode still controls traffic.
+The validator records the successful result before the deployment operator
+explicitly resumes the matching planned incident or reopens the matching
+emergency incident. The
 database checks the expected closed state, transition revision, incident,
 and current deployment validation record, then checks for remaining started
 attempts across all organizations under the exclusive fence. Use the fixed deployment-only check in transaction-local system scope with
 forced row-level security. If scope cannot be established and verified or the check
-fails, keep the gate closed. Only committed cancellation counts. A rolled-back
+fails, keep the gate closed. Only committed outcomes count toward a completed
+drain or emergency cancellation. A rolled-back
 opening leaves the gate closed. The close command also requires the expected state
 and revision and its incident identifier. A duplicate or stale close or open makes
 no transition. After restart or an uncertain result, read back the durable state
