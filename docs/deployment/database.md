@@ -361,7 +361,13 @@ durable deployment configuration revision under the exclusive gate fence
 and records the intended deployment in its manifest for that revision.
 The increment invalidates earlier observations and marks the revision
 as changing. While changing, keep traffic fenced and refuse validation
-and release. The controller marks the revision stable under the same fence
+and release. Staff issuance, stage-entry issuance, delivery claims and claim
+recovery, and the final delivery guard must each require open admission
+under the shared maintenance fence before taking signing or tenant locks
+(ADR 0013 A1). This check applies to a still-running or restarted process
+with matching signing settings. Drain already-admitted provider handoffs
+before changing the deployment. The provider call remains outside the
+database transaction. The controller marks the revision stable under the same fence
 only after all changes complete and the intended deployment is observable.
 The operator uses `configure_deployment` with the expected closed transition
 revision, incident, current configuration revision, and requested phase
