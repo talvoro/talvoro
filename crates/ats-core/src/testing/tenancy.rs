@@ -50,6 +50,17 @@ pub fn recorded_queries() -> BTreeSet<&'static str> {
 /// Creates an organization with `slug` and one business unit (`US`). Returns both IDs.
 pub async fn create_organization(pool: &PgPool, slug: &str) -> (OrganizationId, BusinessUnitId) {
     let organization_id = OrganizationId::new();
+    let business_unit_id = create_organization_with_id(pool, organization_id, slug).await;
+    (organization_id, business_unit_id)
+}
+
+/// Creates the organization `organization_id` with `slug` and one business unit (`US`), such as
+/// the organization of an S3 test prefix. Returns the unit's ID.
+pub async fn create_organization_with_id(
+    pool: &PgPool,
+    organization_id: OrganizationId,
+    slug: &str,
+) -> BusinessUnitId {
     let business_unit_id = BusinessUnitId::new();
     let mut tx = SystemTx::begin(pool).await.expect("begin");
     sqlx::query(
@@ -72,7 +83,7 @@ pub async fn create_organization(pool: &PgPool, slug: &str) -> (OrganizationId, 
     .await
     .expect("insert business unit");
     tx.commit().await.expect("commit");
-    (organization_id, business_unit_id)
+    business_unit_id
 }
 
 /// Adds a business unit (`DE`) named `name` to an organization.

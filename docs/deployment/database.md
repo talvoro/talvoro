@@ -216,10 +216,19 @@ Keep traffic paused if any check fails.
 ## Connections
 
 One API process opens two connection pools with the same `DATABASE_URL`: the API's own, of
-`TALVORO_DB_MAX_CONNECTIONS` (default 10), and the job workers', of 24. The workers hold 14 of
-theirs while idle (each job's notification listeners, and each scheduled job's scheduler), so
-they have their own pool and never take a connection the API's requests need. Size the
-server's `max_connections` for 34 connections per API process, plus your other clients.
+`TALVORO_DB_MAX_CONNECTIONS` (default 10), and the job workers', of 30. The workers hold 20 of
+theirs while idle (two notification listeners for each of the 7 jobs, and an advisory lock and a
+listener for each of the 3 scheduled jobs' schedulers), and use the other 10 for the jobs that
+run, so they have their own pool and never take a connection the API's requests need. The
+workers' pool does not follow `TALVORO_DB_MAX_CONNECTIONS`.
+
+One API process therefore opens up to `TALVORO_DB_MAX_CONNECTIONS` + 30 connections: 40 with the
+default. Size the server's `max_connections` for that per API process, counting the old and the
+new processes together during a rolling deploy, plus your other clients (the owner role that
+migrates, backups, monitoring), plus the connections the server reserves for superusers
+(`superuser_reserved_connections`, 3 by default). For example, two API processes with the
+default pool, deployed one at a time, need 3 × 40 = 120 connections, plus the other clients,
+plus 3.
 
 ## Checking an install
 
