@@ -172,6 +172,9 @@ fn plans(
     if let Some(plans) = privacy_request_plans(method, path, own, caller, target) {
         return Some(plans);
     }
+    if let Some(plans) = erasure_plans(method, path, own, caller, target) {
+        return Some(plans);
+    }
     let under = |prefix: &str, method: &'static str, suffix: &str, body: Option<Value>| {
         foreign_ids(target)
             .into_iter()
@@ -465,6 +468,33 @@ fn plans(
             "/v1/auth/password-reset/confirm",
             Some(json!({ "token": UNKNOWN_TOKEN, "new_password": "a long new password" })),
         )],
+        ("get", "/v1/api-keys") => vec![Plan::own("GET", "/v1/api-keys", None)],
+        ("post", "/v1/api-keys") => {
+            let grant = |unit| {
+                json!({
+                    "name": "Isolation request",
+                    "grant": { "role": "recruiter", "business_unit_id": unit },
+                })
+            };
+            let mut plans = vec![Plan::own(
+                "POST",
+                "/v1/api-keys",
+                Some(json!({
+                    "name": "Isolation request", "grant": { "role": "admin" },
+                })),
+            )];
+            plans.extend(
+                target
+                    .units
+                    .iter()
+                    .map(|unit| Plan::foreign("POST", "/v1/api-keys", Some(grant(unit.id)))),
+            );
+            plans
+        }
+        ("delete", "/v1/api-keys/{api_key_id}") => vec![
+            Plan::own("DELETE", format!("/v1/api-keys/{}", own.api_key), None),
+            Plan::foreign("DELETE", format!("/v1/api-keys/{}", target.api_key), None),
+        ],
         ("get", "/v1/invitations") => vec![Plan::own("GET", "/v1/invitations", None)],
         ("post", "/v1/invitations") => {
             let mut plans: Vec<Plan> = foreign_memberships()
@@ -705,6 +735,9 @@ fn portal_plans(
     if let Some(plans) = portal_privacy_request_plans(method, path, target) {
         return Some(plans);
     }
+    if let Some(plans) = portal_erasure_plans(method, path) {
+        return Some(plans);
+    }
     let email = format!("portal-{n}-{}@example.com", uuid::Uuid::new_v4().simple());
     let plans = match (method, path) {
         // A link for an address the other organization does not have: `202`, nothing changes.
@@ -767,6 +800,55 @@ fn portal_privacy_request_plans(method: &str, path: &str, target: &Tenant) -> Op
             format!("/v1/portal/requests/{}", target.id),
             None,
         )],
+        _ => return None,
+    })
+}
+
+/// The erasure operations (ATS-002 S7) with a staff session: the other organization's candidate,
+/// under its unit and under a unit the caller can read, is `404` and changes nothing. The portal
+/// erasure needs a portal session (`401`).
+fn erasure_plans(
+    method: &str,
+    path: &str,
+    own: &Tenant,
+    caller: &User,
+    target: &Tenant,
+) -> Option<Vec<Plan>> {
+    let foreign_unit = target.units[0].id;
+    let foreign_id = target
+        .candidates
+        .first()
+        .map_or(target.id.as_uuid(), |candidate| candidate.id.as_uuid());
+    let confirm = Some(json!({ "confirm": true }));
+    Some(match (method, path) {
+        ("post", "/v1/portal/erasure") => vec![Plan::own("POST", path, confirm)],
+        ("post", "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/erasure") => {
+            let mut plans = vec![Plan::foreign(
+                "POST",
+                format!("/v1/business-units/{foreign_unit}/candidates/{foreign_id}/erasure"),
+                confirm.clone(),
+            )];
+            if let Some(unit) = readable_unit(own, caller) {
+                plans.push(Plan::foreign(
+                    "POST",
+                    format!("/v1/business-units/{unit}/candidates/{foreign_id}/erasure"),
+                    confirm,
+                ));
+            }
+            plans
+        }
+        _ => return None,
+    })
+}
+
+/// The portal erasure with a portal session, unconfirmed (`422`): a confirmed one would end the
+/// session that the later portal operations of the case use. Erasure through the portal is
+/// covered by its own tests.
+fn portal_erasure_plans(method: &str, path: &str) -> Option<Vec<Plan>> {
+    Some(match (method, path) {
+        ("post", "/v1/portal/erasure") => {
+            vec![Plan::own("POST", path, Some(json!({ "confirm": false })))]
+        }
         _ => return None,
     })
 }
@@ -874,14 +956,14 @@ async fn run_case(
             // A password reset request finishes in the background.
             app.background.idle().await;
             let after = digest.read(&app.pool).await;
+            let diagnostic = if path == "/v1/api-keys" && response.status == 201 {
+                "[creation response redacted]"
+            } else {
+                &response.text
+            };
             let what = format!(
                 "{} {} as {:?} with {:?}: {} {}",
-                plan.method,
-                plan.uri,
-                caller.role,
-                caller.memberships,
-                response.status,
-                response.text
+                plan.method, plan.uri, caller.role, caller.memberships, response.status, diagnostic
             );
 
             // Without object storage configured, the file download answers `503`.
@@ -1191,6 +1273,7 @@ fn check(seed: u64, cases: u32) {
         "ai_audit_chain_heads",
         "ai_audit_payloads",
         "ai_scoring_audit_logs",
+        "api_keys",
         "audit_logs",
         "candidates",
         "invitations",
@@ -1248,6 +1331,7 @@ fn every_documented_operation_has_a_request_builder() {
         }],
         candidates: Vec::new(),
         jobs: Vec::new(),
+        api_key: ats_core::ids::ApiKeyId::new(),
     };
     let (own, target) = (tenant("own"), tenant("target"));
     let missing: Vec<_> = documented_operations()

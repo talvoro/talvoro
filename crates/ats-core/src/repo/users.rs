@@ -156,6 +156,16 @@ const PASSWORD_HASH: &str = "\
 SELECT password_hash FROM users
 WHERE /*tenant*/organization_id = $1 AND id = $2";
 
+const LOCK_FOR_SIGN_IN: &str = "\
+SELECT password_hash, status, org_role FROM users
+WHERE /*tenant*/organization_id = $1 AND id = $2
+FOR NO KEY UPDATE";
+
+const SHARE_STANDING: &str = "\
+SELECT status, org_role FROM users
+WHERE /*tenant*/organization_id = $1 AND id = $2
+FOR SHARE";
+
 const SET_PASSWORD_HASH: &str = "\
 UPDATE users SET password_hash = $3
 WHERE /*tenant*/organization_id = $1 AND id = $2";
@@ -325,6 +335,88 @@ pub async fn password_hash(
         .bind(id.as_uuid())
         .fetch_optional(tx.conn())
         .await?)
+}
+
+/// A user's row as sign-in reads it under the row lock. A status or role this build does not
+/// know reads as `None`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SignInRow {
+    pub password_hash: Option<String>,
+    pub status: Option<UserStatus>,
+    pub org_role: Option<OrgRole>,
+}
+
+impl fmt::Debug for SignInRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignInRow")
+            .field(
+                "password_hash",
+                &self.password_hash.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("status", &self.status)
+            .field("org_role", &self.org_role)
+            .finish()
+    }
+}
+
+/// Locks a user's row `FOR NO KEY UPDATE` until the transaction ends and reads its password
+/// hash, status, and role: `None` without such a user in the transaction's organization.
+///
+/// Sign-in takes this lock before it stores a session, so a password change, a reset, a
+/// deactivation, or a role change of the user either commits first (and this read sees it) or
+/// waits until the sign-in commits. It is `FOR NO KEY UPDATE` rather than `FOR SHARE` because the
+/// same transaction then updates the row ([`record_sign_in`]): two sign-ins of one user holding
+/// `FOR SHARE` would each wait for the other's lock to update it. It does not conflict with the
+/// `FOR KEY SHARE` that inserting a session takes on the row through its foreign key.
+pub async fn lock_for_sign_in(tx: &mut TenantTx, id: UserId) -> Result<Option<SignInRow>, DbError> {
+    let organization_id = tx.organization_id();
+    let row = sqlx::query(&tenant_sql(LOCK_FOR_SIGN_IN))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let status: String = row.try_get("status")?;
+    let role: String = row.try_get("org_role")?;
+    Ok(Some(SignInRow {
+        password_hash: row.try_get("password_hash")?,
+        status: UserStatus::parse(&status),
+        org_role: OrgRole::parse(&role),
+    }))
+}
+
+/// A user's status and organization role, read with the row locked `FOR SHARE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Standing {
+    pub status: Option<UserStatus>,
+    pub org_role: Option<OrgRole>,
+}
+
+/// Locks a user's row `FOR SHARE` until the transaction ends and reads its status and role:
+/// `None` without such a user in the transaction's organization.
+///
+/// A key write takes it on its caller (ADR 0007 §1): every write that ends the caller's sessions
+/// or changes the caller's role updates this row, and its `FOR NO KEY UPDATE` conflicts with
+/// `FOR SHARE`, so that write either committed before this read or waits until the transaction
+/// ends.
+pub async fn share_standing(tx: &mut TenantTx, id: UserId) -> Result<Option<Standing>, DbError> {
+    let organization_id = tx.organization_id();
+    let row = sqlx::query(&tenant_sql(SHARE_STANDING))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let status: String = row.try_get("status")?;
+    let role: String = row.try_get("org_role")?;
+    Ok(Some(Standing {
+        status: UserStatus::parse(&status),
+        org_role: OrgRole::parse(&role),
+    }))
 }
 
 /// Replaces a user's password hash. Returns whether the organization has the user.

@@ -15,9 +15,11 @@ use ats_core::db::{self, DbError};
 use ats_core::email::{EmailSender, EmailSettings};
 use ats_core::extensions::Extensions;
 use ats_core::llm_credentials::{CredentialsFallback, StoredKeyCheckError};
+use ats_core::privacy::erasure::Erasure;
+use ats_core::privacy::jobs::DEFAULT_RETENTION_SWEEP_SCHEDULE;
 use ats_core::secrets::SecretKeys;
 use ats_core::storage::{ConfiguredStore, StorageError, StorageSettings};
-use ats_workers::{WorkerError, Workers};
+use ats_workers::{WorkerError, WorkerSettings, Workers};
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, MatchedPath, Request};
 use axum::middleware::{self, Next};
@@ -68,6 +70,9 @@ pub struct ApiConfig {
     /// starts even if its database role is a superuser or has `BYPASSRLS`, and logs a warning on
     /// every start (ADR 0003 §1).
     pub allow_rls_bypass: bool,
+    /// `RETENTION_SWEEP_SCHEDULE`: when the daily retention sweep runs, as a five-field cron
+    /// expression in UTC. Default `0 3 * * *` (consent and privacy spec §7.8).
+    pub retention_sweep_schedule: String,
 }
 
 /// Settings of authentication and its HTTP checks (spec §7.1, §7.3).
@@ -182,6 +187,16 @@ impl ApiConfig {
                     });
                 }
             },
+            retention_sweep_schedule: {
+                let schedule = lookup_var(&lookup, "RETENTION_SWEEP_SCHEDULE")
+                    .unwrap_or_else(|| DEFAULT_RETENTION_SWEEP_SCHEDULE.to_owned());
+                ats_workers::retention_sweep_schedule(&schedule).map_err(|_| {
+                    ConfigError::Invalid {
+                        name: "RETENTION_SWEEP_SCHEDULE",
+                    }
+                })?;
+                schedule
+            },
         })
     }
 }
@@ -224,6 +239,12 @@ pub struct AppState {
     /// Encrypts stored third-party secrets (`SECRETS_ENCRYPTION_KEYS`). `None` when unset: then
     /// no BYOK key can be stored (`503 encryption-not-configured`).
     pub secrets: Option<Arc<SecretKeys>>,
+    /// Erases candidates (consent and privacy spec §7.6) and enqueues the deletion of their
+    /// stored objects on the job queue of `pool`.
+    pub erasure: Erasure,
+    /// `TALVORO_DB_LOCK_TIMEOUT_MS`: how long a guarded write waits for each lock before it
+    /// answers a retryable `503` (ADR 0007 §1).
+    pub lock_timeout: std::time::Duration,
 }
 
 impl std::fmt::Debug for AppState {
@@ -235,6 +256,7 @@ impl std::fmt::Debug for AppState {
             .field("auth", &self.auth)
             .field("email", &self.email.is_some())
             .field("secrets", &self.secrets)
+            .field("lock_timeout", &self.lock_timeout)
             .finish_non_exhaustive()
     }
 }
@@ -244,6 +266,7 @@ impl AppState {
     /// [`AuthConfig`] (no `PUBLIC_ORIGIN`), without object storage.
     pub fn new(pool: PgPool) -> Self {
         Self {
+            erasure: Erasure::new(pool.clone()),
             pool,
             readiness: ReadinessConfig::default(),
             storage: None,
@@ -254,7 +277,13 @@ impl AppState {
             email: None,
             background: BackgroundTasks::new(),
             secrets: None,
+            lock_timeout: DatabaseSettings::DEFAULT_LOCK_TIMEOUT,
         }
+    }
+
+    pub fn with_lock_timeout(mut self, lock_timeout: std::time::Duration) -> Self {
+        self.lock_timeout = lock_timeout;
+        self
     }
 
     pub fn with_secrets(mut self, secrets: Arc<SecretKeys>) -> Self {
@@ -448,6 +477,7 @@ pub async fn check_append_only_privileges(pool: &PgPool) -> Result<(), StartupEr
 pub struct PreparedApi {
     state: AppState,
     layers: LayerConfig,
+    retention_sweep_schedule: String,
 }
 
 impl PreparedApi {
@@ -483,13 +513,16 @@ impl PreparedApi {
             return Err(err.into());
         }
         check_append_only_privileges(&pool).await?;
-        let mut state = AppState::new(pool).with_auth(config.auth.clone());
+        let mut state = AppState::new(pool)
+            .with_auth(config.auth.clone())
+            .with_lock_timeout(config.database.lock_timeout);
         state.storage = storage;
         state.email = email;
         state.secrets = config.secrets.clone();
         Ok(Self {
             state,
             layers: config.layers,
+            retention_sweep_schedule: config.retention_sweep_schedule.clone(),
         })
     }
 
@@ -511,7 +544,13 @@ impl PreparedApi {
         listener: TcpListener,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), StartupError> {
-        let workers = match Workers::start(self.state.pool.clone()).await {
+        let settings = WorkerSettings {
+            clock: self.state.clock.clone(),
+            storage: self.state.storage.as_ref().map(ConfiguredStore::store),
+            retention_sweep: ats_workers::retention_sweep_schedule(&self.retention_sweep_schedule)?,
+            deletions_due: ats_core::repo::object_deletions::DueClock::Database,
+        };
+        let workers = match Workers::start_with(self.state.pool.clone(), settings).await {
             Ok(workers) => workers,
             Err(err) => {
                 self.state.pool.close().await;

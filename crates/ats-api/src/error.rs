@@ -126,6 +126,14 @@ pub enum ApiError {
     /// privacy spec §4).
     #[error("notice changed")]
     NoticeChanged,
+    /// A consent grant while the candidate's erasure is scheduled behind a legal hold (consent
+    /// and privacy spec §4, §7.6).
+    #[error("erasure scheduled")]
+    ErasureScheduled,
+    /// A portal erasure from a portal session opened more than 15 minutes ago (consent and
+    /// privacy spec §4, §7.6).
+    #[error("recent sign-in required")]
+    RecentSignInRequired,
     /// The operation is not allowed in the job's current status, such as an edit of a job that
     /// is not a draft (job requisitions spec §4). `detail` names the status.
     #[error("job state conflict")]
@@ -141,6 +149,11 @@ pub enum ApiError {
     /// is not set. Nothing was stored (ADR 0003 §6).
     #[error("encryption not configured")]
     EncryptionNotConfigured,
+    /// A guarded write did not get a lock within its `lock_timeout`, rolled back, and wrote
+    /// nothing (ADR 0007 §1). `503` with a `Retry-After` of the `lock_timeout` in whole seconds,
+    /// rounded up, at least one.
+    #[error("lock timeout")]
+    LockTimeout { retry_after: Duration },
     /// A dependency (such as the database) is temporarily unavailable.
     #[error("service unavailable")]
     ServiceUnavailable(#[source] BoxError),
@@ -191,12 +204,14 @@ impl ApiError {
             Self::Conflict { .. } => &CONFLICT,
             Self::CandidateAnonymized => &CANDIDATE_ANONYMIZED,
             Self::NoticeChanged => &NOTICE_CHANGED,
+            Self::ErasureScheduled => &ERASURE_SCHEDULED,
+            Self::RecentSignInRequired => &RECENT_SIGN_IN_REQUIRED,
             Self::JobStateConflict { .. } => &JOB_STATE_CONFLICT,
             Self::RateLimited { .. } => &RATE_LIMITED,
             Self::BudgetExhausted { .. } => &BUDGET_EXHAUSTED,
             Self::NotReady { .. } => &NOT_READY,
             Self::EncryptionNotConfigured => &ENCRYPTION_NOT_CONFIGURED,
-            Self::ServiceUnavailable(_) => &SERVICE_UNAVAILABLE,
+            Self::ServiceUnavailable(_) | Self::LockTimeout { .. } => &SERVICE_UNAVAILABLE,
             Self::UpstreamFailed(_) => &UPSTREAM_FAILED,
             Self::Internal(_) => &INTERNAL_ERROR,
         }
@@ -213,9 +228,9 @@ impl ApiError {
 
     fn retry_after(&self) -> Option<Duration> {
         match self {
-            Self::RateLimited { retry_after } | Self::BudgetExhausted { retry_after } => {
-                Some(*retry_after)
-            }
+            Self::RateLimited { retry_after }
+            | Self::BudgetExhausted { retry_after }
+            | Self::LockTimeout { retry_after } => Some(*retry_after),
             _ => None,
         }
     }
@@ -246,10 +261,26 @@ impl From<ats_core::auth::permissions::AuthError> for ApiError {
     }
 }
 
+impl ApiError {
+    /// The answer to a lock wait that passed `lock_timeout` (ADR 0007 §1): `503` with a
+    /// `Retry-After` of `lock_timeout` rounded up to whole seconds, at least one. Never `500`.
+    pub fn lock_timeout(lock_timeout: Duration) -> Self {
+        let secs = lock_timeout.as_secs() + u64::from(lock_timeout.subsec_nanos() > 0);
+        Self::LockTimeout {
+            retry_after: Duration::from_secs(secs.max(1)),
+        }
+    }
+}
+
 impl From<DbError> for ApiError {
     fn from(err: DbError) -> Self {
         match err {
             DbError::Unavailable(_) => Self::service_unavailable(err),
+            // A guarded write maps its own timeout with its configured `lock_timeout`; this is
+            // the default for any other path.
+            DbError::LockTimeout => {
+                Self::lock_timeout(ats_core::config::DatabaseSettings::DEFAULT_LOCK_TIMEOUT)
+            }
             other => Self::internal(other),
         }
     }
@@ -359,6 +390,10 @@ kinds! {
         "This candidate's personal data was erased; the record can no longer change.";
     NOTICE_CHANGED: "notice-changed", CONFLICT, "Notice Changed",
         "The notice changed since it was shown. Read the current notice and decide again.";
+    ERASURE_SCHEDULED: "erasure-scheduled", CONFLICT, "Erasure Scheduled",
+        "You asked us to erase your data. Until the erasure runs, you cannot give consent.";
+    RECENT_SIGN_IN_REQUIRED: "recent-sign-in-required", FORBIDDEN, "Recent Sign-In Required",
+        "Erasing your data needs a sign-in from the last 15 minutes. Request a new link and try again.";
     JOB_STATE_CONFLICT: "job-state-conflict", CONFLICT, "Job State Conflict",
         "The operation is not allowed in the job's current status.";
     RATE_LIMITED: "rate-limited", TOO_MANY_REQUESTS, "Rate Limited",
@@ -829,6 +864,44 @@ mod tests {
             let body = String::from_utf8(body.to_vec()).unwrap();
             assert!(!body.contains("PLANTED") && !body.contains("LLM"), "{body}");
         }
+    }
+
+    /// Spec §11 S8a item 13 (lock timeout mapping): a lock timeout answers `503` with a
+    /// `Retry-After` of the configured `lock_timeout` rounded up to whole seconds, at least one,
+    /// and never `500`; any other database failure is not a lock timeout.
+    #[test]
+    fn a_lock_timeout_is_a_retryable_503() {
+        for (lock_timeout, retry_after) in [
+            (Duration::from_secs(2), "2"),
+            (Duration::from_millis(2001), "3"),
+            (Duration::from_millis(250), "1"),
+            (Duration::from_micros(1), "1"),
+            (Duration::ZERO, "1"),
+            (Duration::from_secs(10), "10"),
+        ] {
+            let response = render(
+                &ApiError::lock_timeout(lock_timeout),
+                None,
+                None,
+                HeaderMap::new(),
+            );
+            assert_eq!(response.status().as_u16(), 503, "{lock_timeout:?}");
+            assert_eq!(
+                response.headers()[RETRY_AFTER],
+                retry_after,
+                "{lock_timeout:?}"
+            );
+        }
+        let from_db = ApiError::from(DbError::LockTimeout);
+        assert_eq!(from_db.status().as_u16(), 503);
+        assert_eq!(
+            from_db.problem_type(),
+            "urn:talvoro:problem:service-unavailable"
+        );
+        assert!(from_db.retry_after().is_some());
+        let other = ApiError::from(DbError::from(sqlx::Error::Protocol("PLANTED".into())));
+        assert_eq!(other.status().as_u16(), 500);
+        assert!(other.retry_after().is_none());
     }
 
     #[test]

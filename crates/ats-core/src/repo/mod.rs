@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use jiff::Timestamp;
 
 pub mod ai_audit;
+pub mod api_keys;
 pub mod audit_logs;
 pub mod business_units;
 pub(crate) mod candidate_data;
@@ -20,6 +21,7 @@ pub mod invitations;
 pub mod jobs;
 pub mod llm_credentials;
 pub mod memberships;
+pub mod object_deletions;
 pub mod organizations;
 pub mod password_resets;
 pub mod portal;

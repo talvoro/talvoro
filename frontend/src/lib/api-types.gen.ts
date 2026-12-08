@@ -107,6 +107,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/api-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List API keys.
+         * @description Every key of the organization, newest first, revoked and expired ones included. Never the key
+         *     itself: the display prefix `tlv_<key_id>` identifies it. Needs `api_keys.manage`.
+         */
+        get: operations["listApiKeys"];
+        put?: never;
+        /**
+         * Create an API key.
+         * @description Returns the full key `tlv_<key_id>_<secret>` in this response only. Its grant is
+         *     organization-wide `admin`, or `recruiter`, `hiring_manager`, or `interviewer` in one business
+         *     unit. Both editions accept the same roles. Needs `api_keys.manage`, which keys never hold.
+         */
+        post: operations["createApiKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/api-keys/{api_key_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke an API key.
+         * @description Idempotent: revoking a
+         *     revoked key changes nothing and still answers `204`. Needs `api_keys.manage`.
+         */
+        delete: operations["revokeApiKey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/audit-logs": {
         parameters: {
             query?: never;
@@ -263,7 +311,9 @@ export interface paths {
         /**
          * Update a business unit.
          * @description Needs `business_units.manage`. Any field may change; missing fields keep their values. A
-         *     country change recomputes the retention date of the unit's candidates.
+         *     change of the country or of `retention_days` recomputes the retention date of the unit's
+         *     candidates; a change of `retention_days` writes `business_unit.retention_changed` to the
+         *     compliance audit trail.
          */
         patch: operations["updateBusinessUnit"];
         trace?: never;
@@ -341,6 +391,30 @@ export interface paths {
          *     (`410`).
          */
         patch: operations["updateCandidate"];
+        trace?: never;
+    };
+    "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/erasure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Erase a candidate's personal data.
+         * @description Needs `privacy.manage`, which only owner and admin users hold: no API key can erase. Without
+         *     a legal hold, the candidate's personal data is erased at once (`completed`); under one, every
+         *     consent is withdrawn at once and the erasure is `scheduled` for the end of the hold. Erasing
+         *     again returns the same receipt. The candidate row stays, without personal data, so counts do
+         *     not change.
+         */
+        post: operations["eraseCandidate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/export": {
@@ -848,11 +922,37 @@ export interface paths {
          *     (`409 notice-changed` otherwise); a `talent_pool` grant expires after the pack's talent pool
          *     validity. Granting a purpose that is already active under the same notice changes nothing and
          *     returns the existing receipt. `withdraw` takes effect at once; withdrawing a purpose that is
-         *     not active changes nothing. Only the candidate can do this: no staff route writes consent.
-         *     The request must carry `Origin` equal to the public origin.
+         *     not active changes nothing. While the candidate's erasure is scheduled behind a legal hold, a
+         *     grant is refused (`409 erasure-scheduled`) and a withdrawal still works. Only the candidate
+         *     can do this: no staff route writes consent. The request must carry `Origin` equal to the
+         *     public origin.
          */
         put: operations["putPortalConsent"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/portal/erasure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Erase the signed-in candidate's personal data.
+         * @description Needs a portal session opened in the last 15 minutes (`403 recent-sign-in-required`
+         *     otherwise) and `Origin` equal to the public origin. Without a legal hold, the candidate's
+         *     personal data is erased at once and the receipt says `completed`; the portal session ends with
+         *     it. Under a legal hold (the US one-year record hold), every consent is withdrawn at once and
+         *     the erasure is `scheduled` for the end of the hold. Erasing again returns the same receipt.
+         */
+        post: operations["erasePortalCandidate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1252,6 +1352,56 @@ export interface components {
             /** @description Pass it as `cursor` for the next page; `null` on the last page. */
             next_cursor?: string | null;
         };
+        /** @description An API key, without the key itself. */
+        ApiKeyBody: {
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: uuid
+             * @description The user who created the key. The key keeps working when that user is deactivated.
+             */
+            created_by: string;
+            /** @description `tlv_<key_id>`: identifies the key and cannot authenticate. */
+            display_prefix: string;
+            /**
+             * Format: date-time
+             * @description `null` for a key that does not expire.
+             */
+            expires_at?: string | null;
+            grant: components["schemas"]["ApiKeyGrantBody"];
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: date-time
+             * @description Recorded at most once per minute; `null` until the key is first used.
+             */
+            last_used_at?: string | null;
+            name: string;
+            /**
+             * Format: date-time
+             * @description `null` until the key is revoked.
+             */
+            revoked_at?: string | null;
+        };
+        /** @description The grant recorded for an API key. */
+        ApiKeyGrantBody: {
+            /**
+             * Format: uuid
+             * @description The unit of a business unit role; absent or `null` for `admin`.
+             */
+            business_unit_id?: string | null;
+            role: components["schemas"]["ApiKeyRoleName"];
+        };
+        /** @description The organization's API keys. */
+        ApiKeyList: {
+            /** @description Newest first, revoked and expired keys included. */
+            api_keys: components["schemas"]["ApiKeyBody"][];
+        };
+        /**
+         * @description The role recorded for an API key.
+         * @enum {string}
+         */
+        ApiKeyRoleName: "admin" | "recruiter" | "hiring_manager" | "interviewer" | "client_reviewer";
         /** @description Who acted. */
         AuditActor: {
             /**
@@ -1328,6 +1478,12 @@ export interface components {
              *     point to the privacy portal's review request.
              */
             privacy_contact_email?: string | null;
+            /**
+             * Format: int32
+             * @description The unit's retention after a candidate's last activity, in days, or `null` for the
+             *     Country Pack default. Each candidate's effective bounds and legal hold still apply.
+             */
+            retention_days?: number | null;
             /**
              * @description The organization tax ID for the country (EIN, VAT number, CNPJ, …), normalized, or
              *     `null`.
@@ -1599,6 +1755,34 @@ export interface components {
              */
             talent_pool_validity_months: number;
         };
+        /** @description A new API key. */
+        CreateApiKey: {
+            /**
+             * Format: date-time
+             * @description An RFC 3339 timestamp in the future; absent or `null` for a key that does not expire.
+             */
+            expires_at?: string | null;
+            grant: components["schemas"]["CreateApiKeyGrant"];
+            /**
+             * @description 1 to 80 characters after trimming, unique among the organization's keys that are not
+             *     revoked.
+             */
+            name: string;
+        };
+        /** @description Organization-wide `admin` or one supported role in a business unit. */
+        CreateApiKeyGrant: {
+            /**
+             * Format: uuid
+             * @description The unit of a business unit role; absent or `null` for `admin`.
+             */
+            business_unit_id?: string | null;
+            role: components["schemas"]["CreateApiKeyRole"];
+        };
+        /**
+         * @description The roles that either edition can issue to an API key.
+         * @enum {string}
+         */
+        CreateApiKeyRole: "admin" | "recruiter" | "hiring_manager" | "interviewer";
         /** @description A new business unit. */
         CreateBusinessUnit: {
             branding_config?: null | components["schemas"]["BrandingConfigBody"];
@@ -1688,6 +1872,15 @@ export interface components {
             kind: components["schemas"]["ReviewKind"];
             message: string;
         };
+        /** @description A created API key and the full key, shown this once. */
+        CreatedApiKey: {
+            api_key: components["schemas"]["ApiKeyBody"];
+            /**
+             * @description `tlv_<key_id>_<secret>`, returned only in this response:
+             *     it is never stored or shown again.
+             */
+            key: string;
+        };
         /** @description The principal that created a job. */
         CreatedByBody: {
             /**
@@ -1743,6 +1936,35 @@ export interface components {
          * @enum {string}
          */
         EditionName: "community" | "enterprise";
+        /** @description The erasure receipt. Erasing again returns the same receipt. */
+        ErasureBody: {
+            /**
+             * Format: date-time
+             * @description When the personal data was erased; absent while the erasure is scheduled.
+             */
+            erased_at?: string | null;
+            /**
+             * Format: date-time
+             * @description When a scheduled erasure runs: the end of the legal hold. Absent otherwise.
+             */
+            execute_after?: string | null;
+            /**
+             * Format: uuid
+             * @description The erasure request in the privacy request register.
+             */
+            request_id: string;
+            status: components["schemas"]["ErasureStatusBody"];
+        };
+        /** @description The confirmation every erasure needs: erasure cannot be undone. */
+        ErasureRequest: {
+            /** @description Must be `true`. */
+            confirm: boolean;
+        };
+        /**
+         * @description Whether the erasure happened or waits for the end of a legal hold.
+         * @enum {string}
+         */
+        ErasureStatusBody: "completed" | "scheduled";
         ExportCandidate: {
             /** Format: uuid */
             business_unit_id: string;
@@ -2681,6 +2903,14 @@ export interface components {
             name?: string;
             /** @description The controller's privacy contact shown in notices; stored lowercased. `null` removes it. */
             privacy_contact_email?: string | null;
+            /**
+             * Format: int32
+             * @description The unit's retention after a candidate's last activity, in days, inside the retention
+             *     bounds of the unit's Country Pack (`422 retention_days.out_of_range` outside them).
+             *     `null` returns to the pack default. A change recomputes the retention date of the unit's
+             *     candidates and is recorded as `business_unit.retention_changed`.
+             */
+            retention_days?: number | null;
             /** @description `null` removes the tax ID. */
             tax_id?: string | null;
         };
@@ -3007,6 +3237,210 @@ export interface operations {
             /** @description Internal Error: the server could not complete the request. */
             500: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listApiKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The organization's keys, without their secrets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyList"];
+                };
+            };
+            /** @description Unauthenticated: no live user session. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller lacks `api_keys.manage`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    createApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateApiKey"];
+            };
+        };
+        responses: {
+            /** @description Created. The only response that carries the full key. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedApiKey"];
+                };
+            };
+            /** @description Unauthenticated: no live user session. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller lacks `api_keys.manage`; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: the grant's business unit is not in the caller's organization. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Conflict: a key that is not revoked already has this name. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed. Codes: `name.invalid_length`, `name.control_characters`, `grant.business_unit_id.not_allowed`, `grant.business_unit_id.required`, `grant.archived_unit`, `expires_at.invalid`, `expires_at.in_past`; or a field is missing, unknown, or of the wrong type. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description A database lock wait timed out. Retry the request. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    revokeApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The key's ID (not its key ID). */
+                api_key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked, now or before. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthenticated: no live user session. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller lacks `api_keys.manage`; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no key with this ID in the caller's organization. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description A database lock wait timed out. Retry the request. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3559,7 +3993,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Validation Failed, with the codes of `createBusinessUnit` and `privacy_contact_email.invalid`. A country change re-validates the stored tax ID. */
+            /** @description Validation Failed, with the codes of `createBusinessUnit`, `privacy_contact_email.invalid`, and `retention_days.out_of_range` (outside the retention bounds of the unit's Country Pack). A country change re-validates the stored tax ID and the stored retention setting. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3937,6 +4371,89 @@ export interface operations {
                 };
             };
             /** @description Validation Failed, with the codes of `createCandidate`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    eraseCandidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The business unit's ID. */
+                business_unit_id: string;
+                /** @description The candidate's ID. */
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ErasureRequest"];
+            };
+        };
+        responses: {
+            /** @description The erasure receipt. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErasureBody"];
+                };
+            };
+            /** @description Unauthenticated: no session, or it expired or ended. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden: the caller lacks `privacy.manage` (every API key does); or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found: no such unit or candidate in the caller's organization. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Candidate Anonymized: the candidate's personal data was erased without an erasure request. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed: `confirm` is missing or not `true` (`confirm.required`), or a field is unknown. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -5755,7 +6272,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Notice Changed: the grant names a notice version or hash that is not the current one. */
+            /** @description Notice Changed: the grant names a notice version or hash that is not the current one. Erasure Scheduled: a grant while the candidate's erasure is scheduled behind a legal hold. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5774,6 +6291,66 @@ export interface operations {
                 };
             };
             /** @description Validation Failed: a field is missing, unknown, or of the wrong type. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal Error: the server could not complete the request. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    erasePortalCandidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ErasureRequest"];
+            };
+        };
+        responses: {
+            /** @description The erasure receipt. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErasureBody"];
+                };
+            };
+            /** @description Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Recent Sign-In Required: the portal session was opened more than 15 minutes ago; or CSRF Rejected: `Origin` is missing or not the public origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation Failed: `confirm` is missing or not `true` (`confirm.required`), or a field is unknown. */
             422: {
                 headers: {
                     [name: string]: unknown;

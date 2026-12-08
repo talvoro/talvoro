@@ -919,6 +919,36 @@ pub async fn run(binary: &Binary) -> String {
         Request::default(),
     )
     .await;
+    let erasure = format!("/v1/business-units/{engineering}/candidates/{candidate_id}/erasure");
+    for title in [
+        "the owner erases the candidate",
+        "erasing the candidate again returns the same receipt",
+    ] {
+        let erased = run
+            .call(
+                title,
+                owner,
+                Method::POST,
+                &erasure,
+                Request::json(json!({ "confirm": true })),
+            )
+            .await;
+        assert_eq!(erased.status, 200, "{}", erased.body);
+    }
+
+    let issued_key = run
+        .call(
+            "create an API key",
+            owner,
+            Method::POST,
+            "/v1/api-keys",
+            Request::json(json!({
+                "name": "Edition parity",
+                "grant": { "role": "recruiter", "business_unit_id": first_unit },
+            })),
+        )
+        .await;
+    assert_eq!(issued_key.status, 201);
 
     // Stops the server.
     run.server = None;
