@@ -290,7 +290,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Buffer**: the minimum free time, in minutes, kept between an interview and any other busy time of the interviewer. Default 15.
 - **Calendar connection**: a user's link to their Google Calendar or Microsoft 365 calendar, through which Talvoro reads free/busy time and writes interview events; its refresh token is stored encrypted.
 - **Daily cap**: the maximum number of Talvoro interviews an interviewer takes on one day of their own time zone. Default 3.
-- **Delivery rule (scheduling)**: the order in which a scheduling message reaches a candidate: email, else WhatsApp, else SMS, else no channel, with the outcome shown to staff.
+- **Delivery rule (scheduling)**: the order in which a scheduling message reaches a candidate: email, else WhatsApp, else SMS, else no channel, with the outcome shown to staff. An invitation by WhatsApp or SMS requires an enrolled phone.
 - **Double-booking**: two interviews of one interviewer that overlap or leave less than the buffer between them; Talvoro never creates one.
 - **Eligible interviewer**: an active pool member with interview feedback permission, an active calendar connection, and saved scheduling preferences.
 - **Interviewer lock**: the per-interviewer transaction lock that a booking, and every change of that interviewer's scheduling preferences or calendar connection, takes, so a booking re-checks eligibility on settled data.
