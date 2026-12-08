@@ -332,6 +332,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Pay finding**: a non-blocking note on an offer's pay against the job's salary range, shown to approvers.
 - **Offer link**: the private link for one offer. The candidate uses the email-delivered credential or proves control of the bound phone to read and answer.
 - **Contact binding**: the recipient an offer or onboarding link is tied to. Offers use the selected email or phone. Onboarding uses the email, or the candidate’s other identity keys when no email is on file. A correction ends the affected links.
+- **Contact revision**: the version of the candidate’s onboarding contact binding. A correction advances the revision even when it restores an earlier binding.
 - **Active provenance set**: the provenances a checklist's current link holder sees (the contact binding for an emailed link, the share grant and the grants it carries for a shared one); only records in it count for applicability, staff review, and completion.
 - **Scheduled deletion intent**: an `object_deletions` row with a due time and a reason, with or without an erasure request, which the deletion worker consumes once due.
 - **Share grant**: the record of one staff share of an offer or onboarding link, naming the user and the contact binding; records made through the shared link carry its ID, so two shares never see each other's records unless staff carry one forward.
