@@ -109,11 +109,16 @@ rows unchanged. Renewal keeps that attempt active. Completion, failure, and
 deferral close the attempt and invalidate its lease in the same transaction
 as the task transition, even when failure schedules another attempt.
 Retain ended attempts as history. A delayed operation from an ended attempt
-leaves the task, result, and history unchanged. Initial claim applies its
-own locked eligibility checks. Reclaim uses the post-lock database clock
-and requires it to be at or after the current active attempt's lease expiry.
-With attempts remaining, it closes the old attempt and installs the new
-active attempt with a new lease atomically. Keep SQL fixed, qualify objects,
+leaves the task, result, and history unchanged. After locking the task,
+initial claim requires the requested queue, pending state, no active
+attempt, a due time of `created_at + delay <= clock_timestamp()`, and
+fewer recorded attempts than the task policy permits. Reclaim checks the
+same queue, due time, and attempt budget, and requires a running task with
+a current active attempt whose lease has expired at the post-lock database
+time. It closes that attempt and installs the replacement lease atomically.
+The recovery sweep uses these same state, due-time and budget rules to
+distinguish a scheduled future dispatch from one eligible now. An exhausted
+expired dispatch does not count as live. Keep SQL fixed, qualify objects,
 and use a fixed trusted search path in any owner-executed routine. Install
 routines and restrictive grants in the same transaction. Serving identities
 have no direct queue-table write privileges, including through alternate roles
@@ -402,16 +407,23 @@ once per process to create and commit a pending registration. Under the shared
 maintenance fence the routine requires open admission and checks that
 `session_user` is a recorded delivery worker role. It creates a unique
 database-issued registration ID and an independent unguessable handle
-bound to that login. Bind the registration to the current gate and
-deployment revisions, and store its top-level transaction ID. The worker
+bound to that login. The registering process supplies the public key of
+a fresh process-local signing key and keeps the private key in its memory.
+Store the public key immutably with the registration, its current gate and
+deployment revisions, and its top-level transaction ID. The worker
 keeps the handle in process memory and
 never shares or logs it. The protected inventory and the validator's
 snapshot expose the registration ID without the handle.
 
-The supervisor durably binds the registration ID to the authenticated
-process instance, login, and deployment generation. After verifying that
-binding and that the process is serving in the current deployment, only the
-validator can call `activate_delivery_worker(registration_id)`. The routine
+The supervisor reads the public key from the committed registration through
+the validator. Over an authenticated process-instance channel, it verifies
+the signature over a fresh single-use challenge bound to the registration
+ID, process identity, login, and deployment generation. Verify that the
+authenticated process identity matches the signed identity. The supervisor
+records the proof and immutable binding durably. A shared login alone grants
+no proof of ownership. The validator checks that proof against the committed
+registration and verifies that the process is serving in the current
+deployment. Only the validator can call `activate_delivery_worker(registration_id)`. The routine
 takes the shared maintenance fence, checks open admission and the current
 gate and deployment revisions, and activates only a matching pending
 registration visible from an earlier committed transaction. Record the
@@ -539,8 +551,11 @@ the configuration phase, revisions, and signing generation while fenced.
 Require the specified run to remain the current successful validation and
 to be reserved by this pending release. Completion consumes the evidence and opens the
 gate atomically. This second transaction records that the first committed
-and was observed within the window. Admission starts only after completion
-commits. Keep ingress and scoring fenced on a pending release, including
+and was observed within the window. The deadline bounds that observation.
+A timely observation authorizes this same fenced transaction to open admission
+when it commits, even if commit finishes after the deadline. Configuration
+cannot change under the exclusive fence during that interval. Admission starts
+only after completion commits. Keep ingress and scoring fenced on a pending release, including
 after process restart. If observation is late or bindings have changed,
 invalidate the pending release, leave admission closed, and require fresh
 validation. Duplicate confirmations never reopen a different incident.
@@ -559,8 +574,15 @@ privileges, the exact executable signatures, and the queue-operation grants
 before commit in protected-roles mode. Missing or inconsistent provisioning fails the installer.
 Check relation and column grants, default privileges, role membership and
 grants reachable through `SET ROLE`, in addition to direct privileges.
-The live startup check uses the same expected layout with the actual
-deployed identities. In this layout registration and ordinary jobs use the
+Set `TALVORO_DATABASE_LAYOUT` explicitly to `protected` or `single-role`
+in every serving deployment. In protected mode, provide an expected
+installation ID from deployment configuration and compare it with the
+installer's database-local binding, using the actual deployed identities.
+The installer creates the immutable ID at provisioning. A missing, unreadable,
+partial, or mismatched binding or protected schema prevents startup.
+Single-role mode requires the runner off, a readable tenant schema, and
+verified absence of the local binding and protected schemas. A check error
+prevents startup in either mode. Never select a layout by a failed lookup. In this layout registration and ordinary jobs use the
 protected queue operations. Run the same startup layout and effective
 queue privilege checks when the assessment runner is disabled. A failed
 check leaves the service paused. Repeat the
@@ -575,7 +597,8 @@ topology. Run the normal tenant-schema migration for this database. It installs
 the assessment tables and forced row-level security. Do not run the protected
 installer. A tenant-schema-only fixture verifies that the local binding and
 protected schemas are absent. Role names created for other databases do not select a layout.
-To upgrade a single-role installation, pause the fleet. As the database
+To upgrade a single-role installation, stop new legacy claims and scheduling.
+Let active attempts finish, then stop legacy workers. As the database
 administrator, set the shared owner role to `NOLOGIN` and commit. Allow
 future owner connections only from the migration environment using a
 database authentication rule or equivalent managed access control. Drain or
@@ -592,6 +615,17 @@ in the target database before migrating. Create a new non-owner runtime
 login with separate credentials. Apply the production tenant and queue
 grants and the tenant default privileges. Verify that the runtime cannot
 assume the migration login or any protected owner.
+
+Before enabling the protected queue, reconcile any remaining running tasks
+with the migration identity while legacy workers remain fenced. Under
+task-before-attempt locks, use the legacy heartbeat and attempt history to
+identify abandoned attempts. If heartbeat authority has not yet expired,
+wait for it to expire. Close each abandoned attempt once without resetting
+its budget. Make the task pending at the later of its original due time and
+the time permitted by the ordinary failure retry policy when another attempt
+is allowed. Apply the queue's terminal failure outcome when the budget is
+exhausted. Leave existing pending and delayed tasks intact. Start the
+protected queue only after verifying that no legacy running task remains.
 
 Run the same bootstrap, `ats-api migrate`, and
 `ats-api provision-assessment` command used for a fresh protected installation,
@@ -652,6 +686,10 @@ that planned abort remains refused. Verify first-install rotation succeeds
 only after the closed installation state commits. Verify that release
 confirmation in the staging transaction is refused. Commit staging at or
 after expiry and verify that admission stays closed after restart.
+In a separate case, observe valid staging before expiry and delay the confirmation
+commit across expiry. Verify that admission stays closed until commit and that
+rollback keeps it closed. Verify that a successful delayed commit opens only the
+same fenced revision and that no configuration change can interleave.
 Independently delay the zero-started check to expiry and verify that only
 fresh validation can release the incident.
 Directly abort a

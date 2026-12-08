@@ -19,11 +19,13 @@ voiding remain available. Turning the flag off on a serving deployment
 requires the planned drain or emergency cancellation procedure in A2. It
 cannot leave started attempts waiting for signing-dependent work.
 
-Whenever the database binding selects the protected layout, require the
-startup role, routine allowlist, and effective queue privilege checks in
-the [database runbook](../deployment/database.md#assessment-signing-registry-and-maintenance-gate)
-before the API or any worker serves. This applies with the runner disabled.
-On failure, keep the process paused.
+Configure the expected database layout explicitly for the API and each worker.
+Verify the layout and installation identity against the connected database before
+serving. For a protected deployment, require readable matching local bindings and
+the startup role, routine allowlist, and effective queue privilege checks in the
+[database runbook](../deployment/database.md#assessment-signing-registry-and-maintenance-gate).
+Missing or unexpected metadata keeps the process paused. This applies with the
+runner disabled.
 
 With it on, each API and signing-dependent worker must have a 32-byte
 `ASSESSMENT_LINK_KEY`, a positive `ASSESSMENT_LINK_GENERATION`, and a canonical
@@ -170,7 +172,8 @@ Store the gate in a protected non-public schema, outside runtime bulk grants.
 Runtime identities may execute its fixed shared-lock-and-read routine.
 Only configured invitation delivery worker identities may also execute the
 fixed fleet registration and admission routines. The validator alone can
-activate a pending registration after verifying a durable supervisor binding,
+activate a pending registration after verifying a durable supervisor binding
+and proof that the bound process owns that committed registration,
 read the closed fleet snapshot, and record drain evidence. Only committed
 activations can admit handoffs. Closure retires pending registrations and
 includes live activated registrations in the snapshot. Runtime, validator, and operator identities have no direct gate
@@ -205,9 +208,12 @@ transaction may confirm a freshly observed pending release before the
 original deadline for the matching incident, revisions, and signing
 generation. Confirmation requires the reserved validation to remain current
 and successful. Starting a new validation invalidates the earlier pending
-release in the same transaction. Confirmation consumes the evidence and opens
-admission on commit. Expired or invalidated pending releases require fresh
-validation. The separate deployment validator
+release in the same transaction. The deadline bounds the fenced confirmation
+observation. A timely observation authorizes that transaction to consume the
+evidence and open admission on commit even if the commit finishes later. No work
+is admitted before commit, and the exclusive fence prevents the protected
+configuration from changing between observation and commit. Expired or invalidated
+pending releases require fresh validation. The separate deployment validator
 records the result, bound to the closed incident, transition revision, active
 signing generation, and stable deployment configuration revision checked.
 Each run completes once and expires from probe start. The database runbook
