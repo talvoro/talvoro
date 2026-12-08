@@ -225,7 +225,9 @@ design. Apply the same visibility rule to operator transitions under the exclusi
 fence. If a fresh read cannot be established, keep the operation paused. Runtime
 identities have no direct access to gate tables or transition routines.
 Grant the operator the transition, configuration, rotation, and recovery
-routines below. Grant confirmation reservation and execution only to the isolated release service.
+routines below. Grant confirmation reservation, confirmation execution, and
+both admission-resume actions only to the isolated release service. The
+operator transition dispatcher cannot stage or complete admission resume.
 Install gate routines and their restrictive grants together.
 Runner writes and scoring transactions acquire the maintenance fence and read the
 gate before taking cutoff admission or tenant row locks. They hold the fence
@@ -359,7 +361,8 @@ release login has no alternate path to additional protected privileges and
 that serving identities cannot inherit or assume it.
 The database administrator and the explicitly authorized migration login are the
 provisioning identities. The operator alone can request signing rotation or stage a gate release.
-The release service can reserve and confirm only an eligible staged release.
+The release service can reserve and confirm an eligible staged release and
+execute the two fixed admission-resume actions for that release.
 
 Run `ats-api provision-assessment` as the recorded migration login, with
 `DATABASE_URL` pointing at the bootstrapped database. The installer takes a
@@ -432,6 +435,10 @@ GRANT EXECUTE ON FUNCTION assessment_gate.read_release_state()
 GRANT EXECUTE ON FUNCTION assessment_gate.reserve_release_attempt(bigint, uuid, uuid)
     TO :"release_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.confirm_release(bigint, uuid, uuid, uuid)
+    TO :"release_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.stage_admission_resume(bigint, uuid, uuid, uuid)
+    TO :"release_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.confirm_admission_resume(bigint, uuid, uuid)
     TO :"release_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.begin_validation(bigint, uuid)
     TO :"validator_role";
@@ -719,24 +726,40 @@ Finish rechecks the bindings under the fence and records a terminal result
 for the current run. A new run supersedes older evidence. The 60-second
 validity window starts at begin, using database time.
 
-The operator-only admission-resume transition acquires the exclusive gate
-fence and checks the exact incident, open revision, release identity, stable
-deployment revision, signing generation, and fleet revision and membership.
-It requires successful, current, unused validator evidence from an earlier
-committed transaction and checks its freshness after acquiring the fence.
-The controller records fleet changes under this fence before changing the
-serving fleet, so a change invalidates prior evidence. The operator command
-submits one fixed transition call per transaction, using READ COMMITTED
-and a five-second transaction timeout set before the call. The routine
-requires an effective nonzero timeout no greater than five seconds for
-both resume actions. The first call consumes the result and stages the admission-resume request while
-leaving the pause set. It records the evidence deadline and the request's
-top-level transaction ID, advances the revision, and commits. Operator
-and release logins cannot record fleet evidence. The validator cannot
-resume admission.
+The operator requests each admission-resume action through the isolated
+release service. The service authenticates and authorizes the deployment
+controller workload before database access. Only the service can use the
+recorded release login to execute these two signatures. Operator, validator,
+and runtime logins have no direct or indirect execution path, including
+through the generic operator transition or another privileged routine.
 
-The operator command then calls the fixed transition again in a separate
-transaction at the staged revision. Under the exclusive fence, it rechecks
+The service owns each transaction from start through commit or rollback.
+Each action runs one fixed statement with implicit transaction completion
+on a fresh, unshared service connection under READ COMMITTED, using the same five-second PostgreSQL
+transaction timeout and prepared-transaction restriction as release
+confirmation. Service callers supply typed identifiers only and cannot
+control SQL, session settings, or transaction completion. Both routines verify the recorded release login as `session_user` and
+require an effective nonzero timeout no greater than five seconds. The
+service verifies that limit before dispatch. If the timeout, session, or transaction
+boundary cannot be enforced, keep admission paused.
+
+The first action calls
+`stage_admission_resume(open_revision, incident, release_id, run_id)`.
+Under the exclusive gate fence it checks the exact incident, open
+revision, release identity, stable deployment revision, signing generation,
+and fleet revision and membership. It requires successful, current, unused
+validator evidence from an earlier committed transaction and checks its
+freshness after acquiring the fence. The controller records fleet changes
+under this fence before changing the serving fleet, so a change invalidates
+prior evidence. The first action consumes the result and stages the
+admission-resume request while leaving the pause set. It records the
+evidence deadline and the request's top-level transaction ID, advances the
+revision, and commits. Operator and release logins cannot record fleet
+evidence. The validator cannot resume admission.
+
+After staging commits, the service calls
+`confirm_admission_resume(staged_revision, incident, release_id)`
+at the staged revision in a separate transaction. Under the exclusive fence, it rechecks
 all release and fleet bindings and the identity of the consumed validation.
 It must observe the staged request in committed state and read database
 time strictly before the recorded deadline. A missing transaction ID or
@@ -889,6 +912,26 @@ history, and remaining budget before recovering or promoting the task.
 Legacy queue rows may identify what needs verification. They cannot supply
 that verification. Registered non-tenant queues use their own typed
 contract for the same verification of scheduling and retry state.
+
+Before fencing the legacy fleet, inventory registered queues and document
+which independent records can establish each eligible dispatch's authority
+and exact scheduling and retry state. Preserve an original only when the
+queue's documented evidence can prove those facts. Where the source did
+not record them, finish the work with the supported legacy deployment before
+cutover, or use the retirement procedure below after fencing legacy writers.
+A delayed or partially retried task may require retirement rather than
+promotion. For `privacy.delete_objects`, the legacy producer records
+object-deletion obligations with the tenant erasure request but does not
+record the dispatch receipt or retry history independently of Underway.
+Drain that work on the legacy deployment where possible. Otherwise record
+its retirement without importing its attempt history or treating the
+unverified queue row as authority. Independently re-evaluate the committed
+tenant erasure request and pending object-deletion obligations. An authorized
+domain operation may create a bounded replacement for work that its current
+policy permits. If policy or authorization cannot be established, record
+the disposition without replacement and keep unresolved deletion obligations
+visible for domain recovery. A due deletion alone does not recreate an
+old dispatch or reset its retry budget.
 Quarantine unknown queues, invalid input, and rows with missing, ambiguous,
 or mismatched identity, authority, schedule, or retry state in
 durable migration state. A quarantined row cannot dispatch or authorize
@@ -959,7 +1002,15 @@ API and ordinary worker with the runner off and unresolved quarantine.
 Verify startup and direct fixed queue operations refuse admission until
 cutover completion commits. Interrupt replacement creation before commit
 and verify the disposition and enqueue roll back together. Verify recovery
-preserves both verified jobs and their schedules.
+preserves both verified jobs and their schedules. In each source layout,
+enqueue `privacy.delete_objects` through the actual legacy erasure producer
+and let the legacy worker record a retry. Use only evidence the legacy
+deployment actually records. Exercise retirement without promotion of that
+dispatch, and verify that a separate currently authorized domain operation
+is the only path to a replacement. Cover both eligible and ineligible
+replacement, preserve the underlying deletion obligations, and verify that
+interruption and restart cannot duplicate replacement work or leave protected
+startup enabled before cutover commits.
 In each source layout reconcile
 an abandoned in-flight ordinary attempt with retries remaining and one
 with its budget exhausted. Verify their history and retry times or terminal
@@ -1040,7 +1091,7 @@ restart after reservation commit and before confirmation dispatch. Separately
 drop the response after confirmation commits. Restart an API replica and
 assessment consumers before controller reconciliation. Verify that runner
 writes, issuance, delivery and scoring remain fenced even with matching
-local signing settings. Call the operator transition with current bindings
+local signing settings. Request the service's admission-resume staging action with current bindings
 and separately absent, failed, uncommitted, or stale fleet evidence. Verify
 each refusal leaves the revision and pause unchanged. Verify a fleet change
 invalidates earlier evidence. Read back the exact release and commit
@@ -1051,6 +1102,16 @@ Start the first call near the end of the evidence window. Hold it past
 expiry without exceeding the transaction timeout, then commit. Verify both
 an API replica and an assessment consumer remain paused, including after
 restart. Observe the request at the exact deadline and verify refusal.
+Use two connections to hold the exclusive fence until after expiry while
+the second action is already waiting. Verify that its first fenced read
+rejects the expired request and that the staged revision and pause persist
+across restart. With production grants, deny both resume actions to the
+direct operator login, including through the generic dispatcher. Start the
+second service-owned transaction with a valid request and hold it after
+the fenced observation but before commit until its five-second timeout.
+Verify rollback, the unchanged staged revision, and closed API and worker
+admission after restart. Verify callers cannot change the service's timeout
+or transaction boundary.
 Repeat with rollback, and verify fresh evidence can recover without
 reusing the expired request. Once the reservation commits, keep the
 original service request live while restarting the controller. Use barriers
@@ -1141,7 +1202,8 @@ delivery worker gets those and the two marked delivery-worker signatures.
 The validator gets pending-registration lookup and activation, drain lookup
 and recording, and both validation and resume validation begin and finish. The operator gets the gate lock-and-read, transition, configuration,
 rotation, and release recovery signatures. The release login gets only
-the reservation and confirmation signatures in the protected schemas. Only the gate owner
+the release reservation and confirmation and the two admission-resume signatures
+in the protected schemas. Only the gate owner
 gets the registry rotation signature through the grant shown above. A runtime login combines permissions only for its
 recorded capabilities. Compare each login's full set, including required
 signatures, against the same matrix at startup and deployment validation. Verify schema usage, deny direct protected
