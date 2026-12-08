@@ -464,7 +464,8 @@ records fresh successful evidence for its exact bindings. The operator
 stages the first protected release through the gate transition. The
 authorized deployment controller requests confirmation through the private
 release service. The operator reads back the exact committed release and
-verifies the deployment still matches before resuming traffic. This
+verifies the deployment still matches before committing the admission
+resume transition. This
 transition is available only to that
 closed installation incident and requires the same fresh zero-started and
 evidence checks as planned resume. The initial closed state cannot admit
@@ -684,23 +685,41 @@ the configuration phase, revisions, and signing generation while fenced.
 Require the specified run to remain the current successful validation and
 to be reserved by this pending release. Completion consumes the evidence, records the committed release identity
 and its incident, staging and open gate revisions, deployment revision,
-and signing generation, and opens the gate atomically. This second transaction records that the first committed
-and was observed within the window. The deadline bounds that observation.
-A timely observation authorizes only this bounded transaction to open
-admission when it commits. A confirmation that times out before committing
+and signing generation. In the same transaction it records the open gate
+revision with a durable admission pause bound to that release and its
+deployment. The deadline bounds the observation of committed staging.
+A timely observation authorizes only this bounded confirmation transaction. A confirmation that times out before committing
 rolls back. The committed reservation remains spent even when confirmation
 rolls back or never starts. Duplicate deliveries and restarted service
 instances cannot obtain authority to confirm that staging.
 After restart, timeout, or any uncertain outcome, keep ingress and consumers
 paused while the operator reads `read_release_state()`. This fixed read-only
 routine takes the shared gate fence and reads fresh committed state. It
-returns the gate state, incident and transition revision, configuration phase
+returns the gate state, durable pause state, incident and transition revision, configuration phase
 and revision, the current signing generation, and the pending or last
 committed release identity and its bindings. For a pending release, also
 return whether a reservation exists, omitting the attempt ID. Read the registry under its
 shared lock after the gate fence. Return no tenant rows, credentials, or
-probe details. Resume only when the current open revision matches the exact
-committed release and the deployed fleet and bindings still match. If the
+probe details. The operator checks the live fleet and bindings against the exact committed
+release returned by readback, then uses the fixed admission-resume operation
+on the existing operator-only gate transition. It takes the exclusive gate
+fence, checks that the current revision and incident identify that confirmed
+release, and rechecks stable configuration, deployment revision and signing
+generation before clearing the pause and advancing the revision atomically.
+The controller serializes fleet changes with readback and resume, and never
+requests resume after failed or uncertain verification. A stale or duplicate
+request cannot clear another revision's pause. The confirmation service
+cannot clear it.
+
+Ingress and every protected assessment consumer start paused until they
+observe effective admission for their own deployment. The fixed gate read
+treats a pending or confirmed release with its pause still set, missing
+binding, or a mismatched deployment as closed to protected work. API and
+worker operations enforce this in their fresh read under the existing
+maintenance fence before runner reads or writes, issuance, delivery, or
+scoring. No process-local flag or cached gate read grants admission. Keep
+the pause through controller and replica restarts. Unrelated queue work
+continues under its ordinary contract. If the
 gate is closed, begin fresh validation before staging again, even if the
 previous staging still appears fresh. Starting validation under the exclusive
 fence invalidates the old pending release. If a confirmation wins the fence
@@ -708,9 +727,10 @@ and commits first, replacement validation rejects the stale closed
 revision. Read the gate again and reconcile that committed release before
 proceeding. An open state with a changed or unverifiable deployment requires a new closed
 revision and fresh validation before traffic resumes. Configuration
-cannot change under the exclusive fence during confirmation. Admission starts
-only after completion commits. Keep ingress and scoring fenced on a pending release, including
-after process restart. If observation is late or bindings have changed,
+cannot change under the exclusive fence during confirmation or admission
+resume. Effective admission starts only after resume commits. Planned abort
+continues to use its existing pre-change checks and cannot clear a
+confirmed release's pause. If observation is late or bindings have changed,
 invalidate the pending release, leave admission closed, and require fresh
 validation. Duplicate confirmations never reopen a different incident.
 Refusal and rollback cannot open the gate. Use `VOLATILE` routines and hold
@@ -802,15 +822,23 @@ exhausted. Preserve existing pending and delayed tasks. Before enabling
 protected producers, consumers, or recovery sweeps, reconcile the
 identity of every legacy task that can still dispatch while legacy writers
 remain fenced. Decode the supported legacy input with the registered
-queue's typed decoder. Verify tenant identity against authoritative
-business data, or against the organization itself for organization-wide
-work. Under the task lock, persist the validated identity and derive
-the matching worker input. Preserve task IDs, schedules, retention,
+queue's typed decoder. Verify tenant identity and producer authority separately. For each tenant
+queue, require independently trusted provenance or domain state that
+establishes a committed authorization for the same operation, organization,
+and typed work identity. An existing organization or matching object alone
+does not establish authority, including for organization-wide work. Under
+the task lock, persist the verified identity and derive the matching worker
+input. Preserve task IDs, schedules, retention,
 attempt history, and remaining budgets. Registered non-tenant queues use
-their own typed contract. Unknown queues, invalid input, and missing,
-ambiguous, or mismatched identities keep protected serving paused until
-the migration operator resolves the row and verification succeeds. An
-unresolved task cannot be claimed or treated as absent for recovery.
+their own typed contract. Quarantine unknown queues, invalid input, and
+rows with missing, ambiguous, or mismatched identity or authority in
+durable migration state. A quarantined row cannot dispatch or authorize
+replacement work. Keep protected serving paused until the migration operator
+records a resolution for each row from trusted evidence. Verify the original
+for promotion, or retire it explicitly and regenerate work only when an
+authorized domain operation establishes its current eligibility. Record the
+disposition and any replacement identity so restart cannot promote the
+original or create a second replacement.
 After interruption, recheck committed reconciliations and continue under
 the legacy write fence. Release the protected fleet only after verifying
 all dispatchable tasks meet their queue contract, no legacy running task
@@ -834,7 +862,7 @@ retrying validation and staging. Recover first release using
 reopen. A pending release left across restart requires fresh validation
 and staging. If confirmation already committed, verify that exact release
 and the current deployment before lifting maintenance. Enable public runner traffic and
-scoring only after this first protected release has committed.
+scoring only after the admission-resume transition has committed.
 
 Single-role CI verifies forced row-level security, cross-tenant denial, normal
 template behavior, the disabled-runner responses and absence of issuance side
@@ -853,7 +881,10 @@ two organizations in one tenant queue across cutover. Verify authorized
 eligibility recognizes each original delayed task and recovery creates
 no duplicate. At the due time claim those same tasks and verify that
 each runs only the authorized work in its own organization. Verify a
-legacy task with unresolved identity keeps protected serving paused.
+well-formed delayed task whose identity resolves but lacks independent
+authority is quarantined and never claimed or used to regenerate work.
+Verify unresolved identity or authority keeps protected serving paused, and
+that reconciliation after restart preserves both verified jobs and their schedules.
 In each source layout reconcile
 an abandoned in-flight ordinary attempt with retries remaining and one
 with its budget exhausted. Verify their history and retry times or terminal
@@ -916,7 +947,7 @@ staging and reserve its attempt while fresh, then hold the maintenance fence
 on another connection.
 Begin confirmation before expiry, release the fence at the deadline or
 later, and verify that the fresh fenced read leaves admission closed.
-Verify confirmation admits only the same fenced revision after commit and
+Verify confirmation records only the same fenced revision after commit and
 that rollback keeps it closed. With the production grants and release
 entry point, verify direct operator confirmation is denied and callers
 cannot control the release session or transaction. Verify a different
@@ -931,9 +962,13 @@ fresh validation and staging are required even while the old pending row
 is fresh. Redeliver the request before replacement validation and verify the
 committed reservation prevents another confirmation. Repeat with a service
 restart after reservation commit and before confirmation dispatch. Separately
-drop the response after confirmation commits. Verify
-the operator reads the exact committed release and its bindings and can
-resume only the matching deployment. Once the reservation commits, keep the
+drop the response after confirmation commits. Restart an API replica and
+assessment consumers before controller reconciliation. Verify that runner
+writes, issuance, delivery and scoring remain fenced even with matching
+local signing settings. Verify a failed fleet check leaves the durable
+pause set, and stale revision or deployment requests cannot clear it.
+Read back the exact release, verify the matching fleet, and verify admission
+remains closed until the admission-resume transition commits. Once the reservation commits, keep the
 original service request live while restarting the controller. Use barriers
 to force both exclusive-fence orders between confirmation and replacement
 validation. For confirmation first, pause the restarted controller after

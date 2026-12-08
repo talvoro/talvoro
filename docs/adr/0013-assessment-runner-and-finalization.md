@@ -219,9 +219,14 @@ staging. Only that request may execute the fixed confirmation statement,
 once in its own database session. A rollback or interruption leaves the
 reservation spent and requires fresh validation and staging if still closed. It uses the configured
 five-second PostgreSQL transaction limit and a server with prepared
-transactions disabled. No work is admitted before commit. The operator
-reads a fenced projection of the exact committed release before resuming
-after restart or an uncertain outcome. If admission remains closed, require
+transactions disabled. Confirmation commits a release with a durable
+admission pause tied to its incident, revision, deployment and signing
+generation. Ingress, API admission under the maintenance fence, and every
+protected assessment consumer enforce the pause across startup and restart.
+The operator reads back the exact committed release, verifies the live
+deployment, and clears the pause with the fenced admission-resume transition
+defined in the database runbook. Effective admission begins after that
+transition commits. If confirmation did not commit, require
 new validation and staging, even if an earlier pending release is fresh.
 After a controller restart, the original service request may still finish.
 If it commits first, reconcile that exact release under the fence before
