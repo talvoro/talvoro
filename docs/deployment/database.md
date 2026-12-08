@@ -1193,9 +1193,13 @@ schema-qualified names and full argument signatures for these capabilities:
 | Dedicated admission reconciler | Read the minimum disposition evidence and resolve a specific admission without changing pending restrictions |
 | Any other login, including deployment validation and release | None |
 
-Grant schema usage only to the dedicated owner and logins with an active
-or grant-installed deletion capability. A serving login receives the union
-for those capabilities. Keep the reconciler capability separate from serving logins.
+On fresh installs and both legacy upgrades, grant and verify protected schema
+usage for the dedicated owner, the recorded admission reconciler, and serving
+logins with an active or grant-installed deletion capability. A serving login
+receives the union of routine grants for its capabilities. Verify the
+reconciler's effective schema usage and exact reconciliation routine allowlist
+independently of the serving capability tuples. The reconciler has empty
+dispatch and policy-write capability sets.
 In addition to protected-schema access, the migration inventories every
 persistent input used to authorize deletion and the operations that can
 change it. Include candidate activity, candidate and business-unit country,
@@ -1343,6 +1347,9 @@ target changes. Each successor must carry forward those requirements or
 authenticated references that enumerate them. Before reopening, under the
 fence verify the current epoch, an empty verified outstanding set, and that
 the replacement proves continuity through every retained recovery boundary.
+Compare the complete boundary set used for that decision with the set
+independently authenticated by the current authority. Missing, unexpected, or
+unverifiable records keep both paths fenced across restart.
 An empty outstanding set cannot authorize reopening when lineage, replay,
 or marker evidence is missing or unverifiable.
 Clear a registration as aborted only with trusted proof that the original
