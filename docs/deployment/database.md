@@ -97,23 +97,22 @@ before cutover.
 
 The routines may write only the fields their operations own. Set task input,
 queue identity, and retention on enqueue and keep them immutable during
-worker transitions. On every lease-bound mutation, atomically match the
-queue, task, current attempt and lease, and check with database time that
-the lease is still valid. Claim, expired-lease recovery, renewal, completion,
+worker transitions. Claim, expired-lease recovery, renewal, completion,
 failure, and deferral all lock the task row before locking or creating an
 attempt row. Keep both locks through the transaction. No protected operation
-may hold an attempt lock while acquiring its task lock. After acquiring the
-locks, sample the live database clock
+may hold an attempt lock while acquiring its task lock. Each holder operation
+atomically matches the queue, running task, current active attempt, and
+lease. After acquiring both locks, sample the live database clock
 (`clock_timestamp()`) and require it to be strictly before lease expiry.
-If the lease expires during the lock wait, leave both rows unchanged.
-Every holder operation also requires a running task and its current active
-attempt. Renewal keeps that attempt active. Completion, failure, and
+A holder operation whose lease expires during the lock wait leaves both
+rows unchanged. Renewal keeps that attempt active. Completion, failure, and
 deferral close the attempt and invalidate its lease in the same transaction
 as the task transition, even when failure schedules another attempt.
 Retain ended attempts as history. A delayed operation from an ended attempt
 leaves the task, result, and history unchanged. Initial claim applies its
-own locked eligibility checks. Reclaim requires an expired active attempt
-and remaining attempts, then closes the old attempt and installs the new
+own locked eligibility checks. Reclaim uses the post-lock database clock
+and requires it to be at or after the current active attempt's lease expiry.
+With attempts remaining, it closes the old attempt and installs the new
 active attempt with a new lease atomically. Keep SQL fixed, qualify objects,
 and use a fixed trusted search path in any owner-executed routine. Install
 routines and restrictive grants in the same transaction. Serving identities
@@ -329,6 +328,8 @@ GRANT EXECUTE ON FUNCTION assessment_gate.register_delivery_worker()
     TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.admit_delivery_worker(uuid)
     TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.activate_delivery_worker(uuid)
+    TO :"validator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.read_delivery_drain(bigint, uuid, bigint)
     TO :"validator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.record_delivery_drain(bigint, uuid, bigint, uuid, uuid[])
@@ -396,28 +397,46 @@ with matching signing settings.
 
 Before the controller invokes `configure_deployment` to begin changes,
 close admission and establish that the previous serving fleet cannot still
-hand off an invitation. A delivery worker calls `register_delivery_worker()` once per process and
-commits the registration before its first final guard. Under the shared
+hand off an invitation. A delivery worker calls `register_delivery_worker()`
+once per process to create and commit a pending registration. Under the shared
 maintenance fence the routine requires open admission and checks that
 `session_user` is a recorded delivery worker role. It creates a unique
 database-issued registration ID and an independent unguessable handle
-bound to that login. Store the current top-level transaction ID with the
-registration and refuse admission from that transaction. The worker keeps the handle in process memory and
+bound to that login. Bind the registration to the current gate and
+deployment revisions, and store its top-level transaction ID. The worker
+keeps the handle in process memory and
 never shares or logs it. The protected inventory and the validator's
 snapshot expose the registration ID without the handle.
+
+The supervisor durably binds the registration ID to the authenticated
+process instance, login, and deployment generation. After verifying that
+binding and that the process is serving in the current deployment, only the
+validator can call `activate_delivery_worker(registration_id)`. The routine
+takes the shared maintenance fence, checks open admission and the current
+gate and deployment revisions, and activates only a matching pending
+registration visible from an earlier committed transaction. Record the
+activation and its top-level transaction ID in the same transaction.
+Activation commits before the registration can admit a handoff. Keep the supervisor's
+binding available until the registration is retired, even after process exit
+or supervisor restart. Repeating activation for the same registration cannot
+change the binding or reactivate a retired registration.
 
 The worker calls `admit_delivery_worker(handle)` in the final guard
 transaction before signing and tenant locks. The routine takes the shared
 fence, freshly checks open admission, and requires a committed live
-registration bound to the caller's login and handle. Hold the fence through
+activated registration bound to the caller's login and handle. Activation
+from the guard's own top-level transaction is ineligible. Hold the fence through
 the final guard commit. The routine grants no tenant access or authority to
 change the gate. A worker tracks each in-flight handoff from before entering
 the guard until the provider call returns or the worker abandons the send
 with no continuation that can invoke the provider. The worker disables
 new handoffs before reporting drain and never reuses a drained registration.
 Restarts register again. Closure takes the exclusive fence and freezes a
-snapshot of all live registrations across replicas and deployment generations.
-Any instance admitted before closure is included. Keep registrations in the
+snapshot of all activated live registrations across replicas and deployment
+generations. Any instance admitted before closure is included. The same
+closure transaction retires pending registrations, which had no authority
+to admit handoffs. Activation racing closure either commits before the
+snapshot and is included or is refused. Keep activated registrations in the
 inventory until the database can retire them based on committed drain
 evidence. Preserve the closed snapshot through subsequent configuration
 revisions while the gate stays continuously closed.
@@ -487,7 +506,8 @@ Use a separate validator identity to check the intended serving release,
 fleet, signing state, and effective privileges while public traffic is
 paused. Under the exclusive fence, `begin_validation` checks the matching
 closed incident and the stable configuration revision. It replaces any
-earlier run and records a unique run ID, the current signing generation,
+earlier run and clears any pending release that reserved it in the same
+transaction. It records a unique run ID, the current signing generation,
 the deployment revision, and the database clock time before the probes.
 The validator checks the observed deployment against the manifest for that
 revision, including release and fleet identity. It records the result
@@ -515,8 +535,9 @@ is missing or equals its current top-level ID, including under a savepoint.
 A matching pending row read from another transaction under READ COMMITTED
 establishes that staging committed. Check database time after that read and
 require it to be strictly before the original 60-second deadline. Recheck
-the configuration phase, revisions and signing
-generation while fenced. Completion consumes the evidence and opens the
+the configuration phase, revisions, and signing generation while fenced.
+Require the specified run to remain the current successful validation and
+to be reserved by this pending release. Completion consumes the evidence and opens the
 gate atomically. This second transaction records that the first committed
 and was observed within the window. Admission starts only after completion
 commits. Keep ingress and scoring fenced on a pending release, including
@@ -540,7 +561,9 @@ Check relation and column grants, default privileges, role membership and
 grants reachable through `SET ROLE`, in addition to direct privileges.
 The live startup check uses the same expected layout with the actual
 deployed identities. In this layout registration and ordinary jobs use the
-protected queue operations even if assessment runner capability is off. A failed check leaves the service paused. Repeat the
+protected queue operations. Run the same startup layout and effective
+queue privilege checks when the assessment runner is disabled. A failed
+check leaves the service paused. Repeat the
 revoke and grant sequence in migrations that add or replace protected routines.
 
 #### Single-role development and CI

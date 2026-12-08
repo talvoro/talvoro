@@ -19,12 +19,16 @@ voiding remain available. Turning the flag off on a serving deployment
 requires the planned drain or emergency cancellation procedure in A2. It
 cannot leave started attempts waiting for signing-dependent work.
 
+Whenever the database binding selects the protected layout, require the
+startup role, routine allowlist, and effective queue privilege checks in
+the [database runbook](../deployment/database.md#assessment-signing-registry-and-maintenance-gate)
+before the API or any worker serves. This applies with the runner disabled.
+On failure, keep the process paused.
+
 With it on, each API and signing-dependent worker must have a 32-byte
 `ASSESSMENT_LINK_KEY`, a positive `ASSESSMENT_LINK_GENERATION`, and a canonical
 `ASSESSMENT_RUNNER_ORIGIN` (HTTPS scheme and authority, no credentials, path,
-query, or fragment). Before serving, verify the protected role layout, the registry
-and gate routine allowlists, and the queue privileges in the [database runbook](../deployment/database.md#assessment-signing-registry-and-maintenance-gate).
-The registry must contain exactly one active singleton whose generation, SHA-256
+query, or fragment). Require the protected role layout. The registry must contain exactly one active singleton whose generation, SHA-256
 key fingerprint, and origin match all three local settings. Require a readable
 durable maintenance gate and check its state under the fence for operations
 covered by A2. A planned drain still permits admitted attempts to finish.
@@ -166,8 +170,10 @@ Store the gate in a protected non-public schema, outside runtime bulk grants.
 Runtime identities may execute its fixed shared-lock-and-read routine.
 Only configured invitation delivery worker identities may also execute the
 fixed fleet registration and admission routines. The validator alone can
-read the closed fleet snapshot and record drain evidence through the dedicated
-routines. Runtime, validator, and operator identities have no direct gate
+activate a pending registration after verifying a durable supervisor binding,
+read the closed fleet snapshot, and record drain evidence. Only committed
+activations can admit handoffs. Closure retires pending registrations and
+includes live activated registrations in the snapshot. Runtime, validator, and operator identities have no direct gate
 table access.
 Every gate decision reads the committed state, incident identifier, and transition
 revision after obtaining the required fence. With an advisory fence, use READ
@@ -197,8 +203,11 @@ check, validate freshness against the live database clock. The database
 stamps staging with its top-level transaction ID. Only a separate
 transaction may confirm a freshly observed pending release before the
 original deadline for the matching incident, revisions, and signing
-generation. Its commit consumes the evidence and opens admission. Expired or invalidated
-pending releases require fresh validation. The separate deployment validator
+generation. Confirmation requires the reserved validation to remain current
+and successful. Starting a new validation invalidates the earlier pending
+release in the same transaction. Confirmation consumes the evidence and opens
+admission on commit. Expired or invalidated pending releases require fresh
+validation. The separate deployment validator
 records the result, bound to the closed incident, transition revision, active
 signing generation, and stable deployment configuration revision checked.
 Each run completes once and expires from probe start. The database runbook
