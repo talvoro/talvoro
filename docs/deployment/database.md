@@ -95,6 +95,28 @@ transactional enqueue on the caller's tenant connection as required by ADR
 0008 §2. Preserve scheduled execution and processing of jobs already queued
 before cutover.
 
+The installation binding authorizes each authenticated database login for
+explicit queue and operation pairs. The migration identity owns this mapping.
+Use `session_user` and the fixed queue identity, never a caller-supplied role
+or a tenant setting, to resolve the mapping. Every operation checks its pair,
+including producer and worker registration, scheduling, initial claim,
+recovery, and lease-holder mutations. For operations on an existing task or
+attempt, check the authorized queue against the locked task's stored queue.
+A lease proves current attempt ownership within an authorized queue. It grants
+no authority over another queue. Assessment work also requires the assessment
+capability and gate checks for the operation. Deferral of an already held
+lease remains available as specified below. Reject an unauthorized request
+before writing queue or registration state. Protect the bindings from serving
+logins and reconcile them in the same transaction as routine grants.
+
+The S2 installer owns one list of exact schema-qualified queue routine
+signatures, with argument types, operation, and eligible login classes. It
+uses this list for grants and startup and deployment checks. Check both the
+effective signature set and the configured queue-operation pairs. An API-only
+producer has only registration and enqueue for its bound queues. An ordinary
+worker has no assessment queue pairs. Maintenance-only cleanup never enters
+a serving login's allowed set.
+
 The routines may write only the fields their operations own. Set task input,
 queue identity, and retention on enqueue and keep them immutable during
 worker transitions. Claim, expired-lease recovery, renewal, completion,
@@ -376,7 +398,16 @@ first registry record, the installer commits the closed installation state
 and initial changing revision with that same transaction stamp. A later
 transaction may use the rotation entry point with expected generation zero
 only for the uninitialized singleton. The registry never returns to
-generation zero. The gate transition takes the expected state, expected revision, incident identifier,
+generation zero. The installer assigns the closed installation state its own
+incident ID and initial transition revision. It preserves both across retries.
+With the first generation committed and the intended deployment observable,
+the operator marks that same changing configuration stable. The validator
+records fresh successful evidence for its exact bindings. The operator
+stages the first protected release through the gate transition and confirms
+it in a separate transaction. This transition is available only to that
+closed installation incident and requires the same fresh zero-started and
+evidence checks as planned resume. The initial closed state cannot admit
+runner or scoring traffic. The gate transition takes the expected state, expected revision, incident identifier,
 and requested transition. The core operation is the supported operator entry
 point. The database routine enforces the boundary for every invocation. It
 rejects isolation other than READ COMMITTED, acquires the exclusive fence in
@@ -387,8 +418,9 @@ revision has advanced since the planned close. A successful planned resume
 requires a completed drain and validated deployment. An emergency reopen
 requires committed cancellation and validated deployment. Both operations
 check the matching closed state, incident, and revision and verify that no
-started attempts remain across organizations. Each transition refuses a
-request for the other kind of closure.
+started attempts remain across organizations. The `release_installation` transition matches only the initial closed
+installation state. Each transition refuses a request for a different kind
+of closure.
 
 Before applying a fleet, release, signing, or privilege change during a
 closed incident, the deployment controller commits an increment of the
@@ -539,8 +571,8 @@ owner stores that result in the protected gate schema. Only the validator
 can begin or finish validation. Only the operator can transition the gate.
 Neither can directly read or write the validation table.
 
-Planned resume and emergency reopen first stage a release under the
-exclusive gate fence. Compare the successful validation result with the
+First installation release, planned resume, and emergency reopen first stage
+a release under the exclusive gate fence. Compare the successful validation result with the
 current incident, transition revision, deployment revision, and signing
 generation. Check for started attempts, then check live database time
 against the original probe-start deadline. The transaction records the
@@ -548,8 +580,15 @@ pending release, stamps it with the database's current top-level transaction
 ID, and reserves that result in the same write while admission stays closed.
 Rollback leaves the gate unchanged.
 
-In a new transaction, the operator calls `confirm_release` with the gate
-revision, incident, and validation run ID. It takes the same fence and
+In a fresh connection, the operator runs `confirm_release` as a single
+autocommit statement with the gate revision, incident, and validation run ID.
+Provision [PostgreSQL 17's `transaction_timeout`](https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-TRANSACTION-TIMEOUT) at five seconds for the
+operator login in this database, before the confirmation transaction starts.
+Validate that the connection and the routine observe a nonzero timeout no
+greater than five seconds. Require `max_prepared_transactions = 0` on the protected database server and
+verify that setting at provisioning and startup. Staging, validation, and
+confirmation use separate transactions. The controller never waits on
+external work between confirmation and commit. It takes the same fence and
 freshly reads the pending release. It refuses if the staging transaction ID
 is missing or equals its current top-level ID, including under a savepoint.
 A matching pending row read from another transaction under READ COMMITTED
@@ -560,9 +599,14 @@ Require the specified run to remain the current successful validation and
 to be reserved by this pending release. Completion consumes the evidence and opens the
 gate atomically. This second transaction records that the first committed
 and was observed within the window. The deadline bounds that observation.
-A timely observation authorizes this same fenced transaction to open admission
-when it commits, even if commit finishes after the deadline. Configuration
-cannot change under the exclusive fence during that interval. Admission starts
+A timely observation authorizes only this bounded transaction to open
+admission when it commits. A confirmation that times out before committing
+rolls back, and the controller requires a fresh validation and staging before
+retrying. For uncertain commit outcomes, keep ingress and consumers paused
+until the controller reads back the committed outcome and verifies the deployed
+fleet and bindings still match. A changed or unverifiable deployment needs a
+new closed revision and fresh validation before traffic resumes. Configuration
+cannot change under the exclusive fence during confirmation. Admission starts
 only after completion commits. Keep ingress and scoring fenced on a pending release, including
 after process restart. If observation is late or bindings have changed,
 invalidate the pending release, leave admission closed, and require fresh
@@ -655,16 +699,24 @@ exhausted. Leave existing pending and delayed tasks intact. Start the protected 
 only after verifying that no legacy running task remains and the old fleet
 still cannot write.
 
-Run the same bootstrap, `ats-api migrate`, and
-`ats-api provision-assessment` command used for a fresh protected installation,
-recording the retained migration login and the new runtime login. Keep the
-installer independently callable so an already recorded tenant-schema
-migration never has to be replayed. Initialize the signing singleton using
-the operator's rotation routine with expected generation zero, the first key
-fingerprint, and origin. Initialize and verify the maintenance gate before
-unpausing the fleet. Restart the API and workers with
-`ASSESSMENT_RUNNER_ENABLED=true` only after signing state and privileges match
-the intended deployment.
+Use the same bootstrap, `ats-api migrate`, and `ats-api provision-assessment`
+command as for a fresh protected installation. To resume after interruption,
+keep the legacy credentials fenced and inspect the durable installation
+binding, ownership and migration ledgers before restarting provisioning.
+Run the one-time bootstrap only if the binding is absent and the expected
+roles and schema are unused. If a binding exists, verify that it matches the
+target database, retained owner, and replacement identities before continuing.
+Stop on inconsistent state. Recheck the reconciled queue under the legacy
+fence, resume migrations from their ledger, and rerun the installer while
+the fleet is paused. It preserves the existing incident and signing state.
+Rotate from generation zero only if signing is still uninitialized. Otherwise
+verify the committed fingerprint and origin against the intended configuration.
+Read the phase and revision before marking the installation stable or
+retrying validation and staging. Reuse a pending release only when its
+committed bindings and current validation still match and are fresh. If
+confirmation already committed, verify that exact release and the current
+deployment before lifting maintenance. Enable public runner traffic and
+scoring only after this first protected release has committed.
 
 Single-role CI verifies forced row-level security, cross-tenant denial, normal
 template behavior, the disabled-runner responses and absence of issuance side
@@ -721,10 +773,15 @@ after expiry and verify that admission stays closed after restart. Commit
 staging while fresh, then hold the maintenance fence on another connection.
 Begin confirmation before expiry, release the fence at the deadline or
 later, and verify that the fresh fenced read leaves admission closed.
-In a separate case, observe valid staging before expiry and delay the confirmation
-commit across expiry. Verify that admission stays closed until commit and that
-rollback keeps it closed. Verify that a successful delayed commit opens only the
-same fenced revision and that no configuration change can interleave.
+Verify confirmation admits only the same fenced revision after commit and
+that rollback keeps it closed. In a direct database fixture, hold a confirmation
+open after a timely observation through the five-second transaction timeout.
+Verify the session terminates, no open transition commits, and a fresh
+validation and staging are required. Verify the protected deployment rejects
+a missing or excessive timeout and enabled prepared transactions. Interrupt
+cutover after bootstrap and after provisioning in each legacy layout. Verify
+that recovery preserves the binding, incident, queue history, and committed
+signing generation and leaves admission closed through first release staging.
 Independently delay the zero-started check to expiry and verify that only
 fresh validation can release the incident.
 Directly abort a
@@ -769,11 +826,11 @@ applicable legal hold, including when no erasure request exists yet. Normal
 erasure clears them when policy permits. Preserve terminal results. Keep runner
 requests and signing-dependent work paused through the privilege checks below.
 
-For either a completed planned upgrade or an emergency recovery, restore and
+For first installation, a completed planned upgrade, or emergency recovery, restore and
 validate the serving routes while maintenance mode still controls traffic.
 The validator records the successful result before the deployment operator
-explicitly resumes the matching planned incident or reopens the matching
-emergency incident. The database stages the release and verifies the zero-started condition.
+explicitly releases the matching installation incident, resumes the matching
+planned incident, or reopens the matching emergency incident. The database stages the release and verifies the zero-started condition.
 Only committed outcomes count toward a completed drain or emergency
 cancellation. Confirm the committed pending release within the original
 validation window, in a new transaction, before opening admission. After
@@ -789,14 +846,17 @@ database read.
 After fresh setup and each upgrade, compare effective privileges with an allowlist for
 every deployed API and worker identity. Enumerate the registry and gate schemas' routines by
 qualified name and full argument signature, including overloads and procedures. Resolve
-effective privileges through direct, inherited, assumable, and PUBLIC grants. The registry allowlist
-permits runtime execution only of its fixed lock-and-read signature. The gate
-allowlist permits that gate's lock-and-read for runtime logins and the two
-fleet routines only for recorded delivery worker logins. Only the validator
-may read the closed drain snapshot and record evidence through the fixed
-drain signatures or invoke the validation routines. Only the operator may
-invoke transition, deployment configuration, signing rotation through the
-gate, and release confirmation. Verify schema usage, deny direct protected
+effective privileges through direct, inherited, assumable, and PUBLIC grants. Use the exact schema-qualified signatures in the installer SQL above as the
+single matrix for provisioning and effective-privilege checks. A separate
+API or ordinary worker gets both runtime lock-and-read signatures. A bound
+delivery worker gets those and the two marked delivery-worker signatures.
+The validator gets pending-registration lookup and activation, drain lookup
+and recording, and validation begin and finish. The operator gets the gate
+lock-and-read and its four transition, configuration, rotation and confirmation
+signatures. Only the gate owner gets the registry rotation signature through
+the grant shown above. A runtime login combines permissions only for its
+recorded capabilities. Compare each login's full set, including required
+signatures, against the same matrix at startup and deployment validation. Verify schema usage, deny direct protected
 table access and object creation for those logins, and deny inheritance or
 assumption of privileged roles by runtime identities. An additional callable signature or any other failed check keeps all
 entry points paused. To enable the runner on a single-role installation, first configure

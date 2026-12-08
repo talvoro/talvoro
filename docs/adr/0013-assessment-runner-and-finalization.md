@@ -201,8 +201,10 @@ reopen.
 Emergency reopen matches the emergency-closed state, revision, and incident
 under the same fence. It requires completed cancellation, a successful and
 unexpired deployment validation record for the exact incident and revision,
-and the fresh zero-started check below. Planned resume and emergency reopen
-stage a pending release, with admission still closed. After the zero-started
+and the fresh zero-started check below. First protected release uses the
+installer's committed closed incident, a stable initialized configuration,
+and the same validation and zero-started checks. First release, planned resume,
+and emergency reopen stage a pending release with admission still closed. After the zero-started
 check, validate freshness against the live database clock. The database
 stamps staging with its top-level transaction ID. Only a separate
 transaction may confirm a freshly observed pending release before the
@@ -210,10 +212,12 @@ original deadline for the matching incident, revisions, and signing
 generation. Confirmation requires the reserved validation to remain current
 and successful. Starting a new validation invalidates the earlier pending
 release in the same transaction. The deadline bounds the fenced confirmation
-observation. A timely observation authorizes that transaction to consume the
-evidence and open admission on commit even if the commit finishes later. No work
-is admitted before commit, and the exclusive fence prevents the protected
-configuration from changing between observation and commit. Expired or invalidated
+observation. Run confirmation in one autocommit statement with the operator
+login's verified five-second PostgreSQL transaction limit and prepared
+transactions disabled. No work is admitted before commit. A timeout that
+rolls back requires a new validation and staging. An uncertain outcome or
+changed deployment keeps traffic paused under the recovery rules in the
+database runbook. Expired or invalidated
 pending releases require fresh validation. The separate deployment validator
 records the result, bound to the closed incident, transition revision, active
 signing generation, and stable deployment configuration revision checked.
