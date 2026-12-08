@@ -109,11 +109,28 @@ lease remains available as specified below. Reject an unauthorized request
 before writing queue or registration state. Protect the bindings from serving
 logins and reconcile them in the same transaction as routine grants.
 
+For tenant work, enqueue checks organization authority before inserting a
+task. Resolve the organization from the authoritative business row named by
+the typed work identity and persist it with the task. Reject a missing row
+or an organization mismatch. A scoped producer or recovery login needs an
+explicit enqueue binding for that organization and queue. Fleet-wide
+recovery requires a fleet binding for enqueue on that queue. When a
+producer serves several organizations, require proof of the authorized
+tenant operation in the same transaction as the enqueue. The protected
+routine verifies the proof binds the authenticated producer, organization,
+queue, typed work identity, and current transaction. Only the trusted
+tenant operation can establish the proof after it enforces the principal's
+permission and checks the business row. Generic queue callers cannot mint
+that proof. A caller-provided organization, role, or tenant setting alone
+grants no authority. Refusal aborts the originating tenant operation so
+neither business state nor queue state commits. A permitted enqueue commits
+or rolls back with that operation on the original connection.
+
 The S2 installer owns one list of exact schema-qualified queue routine
 signatures, with argument types, operation, and eligible login classes. It
 uses this list for grants and startup and deployment checks. Check both the
 effective signature set, the configured queue-operation pairs, and the
-organization scopes of all recovery bindings. An API-only
+organization scopes of recovery and enqueue bindings. An API-only
 producer has only registration and enqueue for its bound queues. An ordinary
 worker has no assessment queue pairs. Maintenance-only cleanup never enters
 a serving login's allowed set.
@@ -438,8 +455,11 @@ incident ID and initial transition revision. It preserves both across retries.
 With the first generation committed and the intended deployment observable,
 the operator marks that same changing configuration stable. The validator
 records fresh successful evidence for its exact bindings. The operator
-stages the first protected release through the gate transition and confirms
-it in a separate transaction. This transition is available only to that
+stages the first protected release through the gate transition. The
+authorized deployment controller requests confirmation through the private
+release service. The operator reads back the exact committed release and
+verifies the deployment still matches before resuming traffic. This
+transition is available only to that
 closed installation incident and requires the same fresh zero-started and
 evidence checks as planned resume. The initial closed state cannot admit
 runner or scoring traffic. The gate transition takes the expected state, expected revision, incident identifier,
@@ -678,8 +698,9 @@ committed release and the deployed fleet and bindings still match. If the
 gate is closed, begin fresh validation before staging again, even if the
 previous staging still appears fresh. Starting validation under the exclusive
 fence invalidates the old pending release. If a confirmation wins the fence
-and commits first, reconcile that committed release before proceeding. An
-open state with a changed or unverifiable deployment requires a new closed
+and commits first, replacement validation rejects the stale closed
+revision. Read the gate again and reconcile that committed release before
+proceeding. An open state with a changed or unverifiable deployment requires a new closed
 revision and fresh validation before traffic resumes. Configuration
 cannot change under the exclusive fence during confirmation. Admission starts
 only after completion commits. Keep ingress and scoring fenced on a pending release, including
@@ -818,7 +839,16 @@ bound recovery sweep receives only eligibility for its authorized queue,
 organization, and work identity. Hold queue and operation constant and verify
 a scoped login cannot read another organization's eligibility. Verify a
 dedicated, explicitly fleet-bound recovery identity can cover both organizations
-in its own queue, and verify a missing binding denies access. Verify that an existing task's input and retention stay fixed
+in its own queue, and verify a missing binding denies access. For enqueue, use two organizations
+with valid work identities in the same queue. Verify a scoped producer and
+a scoped recovery login can enqueue in their bound organization and are
+denied for the other. Hold queue and operation constant. For a shared
+producer, verify that a trusted tenant operation commits business and queue
+state together, rolls both back together, and cannot enqueue for the other
+organization. Reject proof missing or bound to a different producer,
+organization, queue, work identity, or transaction. Verify each denial leaves
+both organizations' business and queue state unchanged. Verify that an
+existing task's input and retention stay fixed
 through the queue routines. Verify that completion, renewal, failure, and
 deferral with an invalid, expired, or superseded lease leave the current
 task and its attempt unchanged, and that the current holder can complete
@@ -874,7 +904,13 @@ committed reservation prevents another confirmation. Repeat with a service
 restart after reservation commit and before confirmation dispatch. Separately
 drop the response after confirmation commits. Verify
 the operator reads the exact committed release and its bindings and can
-resume only the matching deployment. Verify the protected deployment
+resume only the matching deployment. Once the reservation commits, keep the
+original service request live while restarting the controller. Use barriers
+to force both exclusive-fence orders between confirmation and replacement
+validation. If confirmation commits first, recovery reconciles that exact
+release and keeps traffic paused until its bindings are verified. If
+replacement validation commits first, the original request cannot open
+admission or modify the replacement state. Verify the protected deployment
 rejects a missing or excessive timeout and enabled prepared transactions. Interrupt
 cutover after bootstrap and after provisioning in each legacy layout. Verify
 that recovery preserves the binding, incident, queue history, and committed

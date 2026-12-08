@@ -223,6 +223,10 @@ transactions disabled. No work is admitted before commit. The operator
 reads a fenced projection of the exact committed release before resuming
 after restart or an uncertain outcome. If admission remains closed, require
 new validation and staging, even if an earlier pending release is fresh.
+After a controller restart, the original service request may still finish.
+If it commits first, reconcile that exact release under the fence before
+resuming. If replacement validation commits first, the original request
+leaves admission closed and the replacement state intact.
 A changed or unverifiable deployment keeps traffic paused under the
 recovery rules in the database runbook. The separate deployment validator
 records the result, bound to the closed incident, transition revision, active
