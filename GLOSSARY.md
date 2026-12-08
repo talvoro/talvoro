@@ -379,5 +379,5 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Unconfirmed phone match (import)**: a row whose only shared identity key with a candidate is their phone number. The import reports a line-level error and leaves both candidate keys and applications untouched.
 - **Key mismatch (import)**: a row whose keys point to one candidate but disagree with one of that candidate's stored keys; it is refused, never merged.
 - **Commit (import)**: the background run that writes a previewed batch, row by row, through the same core functions as the REST API, deciding each row again.
-- **Changed since preview**: a committed row whose outcome differs from its preview because the unit's records changed in between.
+- **Changed since preview**: a processed row whose outcome differs from its preview, including a row withheld because its subject or write effects changed.
 - **Import purge**: clearing stored source and row data and queuing permanent file deletion after access has been revoked. Non-PII history remains.
