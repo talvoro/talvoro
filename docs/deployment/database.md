@@ -110,8 +110,13 @@ or a tenant setting, to resolve the mapping. Every operation checks its pair,
 including producer and worker registration, scheduling, initial claim,
 recovery, and lease-holder mutations. For operations on an existing task or
 attempt, check the authorized queue against the locked task's stored queue.
-A lease proves current attempt ownership within an authorized queue. It grants
-no authority over another queue. Assessment work also requires the assessment
+For tenant tasks, use the canonical organization stored with the task.
+When the operation has an organization scope, enforce it on the locked task
+before returning any payload, issuing a lease, or changing state. This applies
+to claim, expired-lease recovery, renewal, completion, failure, and deferral.
+Filter claim candidates by scope and recheck after locking. An absent binding
+for a scoped operation denies access. Fleet access requires an explicit fleet
+binding. A lease proves attempt ownership only within the authorized scope. Assessment work also requires the assessment
 capability and gate checks for the operation. Deferral of an already held
 lease remains available as specified below. Reject an unauthorized request
 before writing queue or registration state. Protect the bindings from serving
@@ -1168,9 +1173,13 @@ the bucket or filesystem root and tenant prefix, as applicable. Bind
 consumption to the same destination. Before consumption and again at
 handoff, verify the effective destination of the provider request against
 the admission. Pin that destination through dispatch and reject any
-redirect or fallback that changes it. If the destination is unknown or
-differs, send no request and keep the obligation unresolved for fenced
-reconciliation. Dispatch only from a verified committed admission. Bind
+redirect or fallback that changes it. The destructive operation must address the admitted immutable version or
+delete marker, or enforce the admitted generation atomically as part of the
+delete. A preceding metadata read cannot substitute for that condition.
+Disable protected destructive dispatch on backends that cannot enforce the
+condition. If the destination or generation cannot be verified or no longer matches,
+keep the obligation for fenced reconciliation. A conditional request must
+leave any replacement generation untouched. Dispatch only from a verified committed admission. Bind
 that admission to one authenticated dispatcher
 process instance and consume its right to dispatch durably before handing
 off the request. Require current proof of possession of the instance
@@ -1202,8 +1211,8 @@ return a retryable result without reporting that the restriction took effect.
 Under the fence, an authorized conflicting policy change records a
 durable pending restriction when an earlier admission is unresolved.
 Commit that restriction before returning a retryable result. The policy
-change itself cannot commit or report success while the earlier request
-can still be dispatched. The pending restriction is bound to the tenant,
+change cannot commit or report success while the earlier request
+can still be dispatched or take effect at the provider. The pending restriction is bound to the tenant,
 the affected policy scope, and the authorized operation. Repeating that
 operation keeps the existing pending restriction. Every later admission
 checks pending restrictions in its fresh read under the fence. Resolving the
@@ -1214,11 +1223,14 @@ under the fence. Record the disposition and retire the pending record in
 the same transaction as that decision. Each admitted provider request is
 single-use and has a bounded execution deadline. The durable admission
 survives connection loss, process restart and cutover. Resolve it only after
-the handoff has happened with a known disposition, or after trusted evidence
-proves the old dispatcher can no longer send and no destructive request is
-still queued for dispatch. A lost session, elapsed deadline or expired work
-lease alone proves neither. If the disposition is uncertain, surface the
-admission for reconciliation and keep the conflict fenced.
+establishing the terminal outcome of every possibly
+accepted request for the admission, or proving that no request left the
+dispatcher and that it can no longer send. For an ambiguous handoff, require
+provider-side evidence tied to that request and destination that the operation
+has finished or can no longer take effect. A client timeout, an empty local
+queue, a restarted dispatcher, or an expired work lease does not establish a
+terminal provider outcome. When authoritative evidence is unavailable, keep the
+admission unresolved and keep conflicting policy writes fenced.
 
 Keep admissions, dispatch consumption, and pending restrictions in a
 protected schema outside the application grants on `public`. The owner
@@ -1647,8 +1659,12 @@ producer, verify that a trusted tenant operation commits business and queue
 state together, rolls both back together, and cannot enqueue for the other
 organization. Reject proof missing or bound to a different producer,
 organization, queue, work identity, or transaction. Verify each denial leaves
-both organizations' business and queue state unchanged. Verify independently
-supplied worker scope or work identity is rejected. Verify permitted enqueue
+both organizations' business and queue state unchanged. With an otherwise claimable tenant task in the same queue, verify a scoped
+worker receives no payload or lease outside its scope. Repeat with an expired
+lease eligible for reclaim. For each holder operation, use an otherwise current
+lease with a login whose scope excludes the task's organization. Verify the
+task and attempt remain unchanged. Verify the corresponding in-scope operations
+succeed. Verify independently supplied worker scope or work identity is rejected. Verify permitted enqueue
 and claim deliver exactly the authorized organization and typed work identity
 to the handler, and inconsistent stored input cannot dispatch. Verify that an
 existing task's input and retention stay fixed
