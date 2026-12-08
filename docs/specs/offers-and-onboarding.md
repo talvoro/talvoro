@@ -1,6 +1,6 @@
 # Offer Management with Approval Gates, and Country Pack Digital Onboarding with Document Checks
 
-- **Status:** Revision 24. Clarifies challenge response privacy, offer export provenance and erasure, guarded opening and pipeline transitions, and upload admission by organization.
+- **Status:** Revision 25. Aligns offer schema ownership and slice prerequisites with the acceptance criteria.
 - **Edition:** offers are Community Edition (`AGPL-3.0-only`: `ats-core`, `ats-api`, `ats-workers`, `frontend/`). Digital onboarding (the Country Pack checklists, the onboarding room, and the document checks) is an Enterprise Edition feature behind a seam in `Extensions`, implemented in `crates/ats-ee` (§8). Every slice builds and passes tests in both editions, and both editions serve one OpenAPI contract.
 - **Epic:** ATS-015. Depends on ATS-003 (`docs/specs/job-requisitions.md`, ADR 0005: jobs, openings, the filled state), ATS-004 (`docs/specs/pipeline-and-scorecards.md`, ADR 0008: applications, stage moves, the transactional enqueue and the claim pattern of queued sends), ATS-002 + ATS-017 (`docs/specs/consent-privacy-and-ai-audit.md`, ADR 0004: candidates, erasure, export, `audit_logs`), ATS-001 (`docs/specs/multi-tenant-workspaces.md`, ADR 0003: tenancy, roles, `Extensions`, Country Packs and tax IDs), and ATS-000 (`docs/specs/shared-core-infrastructure.md`: object storage, email, the Underway worker).
 
@@ -74,7 +74,9 @@ Everything in §4 of the shared core, multi-tenant, consent and privacy, job req
 
 Column lists are the product contract. The ADR may add technical columns. Every table below is tenant-owned under forced row-level security.
 
-### 5.1 `job_offers` (CE, S1; dispatch and answer columns S2)
+### 5.1 `job_offers` (CE, schema S1; dispatch and answer writes S2)
+
+S1 creates the columns and constraints below, including the nullable first-send and answer provenance columns and the erasure-aware constraints. S1's test-only send writes the first-send provenance. S2 writes live dispatch and answer records using this schema.
 
 | Column | Type | Rules |
 | :--- | :--- | :--- |
@@ -568,9 +570,9 @@ The candidate has no account: the onboarding link is the credential, as for the 
 - **Never a rejection.** A check never changes an item to `accepted` or removes a document; only a person accepts (§7.11, P9).
 - **Proptest (tax ID mismatch):** for every kind with a checksum or structure rule (`ssn`, `ein`, `cpf`, `cnpj` numeric and alphanumeric), for arbitrary valid declared IDs `d` and valid IDs `e ≠ d`, embedded with arbitrary formatting (with and without separators, OCR spacing) in arbitrary surrounding text: a text holding `e` and not `d` gives `tax_id_mismatch`; a text holding `d` gives no tax outcome, whatever else it holds; a text holding only a one-character change of `d` that is not valid gives `tax_id_not_found`; a text holding a one-character change of `d` that is valid gives `tax_id_mismatch`. No generated case without `d` ever passes.
 
-### 7.13 Candidate data (CE; S2, S3)
+### 7.13 Candidate data (CE, S1–S2 for offers; S3 for onboarding)
 
-- **Providers** (consent and privacy spec §7.6): S1 registers a provider claiming `job_offers` and `offer_approvals`, with export and erasure of what S1 writes; S2 adds `offer_emails`, `link_share_grants`, and the answer columns, and registers any offer-specific proof storage; S3 adds `digital_onboarding_checklists`, `onboarding_items`, and `onboarding_documents`. The schema test of unclaimed `candidate_id` tables passes from S1 on.
+- **Providers** (consent and privacy spec §7.6): S1 registers a provider claiming `job_offers` and `offer_approvals`, with export and erasure of what S1 writes. S2 writes answers to the existing columns from §5.1 and extends export and erasure to cover the populated answer fields. S2 adds `offer_emails` and `link_share_grants` and registers any offer-specific proof storage; S3 adds `digital_onboarding_checklists`, `onboarding_items`, and `onboarding_documents`. The schema test of unclaimed `candidate_id` tables passes from S1 on.
 - **Export.** The candidate's offers with the letter, the terms, the answer, and the signature evidence; onboarding items with their status and outcomes, and each confirmed document with its metadata (item, file name, content kind, size, upload time). Never approval comments or approver identities.
   - **An offer is listed only once it was sent.** The export, for the portal and for staff alike, lists an offer, with its letter, terms, answer, and signature evidence, only from `sent_to_candidate` on, that is, only while its `sent_at` is set (so an offer later accepted, declined, expired, or withdrawn after the send stays listed). A `draft`, `pending_approver`, or `approved` offer, and one withdrawn before the send, is not listed, not even as metadata: its pay and letter were never put to the candidate and can still change. Staff answer a request for material that was never sent outside the export. Test (S1, S2 for the send): one offer of the candidate in each of `draft`, `pending_approver`, `approved`, and `sent_to_candidate`, each with a pay canary (a distinct amount) and a letter canary; the export, read through the portal and through staff, contains the two canaries of the `sent_to_candidate` offer and none of the other three.
   - **Export provenance.** Under the candidate lock, authorize offer fields using the immutable first-send kind and binding for the letter and terms, and the immutable answer kind, proven binding and direct or shared provenance for the answer and evidence. `recipient_kind` and `recipient_email_sha256` describe the current delivery version and can change on resend or share. They do not determine export access. Onboarding retains its separate rules for document, question-answer and tax ID provenance (§7.10, §7.16). A mailbox-based export uses the digest of the candidate’s current normalized email and applies these rules:
@@ -694,15 +696,15 @@ Identity and health documents are not kept as long as the candidate record. They
 
 ## 9. Slices and acceptance criteria
 
-Each slice is one ticket and one pull request. Order: **S1 → S2 → (S3, S5) → S4 → S6**. Backend engineers take S1 to S4; the frontend engineer takes S5 as soon as S2 is merged, in parallel with S3 and S4, and S6 after S4. S1 delivers the staff offer contract and S2 the send and candidate page contract, which S5 builds on; S5 does not wait for the onboarding slices. S1 and S3 also wait for the ATS-002 portal follow-up that ends portal links and sessions when the candidate's email changes, because the export of offers and onboarding documents to a portal session relies on it (§11.4). S3 also waits for the ATS-002 follow-up that ships scheduled object deletions (§7.17), which the ATS-005, ATS-006, and ATS-008 slices that delete objects share.
+Each slice is one ticket and one pull request. The backend sequence is **S1 → S2 → S3 → S4**. S5 can run in parallel with S3 and S4 once S1, S2, and ATS-004 S4 are available. S6 starts after S3, S4, and S5. S1 delivers the staff offer contract and S2 the send and candidate page contract, which S5 builds on; S5 does not wait for the onboarding slices. S1 and S3 also wait for the ATS-002 portal follow-up that ends portal links and sessions when the candidate's email changes, because the export of offers and onboarding documents to a portal session relies on it (§11.4). S3 also waits for the ATS-002 follow-up that ships scheduled object deletions (§7.17), which the ATS-005, ATS-006, and ATS-008 slices that delete objects share.
 
 "Backend" below means the slice adds no page. Every slice that adds or changes an API operation regenerates `openapi/openapi.json` and `frontend/src/lib/api-types.gen.ts`, so it changes `frontend/` and passes the full gate, existing E2E suite included (§10).
 
 | Slice | Size (changed lines, estimate) | Depends on | Waits for |
 | :--- | :--- | :--- | :--- |
-| S1 Offers API, approval gate, and the dispatch lock (the API contract) | 2,300 | ATS-003 S3 (`jobs::openings::fill`, the job and opening transitions it guards); ATS-004 S1 (`applications`); ATS-002 I1 (the optional email and the other keys, §7.16) | ADR: A1 |
-| S2 Sending, the candidate offer page API, e-sign acceptance, and the atomic accept | 2,500 | S1; ATS-002 I3 (ADR 0010 phone proof and channel seam) | ADR: A2, A3 |
-| S3 Onboarding checklists, the room, uploads, and staff review (EE) | 2,500 | S2; ATS-005 S2 (the tax ID digest); ATS-002 I1; the ATS-002 follow-up of §7.17 (scheduled object deletions) | ADR: A4, A6 |
+| S1 Offers API, approval gate, and the dispatch lock (the API contract) | 2,300 | ATS-003 S3 (`jobs::openings::fill`, the job and opening transitions it guards); ATS-004 S1 (`applications`); ATS-002 I1 (the optional email and the other keys, §7.16); the ATS-002 portal revocation follow-up (§11.4) | ADR: A1 |
+| S2 Sending, the candidate offer page API, e-sign acceptance, and the atomic accept | 2,500 | S1; ATS-002 I3 (ADR 0010 phone proof and channel seam); ATS-004 S2 (stage-entry worker and persisted automation runs) | ADR: A2, A3 |
+| S3 Onboarding checklists, the room, uploads, and staff review (EE) | 2,500 | S2; ATS-005 S2 (tax ID digest and shared pool admission); ATS-002 I1; the ATS-002 portal revocation follow-up (§11.4); the ATS-002 scheduled deletion follow-up (§7.17) | ADR: A4, A6 |
 | S4 `validate_onboarding_docs_job` and the OCR engine (EE) | 1,600 | S3 | ADR: A5, A6 |
 | S5 Offer pages and the candidate offer page | 2,000 | S1, S2 (the contracts it builds on); ATS-004 S4 (the application drawer) | — |
 | S6 Onboarding room and review pages, and the epic's journey (EE) | 1,800 | S3, S4, S5 | — |
@@ -722,9 +724,9 @@ Engineers on other epics change these at the same time; each slice rebases on `m
 
 ### S1. Offers API, approval gate, and the dispatch lock (backend; full gate)
 
-Depends on: ATS-003 S3, ATS-004 S1, ATS-002 I1. Delivers the staff offer contract that S5 builds against.
+Depends on: ATS-003 S3, ATS-004 S1, ATS-002 I1, and the ATS-002 portal revocation follow-up (§11.4). Delivers the staff offer contract that S5 builds against.
 
-1. Migration adds `job_offers` (with S2's columns, all nullable or defaulted, so S2 adds no migration for them) and `offer_approvals` per §5.1 and §5.2, under forced row-level security, with the `CHECK` constraints and the two partial unique indexes; the schema test covers both tables.
+1. Migration adds `job_offers` (including the nullable dispatch and answer fields used by S2, with the erasure-aware provenance constraints) and `offer_approvals` per §5.1 and §5.2, under forced row-level security, with the `CHECK` constraints and the two partial unique indexes; the schema test covers both tables.
 2. The operations of §7.2 with their locks, validations, and `audit_logs` actions; `offers.read`, `offers.manage`, and `offers.approve` in the role matrix, its snapshot, the multi-tenant spec §6.2 table, and `GET /v1/roles`; an admin API key gets `offers.read` and `offers.manage` and never `offers.approve` (property test).
 3. The state machine of §7.3: every transition a conditional update; separation of duties with the owner exception and `self_approved`; an approver who lost `offers.approve` gets `403 not-an-approver`; races (two approvals of the last pending row, approve against recall, reject against approve) leave exactly one winner (tests with two connections); **the recipient approved with the snapshot (§7.2, Approve):** `submitted_recipient_sha256` and its `CHECK`, `recipient` with its `tag` in the offer response, `409 offer-recipient-changed`, and tests (a), (b), and (d) of §7.2, with (c) up to the approval; **key submission:** a non-owner recruiter creates an API key, submits through it naming themselves as approver, and gets `422 offer.self_approver_not_allowed`; named by another submitter's key and approving after the key's submission, the key's creator gets `403 self-approval-not-allowed`; an owner who created the key may approve with `self_approved: true`.
 4. The offer letter of §7.5: the pack templates in `en-US` and `pt-BR` for every pack, the placeholders, the formatting rules, `offer.unknown_placeholder`, `offer.placeholder_without_value`, and `offer.term_missing_from_letter` (one test per term), rendering, `terms_snapshot`, and the canonical offer snapshot digest at submission, bound by every approval (determinism test; a test vector per pack and language with the canonical bytes and the digest; the test of §7.5 that a change of only the sign-on bonus changes the digest while the letter bytes stay equal, and approvals of the earlier digest do not count).
@@ -754,7 +756,7 @@ Depends on: S1, ATS-002 I3, and ATS-004 S2 (the stage-entry worker and its persi
 
 ### S3. Onboarding checklists, the room, uploads, and staff review (backend, EE; full gate)
 
-Depends on: S2, ATS-005 S2 (the tax ID digest, A6), ATS-002 I1, and the ATS-002 follow-up that ships scheduled object deletions (§7.17).
+Depends on: S2, ATS-005 S2 (tax ID digest, A6, and shared pool admission, §7.10), ATS-002 I1, the ATS-002 portal revocation follow-up (§11.4), and the ATS-002 scheduled deletion follow-up (§7.17).
 
 1. Migration adds `digital_onboarding_checklists`, `onboarding_items`, and `onboarding_documents` per §5.4 to §5.6 (with S4's check columns), under forced row-level security; the schema test covers them.
 2. The pack data of §6 for `us`, `eu`, `br`, and `generic` (`checklists.toml`, `markers.tsv`, `vectors.tsv`), the `en-US` and `pt-BR` labels and hints in the locale bundles, and `checklist_version`.
