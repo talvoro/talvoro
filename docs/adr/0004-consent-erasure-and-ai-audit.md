@@ -174,6 +174,8 @@ The database change, the list of objects to delete, and the job that deletes the
 - **Concurrency.** `SKIP LOCKED` lets two sweeper runs split the work, and it skips a candidate that a portal erasure is erasing right now. Both paths lock the row first and check `anonymized_at`, so a candidate is anonymized once and has one receipt. A skipped candidate is picked up by the next batch or the next day's run.
 - **Clock.** The job takes `now` from the injectable clock, so tests move time instead of waiting (REL-03).
 
+**Recipient scope for ATS-015 exports.** [ADR 0015 A3](0015-offers-and-digital-onboarding.md#a3-scope-public-credentials-and-distinguish-contact-proof-from-sharing) extends the registry's export input with server-verified recipient authorization. Every provider and the shared file assembly use the same scope. Apply the provider-specific projections and preserve aggregate partial-export reporting when provenance is missing, ambiguous or no longer current.
+
 ### 8. The Enterprise seam for compliance export packs
 
 - `ats-core` adds a `ComplianceExporter` trait to `Extensions`: `export(&self, &mut TenantTx, ComplianceExportRequest) -> BoxFuture<Result<ComplianceDocument, ComplianceError>>`. The Community implementation returns `ComplianceError::EnterpriseFeature`, which the route maps to `403 enterprise-feature` (ADR 0003 §5).
