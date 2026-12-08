@@ -112,7 +112,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 ## Privacy and AI audit
 
 - **Candidate**: a person being considered for a role, owned by one business unit; the data subject of every privacy operation.
-- **Consent purpose**: one of `ai_scoring`, `interview_recording`, or `talent_pool`; each needs the candidate's own opt-in.
+- **Consent purpose**: one of `ai_scoring`, `interview_recording`, `talent_pool`, or `identity_verification`; each needs the candidate's own opt-in.
 - **Consent ledger (`privacy_consents`)**: the append-only record of every consent grant, withdrawal, and expiry, with the notice the candidate saw.
 - **Active consent**: a grant that is the latest ledger entry for its candidate and purpose, not expired, for a notice version still valid, on a candidate not anonymized.
 - **Consent receipt**: the record a candidate can keep of one consent action, including the exact notice text.
@@ -272,3 +272,17 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Talent rediscovery**: the automatic search for consenting past candidates that runs when a job opens.
 - **Rediscovery suggestion**: a candidate placed in a job's Sourced / Rediscovered column by talent rediscovery, until a person adds or dismisses it. It is not an application.
 - **Sourced / Rediscovered column**: the column before the first stage of a job's board that lists its rediscovery suggestions.
+
+## Application integrity
+
+- **Integrity signal**: a deterministic fact about a candidate or an application that may point to fraud, stored with its evidence for a person to review; never a score and never a decision.
+- **Signal collector**: a pure, versioned function that computes one family of integrity signals from its inputs and committed reference lists.
+- **Signal fingerprint**: the hash of a signal's kind, subject, canonical evidence, and collector version; required and unique per candidate among current signals. PDF template reuse hashes subject-side evidence only. Purging the evidence used by the fingerprint clears it.
+- **Superseded signal**: a signal whose evidence no longer holds, kept and still awaiting review when it was never reviewed.
+- **Integrity review**: a person's final "Mark reviewed" or "Dismiss with note" on one signal, kept in an append-only record.
+- **Interview statement**: a fact about a past position or a skill that a candidate stated in an interview, as a person recorded it.
+- **Profile consistency check**: the comparison of interview statements with the application's parsed resume, field by field, logging each exact mismatch.
+- **Network country**: the country inferred from the network used for a Fast Apply submission.
+- **Identity verifier**: the pluggable adapter of a regional identity verification provider, chosen per Country Pack and used only when the candidate opts in.
+- **Mailbox revision**: the per-candidate version of the normalized email address. Changing, clearing, or restoring the address advances the revision and invalidates unfinished identity verifications bound to the previous revision.
+- **Zero auto-rejection**: the guarantee, proven by a source test and a property test, that no integrity signal, review, or verification ever changes an application's stage.
