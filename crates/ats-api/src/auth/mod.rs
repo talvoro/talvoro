@@ -252,6 +252,59 @@ impl FromRequestParts<AppState> for AuthContext {
     }
 }
 
+/// The caller of an operation with a final credential check under a lock (spec §7.1 order of
+/// checks, step 4; ADR 0007 §1): the key operations of spec §7.7.
+///
+/// It authenticates exactly as [`AuthContext`] does, but resolves the session with no side
+/// effect: the session's last activity time and idle expiry are not extended here. The handler
+/// re-checks the session on its locked row and then calls [`DeferredSession::extend`], so a
+/// request that answers `401` at that check leaves them as they were.
+#[derive(Debug, Clone)]
+pub struct DeferredSession(pub AuthContext);
+
+impl FromRequestParts<AppState> for DeferredSession {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if parts.headers.contains_key(AUTHORIZATION) {
+            return Err(ApiError::Unauthenticated);
+        }
+        let Some(token) = session_token(&parts.headers) else {
+            return Err(ApiError::Unauthenticated);
+        };
+        let session = sessions::resolve(&state.pool, &token, state.clock.now())
+            .await?
+            .ok_or(ApiError::Unauthenticated)?;
+        Ok(Self(
+            AuthContext::for_session(session, state.pool.clone()).await?,
+        ))
+    }
+}
+
+impl DeferredSession {
+    /// Writes activity after the handler's final check accepted the session. A failed extension
+    /// is logged and does not change the response.
+    pub async fn extend(&self, state: &AppState) {
+        if let Err(err) = sessions::extend_guarded(
+            &state.pool,
+            self.0.session(),
+            state.clock.as_ref(),
+            &state.auth.sessions,
+            state.lock_timeout,
+        )
+        .await
+        {
+            tracing::warn!(
+                error = ?crate::safe_cause::SafeCause::of(&err),
+                "the session's activity was not recorded"
+            );
+        }
+    }
+}
+
 /// The session of a request that may or may not be signed in: `None` without a cookie or with
 /// one that no longer authenticates. Used by sign-out, which succeeds either way.
 pub async fn optional_session(

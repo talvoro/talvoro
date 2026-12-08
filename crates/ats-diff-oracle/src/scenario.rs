@@ -971,6 +971,20 @@ pub async fn run(binary: &Binary) -> String {
         assert_eq!(erased.status, 200, "{}", erased.body);
     }
 
+    let issued_key = run
+        .call(
+            "create an API key",
+            owner,
+            Method::POST,
+            "/v1/api-keys",
+            Request::json(json!({
+                "name": "Edition parity",
+                "grant": { "role": "recruiter", "business_unit_id": first_unit },
+            })),
+        )
+        .await;
+    assert_eq!(issued_key.status, 201);
+
     // Stops the server.
     run.server = None;
     run.out

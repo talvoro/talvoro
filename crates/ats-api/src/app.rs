@@ -244,6 +244,9 @@ pub struct AppState {
     /// Erases candidates (consent and privacy spec §7.6) and enqueues the deletion of their
     /// stored objects on the job queue of `pool`.
     pub erasure: Erasure,
+    /// `TALVORO_DB_LOCK_TIMEOUT_MS`: how long a guarded write waits for each lock before it
+    /// answers a retryable `503` (ADR 0007 §1).
+    pub lock_timeout: std::time::Duration,
 }
 
 impl std::fmt::Debug for AppState {
@@ -255,6 +258,7 @@ impl std::fmt::Debug for AppState {
             .field("auth", &self.auth)
             .field("email", &self.email.is_some())
             .field("secrets", &self.secrets)
+            .field("lock_timeout", &self.lock_timeout)
             .finish_non_exhaustive()
     }
 }
@@ -279,7 +283,13 @@ impl AppState {
             email: None,
             background: BackgroundTasks::new(),
             secrets: None,
+            lock_timeout: DatabaseSettings::DEFAULT_LOCK_TIMEOUT,
         }
+    }
+
+    pub fn with_lock_timeout(mut self, lock_timeout: std::time::Duration) -> Self {
+        self.lock_timeout = lock_timeout;
+        self
     }
 
     pub fn with_secrets(mut self, secrets: Arc<SecretKeys>) -> Self {
@@ -509,7 +519,9 @@ impl PreparedApi {
             return Err(err.into());
         }
         check_append_only_privileges(&pool).await?;
-        let mut state = AppState::new(pool).with_auth(config.auth.clone());
+        let mut state = AppState::new(pool)
+            .with_auth(config.auth.clone())
+            .with_lock_timeout(config.database.lock_timeout);
         state.storage = storage;
         state.email = email;
         state.secrets = config.secrets.clone();
