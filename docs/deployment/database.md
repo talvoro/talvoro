@@ -84,6 +84,22 @@ REVOKE UPDATE, DELETE, TRUNCATE ON privacy_consents, audit_logs, ai_scoring_audi
 GRANT SELECT, INSERT ON privacy_consents, audit_logs, ai_scoring_audit_logs TO talvoro_api;
 ```
 
+The migration login also owns the Underway queue schema. After running the
+queue migrations, apply the following object-specific grants as its owner to
+each API or worker login that runs the combined serving process. That process
+registers queues and starts workers before serving. A separately deployed
+producer needs only the grants for its exercised queue operations. Review new
+queue objects explicitly on upgrade. Keep schema creation, object ownership,
+and the Underway migration ledger with the migration login.
+
+```sql
+GRANT USAGE ON SCHEMA underway TO talvoro_api;
+GRANT INSERT ON underway.task_queue TO talvoro_api;
+GRANT SELECT, INSERT, UPDATE, DELETE
+    ON underway.task, underway.task_schedule TO talvoro_api;
+GRANT SELECT, INSERT, UPDATE ON underway.task_attempt TO talvoro_api;
+```
+
 Run the API and the workers as `talvoro_api`, and let only the owner migrate:
 
 ```sh
@@ -270,6 +286,10 @@ GRANT EXECUTE ON FUNCTION assessment_gate.lock_and_read()
     TO :"runtime_role", :"operator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.transition(text, bigint, uuid, text)
     TO :"operator_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.begin_validation(bigint, uuid)
+    TO :"operator_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.finish_validation(bigint, uuid, uuid, boolean)
+    TO :"operator_role";
 SET LOCAL ROLE NONE;
 GRANT USAGE ON SCHEMA public TO :"gate_owner";
 GRANT SELECT (status) ON public.assessment_submissions
@@ -288,8 +308,27 @@ rejects isolation other than READ COMMITTED, acquires the exclusive fence in
 a separate statement before reading current state, then checks the expected state, revision, and incident under the fence.
 A matching planned abort may reopen start admission with active attempts.
 It rejects an emergency incident. Emergency reopen requires the matching
-emergency state and a fresh cross-organization check that there are no
-started attempts. Use a `VOLATILE` routine and keep the fence until the
+emergency state, current deployment validation, and a fresh
+cross-organization check that there are no started attempts.
+
+The operator runs validation through the deployment controller while traffic
+is paused. Under the exclusive fence, `begin_validation` verifies the closed
+incident and revision, invalidates any earlier result, and returns a unique
+validation run ID. The controller verifies the intended serving fleet's
+readiness, signing state, and effective privileges. It records the result
+via `finish_validation` using the incident, revision, and current run ID.
+The gate owner stores it in the protected gate schema with the database
+observation time. A superseded run cannot record a result. Runtime roles
+cannot record validation or read or write the validation table directly.
+Treat checks that fail, time out, or cannot be verified as failed. Start a
+new validation before changing the release, signing configuration, or
+privileges after a check. The transition itself reads the current stored
+result under the same fence. It accepts only a successful result for the
+exact closed incident and revision from the current validation run, recorded
+within the previous 60 seconds by the database clock. Opening consumes it
+in the same transaction. Missing, failed, expired, and superseded results
+leave the gate unchanged. The operator repeats validation if it expires
+before reopening. Use a `VOLATILE` routine and keep the fence until the
 transaction ends. To perform the emergency reopening check, the installer grants the
 gate owner only `USAGE` on `public` and `SELECT (status)` on the assessment submissions
 table. The transition establishes and verifies system scope internally for
@@ -317,17 +356,23 @@ topology. Run the normal tenant-schema migration for this database. It installs
 the assessment tables and forced row-level security. Do not run the protected
 installer. A tenant-schema-only fixture verifies that the local binding and
 protected schemas are absent. Role names created for other databases do not select a layout.
-To upgrade a single-role installation, pause the fleet and drain all database
-sessions using the shared login. Keep the existing object-owning login as
-`migration_role`. Verify that it can manage the existing tenant schema, own
-or alter the application objects and migration ledger, and grant access to
-the assessment columns required by the installer. If ownership is
-inconsistent, reconcile it in the target database before migrating. Create
-a new non-owner runtime login and issue new runtime credentials. Apply the
-production tenant grants and default privileges for existing and future
-objects. Verify that the runtime cannot assume the migration login or any
-protected owner. Rotate the old shared credential and keep the replacement
-migration credential outside the serving fleet.
+To upgrade a single-role installation, pause the fleet. As the database
+administrator, set the shared owner role to `NOLOGIN` and commit. Allow
+future owner connections only from the migration environment using a
+database authentication rule or equivalent managed access control. Drain or
+terminate all sessions authenticated as that owner and verify that none
+remains. Rotate the owner credential and keep it outside the serving fleet. Restore owner login only after the migration-only restriction
+is active and old serving connections are gone. Verify that the serving
+environment cannot reconnect as owner before granting installer memberships.
+
+Keep the existing object-owning login as `migration_role`. Verify its
+ownership of the existing application objects, Underway schema and queue
+objects, and migration ledgers. Verify that it can grant the assessment
+column access required by the installer. Reconcile inconsistent ownership
+in the target database before migrating. Create a new non-owner runtime
+login with separate credentials. Apply the production tenant and queue
+grants and the tenant default privileges. Verify that the runtime cannot
+assume the migration login or any protected owner.
 
 Run the same bootstrap, `ats-api migrate`, and
 `ats-api provision-assessment` command used for a fresh protected installation,
@@ -349,13 +394,19 @@ install and an upgrade starting from an already-migrated single-role database
 with tenant rows. Verify that the retained owner can run migrations and grant
 the required column privilege, the migration ledger and tenant rows survive
 the cutover, and the new runtime can perform tenant-scoped operations with
-forced row-level security. Check privilege inheritance, role assumption, and
-default and existing object grants. Verify that the old shared credential is
-unusable by the serving fleet. Exercise direct operator calls at
+forced row-level security. Start the normal API and worker process as the new
+runtime and verify an ordinary job queued before the cutover completes.
+Check privilege inheritance, role assumption, and default and existing
+object grants. Try a reconnecting old pool during the final drain and after
+owner login is restored for migrations. Verify its connections fail and no
+old serving session survives into protected provisioning. Exercise direct operator calls at
 REPEATABLE READ and SERIALIZABLE and verify that neither changes the gate.
 Under READ COMMITTED, verify that a caller waiting on the fence observes a
 committed started submission in a different organization, cannot reopen with
-it present, and can reopen after cancellation commits. Directly abort a
+it present, and can reopen after cancellation commits and current deployment
+validation succeeds. With zero started attempts, exercise a direct reopen
+before validation, after failure, after expiry, and with another revision's
+result. Verify the gate stays closed in each case. Directly abort a
 matching planned drain with an active untimed attempt and confirm its status
 and deadline are preserved. Verify stale or wrong-incident requests cannot
 change either gate. Check that the routine restores the caller's original scope. On one PostgreSQL cluster, provision an
@@ -394,9 +445,9 @@ requests and signing-dependent work paused through the privilege checks below.
 
 Restore and validate the serving routes while maintenance mode still controls
 traffic. The deployment operator then explicitly opens the recorded incident. The
-database checks the expected closed state, transition revision and incident, then
-checks for remaining started attempts across all organizations under the exclusive
-fence. Use the fixed deployment-only check in transaction-local system scope with
+database checks the expected closed state, transition revision, incident,
+and current deployment validation record, then checks for remaining started
+attempts across all organizations under the exclusive fence. Use the fixed deployment-only check in transaction-local system scope with
 forced row-level security. If scope cannot be established and verified or the check
 fails, keep the gate closed. Only committed cancellation counts. A rolled-back
 opening leaves the gate closed. The close command also requires the expected state

@@ -155,8 +155,11 @@ Planned abort matches the planned-drain state, revision, and incident under
 the exclusive fence. It reopens starts even with active attempts and preserves
 those attempts and their deadlines. It cannot open an emergency incident.
 Emergency reopen matches the emergency-closed state, revision, and incident
-under the same fence. It requires completed cancellation, successful deployment
-checks, and the fresh zero-started check below. Each close or open request names the
+under the same fence. It requires completed cancellation, a successful and
+unexpired deployment validation record for the exact incident and revision,
+and the fresh zero-started check below. The transition verifies and consumes
+the protected record in its own transaction. The database runbook defines
+the validation lifecycle and operator grants. Each close or open request names the
 expected gate state and transition revision and its incident identifier. Persist the
 last incident across reopening and advance the revision on each committed transition.
 A duplicate or stale request cannot change the gate. This applies when two controllers
