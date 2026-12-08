@@ -99,11 +99,16 @@ pub struct DatabaseSettings {
     pub max_connections: u32,
     /// `TALVORO_DB_ACQUIRE_TIMEOUT_SECS`, default 5 s.
     pub acquire_timeout: Duration,
+    /// `TALVORO_DB_LOCK_TIMEOUT_MS`, default 2 s: how long a guarded write (an API key's
+    /// creation or revocation) waits for each lock before it rolls back and answers a retryable
+    /// `503` (ADR 0007 §1).
+    pub lock_timeout: Duration,
 }
 
 impl DatabaseSettings {
     pub const DEFAULT_MAX_CONNECTIONS: u32 = 10;
     pub const DEFAULT_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+    pub const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 
     /// Settings with the default pool size and acquire timeout.
     pub fn new(connect_options: PgConnectOptions) -> Self {
@@ -111,6 +116,7 @@ impl DatabaseSettings {
             connect_options: Secret::new(connect_options),
             max_connections: Self::DEFAULT_MAX_CONNECTIONS,
             acquire_timeout: Self::DEFAULT_ACQUIRE_TIMEOUT,
+            lock_timeout: Self::DEFAULT_LOCK_TIMEOUT,
         }
     }
 
@@ -150,10 +156,22 @@ impl DatabaseSettings {
             });
         }
 
+        let lock_timeout_ms = parse_var(
+            &lookup,
+            "TALVORO_DB_LOCK_TIMEOUT_MS",
+            Self::DEFAULT_LOCK_TIMEOUT.as_millis() as u64,
+        )?;
+        if !(1..=i32::MAX as u64).contains(&lock_timeout_ms) {
+            return Err(ConfigError::Invalid {
+                name: "TALVORO_DB_LOCK_TIMEOUT_MS",
+            });
+        }
+
         Ok(Self {
             connect_options: Secret::new(connect_options),
             max_connections,
             acquire_timeout: Duration::from_secs(acquire_secs),
+            lock_timeout: Duration::from_millis(lock_timeout_ms),
         })
     }
 }
@@ -161,6 +179,29 @@ impl DatabaseSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_timeout_fits_the_postgres_millisecond_setting() {
+        let settings = |value: &str| {
+            DatabaseSettings::from_lookup(|name| match name {
+                "DATABASE_URL" => Some("postgres://localhost/test".to_owned()),
+                "TALVORO_DB_LOCK_TIMEOUT_MS" => Some(value.to_owned()),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            settings("2147483647").unwrap().lock_timeout.as_millis(),
+            2147483647
+        );
+        for invalid in ["0", "-1", "2147483648"] {
+            assert!(matches!(
+                settings(invalid),
+                Err(ConfigError::Invalid {
+                    name: "TALVORO_DB_LOCK_TIMEOUT_MS"
+                })
+            ));
+        }
+    }
 
     #[test]
     fn origins_are_serialized_like_browsers_send_them() {

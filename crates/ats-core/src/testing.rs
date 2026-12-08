@@ -13,12 +13,12 @@ pub use tenancy::explicit_tenant_filter_removed;
 pub(crate) use tenancy::record_query;
 pub use tenancy::{
     CountingPasswords, TenantDigest, anonymize_candidate, any_organization, backend_pid,
-    count_rows, create_business_unit, create_organization, insert_candidate, insert_invitation,
-    insert_membership, insert_password_reset, insert_portal_session, insert_session, insert_user,
-    password_hash, recorded_queries, remove_explicit_tenant_filter, set_business_unit_state,
-    set_user_status, snapshot, tenant_digest, tenant_tables, tenant_tx,
-    tenant_tx_without_row_level_security, try_execute, try_insert_membership,
-    until_someone_waits_on, until_waiters_on,
+    count_rows, create_business_unit, create_organization, create_organization_with_id,
+    insert_candidate, insert_invitation, insert_membership, insert_password_reset,
+    insert_portal_session, insert_session, insert_user, password_hash, recorded_queries,
+    remove_explicit_tenant_filter, set_business_unit_state, set_user_status, snapshot,
+    tenant_digest, tenant_tables, tenant_tx, tenant_tx_without_row_level_security, try_execute,
+    try_insert_membership, until_someone_waits_on, until_waiters_on,
 };
 
 use std::str::FromStr;

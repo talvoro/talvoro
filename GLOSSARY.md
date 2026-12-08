@@ -147,7 +147,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Human review request**: a candidate's request that a person review an AI evaluation about them.
 - **Dispute**: a candidate's statement that data held about them is wrong.
 - **Anonymization (erasure)**: removing every piece of a candidate's PII while keeping the rows that counts depend on.
-- **Legal hold**: the period a Country Pack requires records to be kept; erasure requested during it is scheduled for its end.
+- **Legal hold**: the period a Country Pack requires records to be kept; erasure requested during it is scheduled for its end, which is re-checked at the first daily sweep after it and can move later.
 - **Retention sweeper**: the daily job that expires consents, runs scheduled erasures, and anonymizes candidates past their retention date.
 - **PII canary**: a unique marker string placed in every PII field in tests, to prove that erasure leaves no copy behind.
 - **Compliance export pack**: an Enterprise export for a data protection officer or a regulation (the EU AI Act now; FCRA with the background check epic).
@@ -189,10 +189,56 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Panel**: the people asked to submit a scorecard for one application at one stage.
 - **Scorecard**: one panelist's ratings, recommendation, and notes for one application at one stage; final once submitted.
 - **Blind review**: the rule that a panelist cannot read the other scorecards of a stage until they have submitted their own, enforced by the API.
-- **Held automations**: an application created by a public intake whose stage-entry automations wait until the candidate confirms; while held, no move of it sends anything.
+- **Held automations**: stage-entry automations deferred by the pipeline's Hold dispatch until release. Moves while held send no notifications. Fast Apply creates applications with Enqueue after proof of the contact key.
 - **Keyset cursor**: a page position given by the last row's sort key (`stage_entered_at`, `id`), so a page at any depth reads only its own rows.
 - **Live board event**: an IDs-only notice that a committed change touched a job's board, after which each open board refetches what it shows.
 - **Volume run**: the shared scheduled and on-demand load test (`ats-load`) that runs each epic's scenarios on a seeded dataset and compares them with their p95 budgets; for the pipeline board, 120,000 applications on one job. A green run is a release criterion.
+
+## Messaging and screening
+
+- **Messaging channel**: a way to exchange messages with a candidate outside Talvoro: WhatsApp, SMS, or email with an answer page.
+- **Channel account**: an organization's account at a messaging provider, with its sender and encrypted secrets.
+- **Screening session**: one asynchronous screening of one application over one channel, from the opening message to `completed`, `opted_out`, or `expired`.
+- **Screening question**: a question the hiring team wrote for a job's screening, with the criteria a good answer meets and an optional follow-up.
+- **Turn**: one prompt of a screening session and the candidate's reply to it.
+- **AI review choice**: the candidate's choice, in the session, that lets AI transcribe and score their answers or keeps the session to human review: the digit `1` or `2` in a WhatsApp chat, as a button of the opening or a reply to it, or the choice on the session's page (email and SMS). No other reply is a choice, an SMS reply never grants AI review, and a choice proven by a phone grants only through the grant gate of ADR 0010 (an enrolled number held by the candidate alone); otherwise the session runs with human review.
+- **Follow-up**: the one extra prompt sent when an answer is too vague; at most one per question.
+- **Answer score**: the share of a question's criteria an answer meets, with the quotes that show it.
+- **Service window**: the 24 hours after a candidate's last WhatsApp message during which a business may send free-form messages; outside it, only an approved template.
+- **Message template (HSM)**: a WhatsApp message whose text Meta approved in advance, the only kind a business may send outside the service window.
+- **Suppression**: the record that an address opted out of a channel; nothing is sent to it again.
+- **Resume reply**: the candidate's first message after a WhatsApp `resume` template; it reopens the service window and is never taken as an answer or a choice.
+- **Recipient-unverified session**: a screening session that ran on a contact staff later corrected; the correction stores the mark, its content and AI outcomes are hidden from staff and left out of exports, and only an audited staff confirmation that the person who answered was the candidate lifts it.
+- **Contact attestation**: a staff member's statement, stored with the session, that the candidate agreed to be contacted by messages on the number a WhatsApp or SMS screening uses.
+- **Channel inspector**: the local stand-in for the messaging providers used by tests.
+
+## Resume parsing and matching
+
+- **Resume parse**: one run of extraction and profile building on one candidate document, `pending`, `awaiting_consent`, `succeeded`, or `failed`.
+- **Source text**: the visible text of a resume after hidden text is removed; every citation offset points into it.
+- **Hidden text**: text in a resume that a reader of the rendered page cannot see (invisible, transparent, too low in contrast with what is under it, tiny, squeezed, covered, clipped, or zero-width) and that Talvoro removes before any AI reads the resume.
+- **Authenticity warning**: a flag for a person that a resume contains hidden text, an instruction aimed at an AI, or a fake delimiter. It never changes a score or a stage.
+- **Parsed profile (`parsed_profile_json`)**: the structured positions, skills with time windows, location, and languages extracted from a resume.
+- **Skill window**: a period, in months, during which a candidate used a skill.
+- **Postal geocoder**: the trait that turns a country and postal code into coordinates for distance.
+- **Inbound email**: a resume sent to a jobs address and posted to Talvoro by the operator's mail relay, accepted from the relay only when it reports a DMARC-aligned sender.
+- **Inbound relay key**: the one API key of a business unit created with `inbound_email_relay`, the only caller whose `Authentication-Results` header Talvoro reads. A message posted by anyone else has no sender authentication.
+- **Eligible document**: a resume document that may be parsed, scored, and read by AI: accepted, for Fast Apply sent by a confirmed submission, and not under a previous address.
+- **Resume document (of an application)**: the document an application is scored and explained from: the one a staff member selected, else the newest eligible resume that came with the application.
+- **Current evaluation**: a stored score whose scoring parse, match settings version, and criteria digest all equal the application's and the job's now. Any other stored score is read as pending.
+- **Scoring parse**: the latest succeeded parse of an application's resume document.
+- **Document review**: a staff member's accept or reject of a document mailed in or uploaded by an API key, which waits as `pending_review` until then; for a message sent to a job, the accept also creates the application.
+- **Match settings**: a job's weights of the three score components, its recency window, and its seniority level.
+- **Hybrid match score**: the deterministic 0.0 to 5.0 score of an application, in steps of 0.5, computed from three subscores and the match settings, with a 0 to 100 value and a tier (`high`, `medium`, `low`).
+- **Subscores**: `overall_skill_sim` (how well the skills fit the criteria), `recent_skill_sim` (the same, weighted toward recently used skills), and `seniority_fit` (experience against the job's level).
+- **Recency window**: the number of months within which a skill counts fully toward `recent_skill_sim`.
+- **Re-ranking preview**: a ranking computed with proposed weights from stored subscores, without storing anything.
+- **Fit explanation**: the AI-written explanation of up to ten criteria of an application's fit, in two dimensions (Skill Relevance, Experience Relevance), each with a polarity and an optional citation. It never changes the score.
+- **Citation**: a quote with its place in the source (page and offsets, or a transcript timestamp) that backs one criterion of an explanation.
+- **Anti-hallucination verifier**: `verify_quote_exists_in_source`, which accepts a citation only when its quote is found verbatim in the source and downgrades it otherwise.
+- **Downgraded citation**: a citation the verifier could not find; its quote is dropped and the criterion is shown as "Not found in the resume".
+- **Input hash**: the digest of everything an explanation depends on (job content, calibration, resume); a change makes the cached explanation stale.
+- **Candidate visibility**: the per-job setting that lets candidates see the criteria of their evaluation in the privacy portal.
 
 ## Assessments
 
@@ -225,12 +271,12 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Application submission**: one public submission of the application form: its contact key, resume, answers, other keys, and pending consent choices. It holds no candidate until it is confirmed.
 - **Confirming a submission**: proving its contact key, by an explicit confirm in a session opened by the emailed link or by the one-time code; it attaches the submission to the unit's holder of the key or creates a candidate, creates or extends the application, and records the consent choices.
 - **Confirmation session**: the 30-minute session that a confirmation link opens, bound to one unit and one email, in which the person confirms the submissions made under that email.
-- **Submission reference**: the short random code a public application shows on its confirmation page and repeats in its confirmation email, so the person can recognize their own submission; never a lookup key.
+- **Submission reference**: the short random code a public application shows on its confirmation page and repeats in its confirmation email, so the person can recognize their own submission, never a lookup key or credential. Only the Phase 2 privacy-case binding may use it, and only after independent verification. The staff erasure route does not accept a phone number or a reference: phone submissions go to manual privacy fulfilment.
 - **Dropped submission**: a public submission that stores nothing because it went over an intake limit, or that is deleted because its confirmation would give an application a sixth submission; staff see only a count per job.
 - **Expired submission**: an unconfirmed submission older than 48 hours; it can no longer be confirmed and is deleted within a day.
 - **Candidate document**: a stored file about a candidate, such as a resume, kept per confirmed submission.
 - **Knockout flag**: the mark on an application with a disqualifying knockout answer in one of its submissions; it never moves or rejects the application.
-- **Partial export**: an export that leaves out submissions confirmed under a previous address (an email or phone the candidate no longer holds) and says how many and why, with none of their content.
+- **Partial export**: an export that leaves out submissions confirmed under a previous address (an email or phone the candidate no longer holds), and the AI-derived data of documents that came under such an address by Fast Apply or inbound email (parsed profile, evaluation, explanation, AI audit entries, and human review requests on those entries), and says how many and why, with none of their content.
 - **Form revision**: a keyed digest of a job's knockout questions, wording and polarity included, that a submission must match so no answer is recorded against a question that changed.
 - **Application source**: how an application arrived: `staff`, `career_site`, `job_board`, or `referral`.
 - **Job feed**: the XML list of an organization's open jobs that job boards read.
@@ -272,3 +318,50 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Talent rediscovery**: the automatic search for consenting past candidates that runs when a job opens.
 - **Rediscovery suggestion**: a candidate placed in a job's Sourced / Rediscovered column by talent rediscovery, until a person adds or dismisses it. It is not an application.
 - **Sourced / Rediscovered column**: the column before the first stage of a job's board that lists its rediscovery suggestions.
+
+## Offers and onboarding
+
+- **Offer**: a proposal of employment or engagement to the candidate of one application, with pay, a start date, a contract type, and a letter; `draft`, `pending_approver`, `approved`, `sent_to_candidate`, `accepted`, `declined`, or `withdrawn`.
+- **Live offer**: an offer that is not `declined` or `withdrawn`; an application has at most one.
+- **Offer revision**: one submitted version of an offer; approvals belong to a revision, and any change after a submission makes a new one.
+- **Offer approver**: a user named on an offer who holds `offers.approve` and must approve its current revision before it can be sent.
+- **Dispatch lock**: the rule that an offer reaches the candidate only from `approved`, after every approver of its current revision has approved it, enforced in code and by database constraints.
+- **Offer letter**: the plain-text letter of an offer, rendered from placeholders and frozen at submission; the candidate signs its hash.
+- **Offer snapshot**: the rendered offer letter and every displayed term of an offer (pay and its period, bonus, variable pay, start date, contract type, additional terms), frozen at submission; its canonical digest is what approvers approve and the candidate signs.
+- **Pay finding**: a non-blocking note on an offer's pay against the job's salary range, shown to approvers.
+- **Offer link**: the private link that lets a candidate read and answer one offer; derived from a key, never stored.
+- **Contact binding**: what an offer or onboarding link and the records made through it are bound to: the digest of the candidate's email, or, for a candidate without an email, a keyed digest of their other identity keys; a change of it ends the links.
+- **Active provenance set**: the provenances a checklist's current link holder sees (the contact binding for an emailed link, the share grant and the grants it carries for a shared one); only records in it count for applicability, staff review, and completion.
+- **Scheduled deletion intent**: an `object_deletions` row with a due time and a reason, with or without an erasure request, which the deletion worker consumes once due.
+- **Share grant**: the record of one staff share of an offer or onboarding link, naming the user and the contact binding; records made through the shared link carry its ID, so two shares never see each other's records unless staff carry one forward.
+- **E-signature evidence**: what Talvoro records when a candidate accepts: the typed name, the agreement to sign electronically, the offer snapshot digest, the version, locale, and hash of the disclosure, the time, the address, and the user agent.
+- **Atomic accept**: the one transaction that accepts an offer, fills its opening, moves the application to `hired`, and launches onboarding.
+- **Onboarding checklist**: the documents and questions a new hire completes for the job's Country Pack and contract type (Enterprise).
+- **Onboarding item**: one document of a checklist, with its status from `missing` to `accepted`.
+- **Onboarding room**: the new hire's private page to answer the checklist's questions, declare a tax ID, and upload documents.
+- **Legal minimum**: the items a Country Pack's vectors say the law requires for a contract type, against which the checklist completeness test checks the checklist.
+- **Declared tax ID**: the person tax ID a new hire gives in the onboarding room, stored only as a keyed digest and compared with the tax IDs found on documents.
+- **Document check**: the automatic reading of an upload for readability, document type, and the declared tax ID; it alerts, never rejects.
+- **OCR engine**: the pluggable reader that turns a document image into text for the document check: a deterministic fixture engine in tests and a local engine in production.
+- **Document marker**: a word or phrase that identifies a document type when it appears on the document.
+
+## Outbound sourcing
+
+- **Sourced list**: a job's list of prospects: people the team intends to contact about the job who have not applied. It is the epic's "Sourced stage", and it is not a pipeline stage.
+- **Prospect**: one candidate on one job's Sourced list, `sourced`, `added` to the pipeline, or `dismissed`.
+- **Sourcing profile**: the facts a sourcer captured about a candidate (headline, current title and company, skills, profile URL, time zone, source), used to personalize messages.
+- **Profile import**: capturing a passive candidate into a job's Sourced list in one request, matched inside the unit by any candidate key the request carries (email, phone, tax ID, or LinkedIn URL).
+- **Outreach sequence**: up to five timed steps of email, WhatsApp, or SMS messages written for one job.
+- **Enrollment**: one run of one sequence for one prospect, `active` until it is `replied`, `bounced`, `unsubscribed`, or `completed`.
+- **Fact placeholder**: a named slot in a step's text, such as `{current_company}`, filled only from a stored fact, with an optional fallback text.
+- **Business window**: 09:00 to 17:00 on a business day (no weekend, no public holiday) in the recipient's time zone and country; no step is sent outside it.
+- **Business calendar**: a Country Pack's weekend days and public holiday rules for a country.
+- **Daily cap**: the most messages one sender may send in any 24 hours; 40 by default.
+- **Sender**: the user in whose name an email step goes, or the channel account a WhatsApp or SMS step uses.
+- **Dispatch**: the claim of one outbound message for sending; the decision that commits before the provider call.
+- **CandidateReplied**: the event that ends an enrollment as `replied` because the person replied on any channel or applied on the career site; it cancels every pending step.
+- **Cross-channel stop**: the rule that a reply on any channel, or an application, stops every channel of the sequence at once.
+- **One-click opt-out**: the link and the `List-Unsubscribe-Post` header that stop all outreach of the organization to the person in one action.
+- **Outreach opt-out**: the record, kept after erasure, that an address asked the organization to stop recruiting outreach. On a live candidate the stop is also kept on the candidate itself, so a later change of their email or phone never lifts it; erasure deletes that part.
+- **Hard bounce**: a permanent rejection of an email by the recipient's server, at send or in a delivery status notification; it ends the enrollment as `bounced`.
+- **Notice gate**: the one check that says whether a person has had the privacy notice before a WhatsApp step or a candidate-facing stage email goes to them: given, pending, or not given.
