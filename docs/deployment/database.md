@@ -881,9 +881,12 @@ For either source layout, fence legacy producers, schedulers, and new
 worker claims before allowing a drain. A pre-fence claim alone does not
 authorize a new provider call. Before any new deletion handoff during
 drain, require independent authority for the original dispatch and a
-current deletion decision for the same tenant and object. Where the
-legacy worker cannot enforce that boundary, fence its storage handoffs
-and stop it before permitting a drain. A claim fence or loss of database
+current deletion decision for the same tenant and object. In both source
+layouts, every erasure and scheduled deletion consumer allowed to run
+during drain must enforce the shared per-object claim and the per-request
+policy fence defined below, including on retries. Where the legacy worker
+cannot enforce those checks, fence its storage handoffs and stop it before
+permitting a drain. A claim fence or loss of database
 access alone does not stop a worker that already read its work. Require
 positive evidence that stopped workers cannot start another call, and
 reconcile calls already handed to the provider before resolving the
@@ -954,18 +957,39 @@ authorizes deletion of that tenant's exact object for the registered
 reason. The optional request link does not itself grant authority. Both
 paths enforce current deletion policy and unresolved cutover restrictions.
 
-The consumer must serialize its final eligibility decision and storage
-handoff with policy and domain changes that can revoke that authority.
-Use the same tenant-scoped serialization boundary for those changes and
-for the consumer's fresh authorization check through dispatch to the
-provider. Both deletion paths must use the same per-object claim and
-apply the final check. A worker cannot release the boundary with a
-provider call still queued locally. A restriction committed first
-prevents dispatch. A restriction
-ordered after an already-dispatched call governs any subsequent attempt
-and cannot recall the call in progress. Use a bounded provider operation
-and keep an ambiguous result for reconciliation. Every retry requires a
-new authorization decision and a new handoff under the same boundary.
+For request-less intents, reconcile by source producer and reason while
+legacy writers remain fenced. Use committed tenant records or an
+authenticated historical record of the source domain transaction that
+binds the organization, exact object, reason, and intent. A replacement
+needs the committed supersession of that object. A disposal needs the
+authorized staff disposition. Rejected or reconciled uploads need the
+committed rejection or expired-upload reconciliation of that same upload
+intent, including the required settlement window for reconciliation.
+The historical record can establish these facts after the producer
+removes the source row. An absent row, a matching key, a queue payload,
+or the intent's reason alone cannot establish them. If history cannot
+prove the disposition, run the owning domain's authorized recovery
+operation to establish a fresh disposition from affirmative evidence of
+object ownership and current eligibility. It must check current
+references, active uploads, and retention or hold restrictions before
+recording authority. Otherwise leave the intent visible and unresolved.
+Bind the verified or fresh disposition to the existing intent in one
+transaction. Preserve its original due time, attempts and next retry
+time, including any separate delayed intent for the same object.
+
+Both deletion paths use the same per-object claim. For every destructive
+provider request, acquire the tenant-scoped policy fence used by changes
+that can revoke authority. Recheck the claim and current eligibility
+while holding the fence through dispatch of that request. Release it
+before considering the next request, which needs a new fenced decision.
+For versioned storage, a version listing grants no deletion authority
+and each version or delete-marker request needs its own check. A worker
+cannot release the fence with a destructive call still queued locally.
+A restriction committed before a dispatch prevents that request even
+if the adapter already dispatched a different request in the same
+operation. An in-flight provider request cannot be recalled. Bound
+provider work, retain ambiguous outcomes for reconciliation, and require
+a new fenced decision for every destructive request on retry.
 Missing or ambiguous authority, or a policy restriction, leaves the
 obligation visible without dispatch or a storage call. Only a fresh authorized domain operation
 may clear an unresolved restriction as part of recording its new decision.
