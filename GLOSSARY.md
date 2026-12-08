@@ -379,4 +379,4 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Key mismatch (import)**: a row whose keys point to one candidate but disagree with one of that candidate's stored keys; it is refused, never merged.
 - **Commit (import)**: the background run that writes a previewed batch, row by row, through the same core functions as the REST API, deciding each row again.
 - **Changed since preview**: a committed row whose outcome differs from its preview because the unit's records changed in between.
-- **Import purge**: the revocation of access to a batch’s source file, clearing of its stored source and row data, and queuing of permanent file deletion. Non-PII history remains.
+- **Import purge**: clearing stored source and row data and queuing permanent file deletion after access has been revoked. Non-PII history remains.
