@@ -958,10 +958,10 @@ The consumer must serialize its final eligibility decision and storage
 handoff with policy and domain changes that can revoke that authority.
 Use the same tenant-scoped serialization boundary for those changes and
 for the consumer's fresh authorization check through dispatch to the
-provider. Coordinate with the shared per-object deletion claim of ADR
-0004 §7 so both deletion paths apply the final check. A worker cannot
-release the boundary with a provider call still queued locally. A
-restriction committed first prevents dispatch. A restriction
+provider. Both deletion paths must use the same per-object claim and
+apply the final check. A worker cannot release the boundary with a
+provider call still queued locally. A restriction committed first
+prevents dispatch. A restriction
 ordered after an already-dispatched call governs any subsequent attempt
 and cannot recall the call in progress. Use a bounded provider operation
 and keep an ambiguous result for reconciliation. Every retry requires a
