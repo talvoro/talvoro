@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const RECORD = { organizationSlug: "acme", organizationName: "Acme Ltd", businessUnitName: "Acme São Paulo" };
+const RECORD = { organizationSlug: "acme", organizationName: "Acme Ltd", businessUnitName: "Acme Sao Paulo Unit" };
 
 /** A browser whose `localStorage` refuses every write and whose cookie jar keeps one path's cookies. */
 function stubBrowser({ refuseCookies = false } = {}) {
