@@ -2108,7 +2108,7 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   "status": "scheduled"
 < }
 
-## 62. create an API key
+## 65. create an API key
 
 > POST /v1/api-keys
 > cookie: session
@@ -2130,7 +2130,7 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <       "business_unit_id": "<id-6>",
 <       "role": "recruiter"
 <     },
-<     "id": "<id-38>",
+<     "id": "<id-40>",
 <     "last_used_at": null,
 <     "name": "Edition parity",
 <     "revoked_at": null
