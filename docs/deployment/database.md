@@ -983,22 +983,36 @@ Bind the verified or fresh disposition to the existing intent in one
 transaction. Preserve its original due time, attempts and next retry
 time, including any separate delayed intent for the same object.
 
-Both deletion paths use the same per-object claim. For every destructive
-provider request, acquire the tenant-scoped policy fence used by changes
-that can revoke authority. After acquiring the fence, read the claim and current eligibility from a
-fresh committed snapshot while holding the fence through dispatch of that
-request. In PostgreSQL, separate lock acquisition from the policy read and
-use READ COMMITTED so the read sees a policy change committed by the previous
-fence holder. If the worker cannot establish that freshness, withhold the request. Release it
-before considering the next request, which needs a new fenced decision.
-For versioned storage, a version listing grants no deletion authority
-and each version or delete-marker request needs its own check. A worker
-cannot release the fence with a destructive call still queued locally.
-A restriction committed before a dispatch prevents that request even
-if the adapter already dispatched a different request in the same
-operation. An in-flight provider request cannot be recalled. Bound
-provider work, retain ambiguous outcomes for reconciliation, and require
-a new fenced decision for every destructive request on retry.
+Both deletion paths use the same per-object claim. Before each destructive
+provider request, acquire the tenant-scoped policy fence shared with
+authority-revoking writes. In a separate READ COMMITTED statement after
+acquiring the fence, read the claim and current eligibility. If allowed,
+commit a durable admission bound to the tenant, exact object version or
+delete marker, and a single dispatch attempt. Dispatch only from a verified
+committed admission. Bind that admission to one dispatcher and consume its
+right to dispatch durably before handing off the request. Another process,
+a restarted dispatcher, and an automatic storage-client retry cannot reuse
+that right. A prior read, an uncommitted admission and a version listing
+confer no dispatch authority.
+
+Under the same fence, a conflicting policy change must wait or return a
+retryable result while an admission is unresolved. It cannot report success
+or commit the conflicting change. Each admitted provider request is
+single-use and has a bounded execution deadline. The durable admission
+survives connection loss, process restart and cutover. Resolve it only after
+the handoff has happened with a known disposition, or after trusted evidence
+proves the old dispatcher can no longer send and no destructive request is
+still queued for dispatch. A lost session, elapsed deadline or expired work
+lease alone proves neither. If the disposition is uncertain, surface the
+admission for reconciliation and keep the conflict fenced. The legacy worker
+may drain destructive calls only if it follows this contract. Otherwise
+keep its destructive storage access fenced as specified above.
+
+A committed restriction that precedes admission prevents that request.
+A restriction pending behind one dispatch must be applied or reevaluated
+before another destructive request can be admitted for the same scope.
+Each version or delete-marker operation, including a retry, requires its own
+new admission. An in-flight provider request cannot be recalled.
 Missing or ambiguous authority, or a policy restriction, leaves the
 obligation visible without dispatch or a storage call. Only a fresh authorized domain operation
 may clear an unresolved restriction as part of recording its new decision.
@@ -1087,16 +1101,26 @@ drain with an unverified dispatch both pending and already claimed but
 awaiting storage handoff. Verify the fence prevents new claims and the
 worker cannot begin a storage call for either dispatch. Exercise
 reconciliation of a call already handed off and of an uncertain result
-before resolving the affected obligations. After cutover, run the ordinary
-scheduled deletion sweep and consumer for an eligible erasure-linked
-intent, an eligible request-less domain intent carried across the upgrade,
-and a still-due ineligible intent in the same organization. Verify the two
-eligible intents complete and the ineligible one remains visible without a
-storage call. Verify a policy restriction before execution and a concurrent
-restriction that wins after the initial eligibility read but before the
-serialized handoff each prevent provider dispatch. Verify a policy change
-ordered after dispatch prevents a retry when the intent is no longer
-eligible, including after an ambiguous provider result.
+before resolving the affected obligations. After cutover, run the ordinary scheduled deletion sweep and consumer for an
+eligible erasure-linked intent and a still-due restricted intent. Use a
+positive historical request-less recovery fixture only for an identified
+source release whose real producer persists independently verifiable evidence
+of the disposition. With the current source, carry a request-less intent
+alone across each layout. Verify that it remains unresolved with no storage
+call until separate authorized domain recovery records a fresh disposition
+on the same intent. Verify that recovery preserves the due time, attempts
+and backoff and that the restricted intent stays visible without dispatch.
+
+Verify both orders around provider handoff. If the policy change commits
+first, no destructive request can be sent. If admission commits first,
+terminate the fence-holding database session before handoff and verify the
+conflicting change remains uncommitted while the request could still be
+sent. Fence the old dispatcher and prove that it cannot send afterward,
+then reconcile the admission and commit the restriction. Verify zero
+destructive calls in that order, including from delayed work and after
+restart. Also verify that termination before admission commits gives no
+dispatch authority, and that an ambiguous provider result cannot permit
+an unauthorized retry.
 In each source layout reconcile
 an abandoned in-flight ordinary attempt with retries remaining and one
 with its budget exhausted. Verify their history and retry times or terminal
