@@ -1199,7 +1199,11 @@ logins with an active or grant-installed deletion capability. A serving login
 receives the union of routine grants for its capabilities. Verify the
 reconciler's effective schema usage and exact reconciliation routine allowlist
 independently of the serving capability tuples. The reconciler has empty
-dispatch and policy-write capability sets.
+dispatch and policy-write capability sets. Apply the same effective privilege
+denials below to the reconciler. Deployment validation and the reconciliation
+service each verify the complete reconciler privilege matrix before readiness.
+A missing required privilege or any excess privilege keeps reconciliation
+unavailable and leaves unresolved admissions fenced.
 In addition to protected-schema access, the migration inventories every
 persistent input used to authorize deletion and the operations that can
 change it. Include candidate activity, candidate and business-unit country,
@@ -1217,8 +1221,9 @@ and business-unit checks in those operations. Installation and startup must
 reject any effective write path that can sidestep the fence, including
 privileges inherited or assumable through other roles and PUBLIC.
 
-Deny serving logins all direct relation and column access in the deletion
-schema, object creation, and access to its owner role. Verify required
+Deny serving logins and the dedicated reconciler all direct relation and column
+access in the deletion schema, object creation in that schema, and the ability
+to assume its owner role. Verify required
 privileges and reject extra callable functions, procedures, or overloads
 through direct, inherited, assumable, or PUBLIC grants. Check actual
 deployed identities after fresh install and upgrade and at each protected

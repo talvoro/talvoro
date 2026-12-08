@@ -569,6 +569,12 @@ Depends on: S1, ATS-004 S1, ATS-004 S2, ATS-001 S8a1, ATS-002 I1 (§11.4). Waits
     include an unexpected queue grant. In separate cases leave a legacy table
     read and a column-specific read through an assumable role. Verify
     installer, startup, and deployment checks reject effective queue reads.
+    In each protected layout, remove each required effective queue privilege
+    independently from the actual API or worker login that needs it. Keep the
+    runner off, cutover complete, and all other grants valid. Verify the real
+    process refuses traffic or work claims at startup, including for a required
+    privilege used only after queue registration. Restore only that privilege
+    and verify startup and the same queue workload succeed.
     Verify the fixed recovery eligibility operation returns no queue payload
     and is limited to the authorized queue, organization, and typed work
     identity. Verify a scoped login cannot read another organization's status
@@ -786,7 +792,15 @@ Depends on: S1, ATS-004 S1, ATS-004 S2, ATS-001 S8a1, ATS-002 I1 (§11.4). Waits
     routine allowlist for the recorded reconciler on all three layouts.
     Independently verify that its dispatch and policy-write capability sets
     are empty and serving logins cannot assume either privileged identity
-    or update the bindings. Exercise a mixed-version
+    or update the bindings. In each of the three layouts, vary the reconciler's
+    effective privileges one at a time. Remove protected schema usage and
+    each required routine grant in separate cases. Independently introduce
+    direct relation or column access, object creation, owner assumption, an
+    extra callable routine, and a dispatch or policy-write capability. Cover
+    inherited, assumable, and PUBLIC paths where applicable. Verify deployment
+    validation and reconciliation readiness both refuse each case and leave
+    unresolved admissions fenced. Restore the intended matrix and verify
+    readiness and an authorized reconciliation. Exercise a mixed-version
     fleet across a Country Pack change. Verify stale bundles cannot admit,
     consume, or change eligibility after activation. Verify activation remains
     paused with an outstanding old-revision admission or queued provider send.
@@ -881,11 +895,16 @@ Depends on: S1, ATS-004 S1, ATS-004 S2, ATS-001 S8a1, ATS-002 I1 (§11.4). Waits
     the complete set recorded by the independent authority. For each retained
     boundary in turn, omit the whole boundary from the set presented to
     recovery. In separate cases withhold only that boundary's lineage
-    evidence, only its timeline evidence, or only its original
-    registration-to-marker proof. Keep all other boundaries, evidence, and
-    replay positions valid. In each case verify that destructive dispatch and
-    conflicting policy writes remain fenced across restart. Restore the complete
-    set and its missing evidence, verify both boundaries, and confirm that
+    evidence, only its timeline evidence, only its original
+    registration-to-marker proof, or only the authenticated replay proof
+    that covers that boundary's watermark. Keep the other boundary and
+    its evidence fully valid. Exercise a valid target replay position with
+    the individual proof unavailable so a single global position check
+    cannot satisfy the test. Separately add a boundary absent from the
+    authenticated set while both expected boundaries remain valid. In each
+    case verify that destructive dispatch and conflicting policy writes remain
+    fenced across restart. Restore the exact set and its complete evidence,
+    verify both boundaries, and confirm that
     reopening preserves the restriction or consumption and causes zero replay.
     In a failover fixture, acknowledge the admission and consumption on the
     original primary. Hold a target behind the consumption watermark and
