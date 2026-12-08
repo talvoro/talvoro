@@ -446,11 +446,16 @@ schema usage and exact routine signatures from the deletion privilege
 matrix, using the union of active tuples, grant-installed inactive tuples,
 and the exact approved tuples for this reservation. Mark only this
 reservation's tuples grant-installed in the same transaction that installs
-the effective grants. Provisioning and startup verification use the same
-installation fence: startup takes it before reading the committed tuples
-and effective grants and holds it through the check. The expected grants
-are the union of active and grant-installed tuples. A staged tuple whose
-grants have yet to commit contributes nothing to that union. A rollback
+the effective grants. Provisioning, startup verification and activation
+use the same installation fence. For startup and activation, acquire that
+fence first, then read the expected tuples and effective grants from the
+same freshly committed provisioning view while holding the fence. In
+PostgreSQL 17, use a separate Read Committed statement after acquisition
+for the comparison. Discard any view obtained before the wait. Hold the
+fence through startup verification or activation commit, respectively.
+The expected grants are the union of active and grant-installed tuples.
+A staged tuple whose grants have yet to commit contributes nothing to that
+union. A rollback
 preserves both the previous expected set and the previous effective set.
 The routines require an active tenant and a matching active tuple before
 doing tenant work, including when its login already has the routine grant.
@@ -1288,9 +1293,11 @@ cannot later commit. A committed top-level transaction can instead have an
 affirmatively discarded operation. Establish that disposition only from
 trusted, complete history of the exact original transaction, which proves
 the top-level commit and that the marker and all guarded effects were
-discarded together. A missing marker on a replacement or restored database
-cannot establish this disposition. Verify the terminal history on the
-eligible targets and durably record the discarded disposition before
+discarded together. If authenticated original transaction history is
+incomplete, leave the registration unresolved even when the enclosing
+commit is known and the replacement or restored database lacks a marker.
+Keep both paths fenced across restart until disposition can be proved.
+Verify the terminal history on the eligible targets and durably record the discarded disposition before
 releasing the registration. Losing a response leaves the registration open
 until the outcome is verified. A standalone deployment records the same
 outcomes and local durable WAL watermarks in the independent journal.
@@ -1311,9 +1318,21 @@ watermark that covers every registration and outcome accepted before
 closure. Recover the complete journal through that watermark and verify
 the epoch, sequence continuity, and digest against the seal. Refuse an
 older readable copy even if its records agree with the database. A missing,
-stale, or unverifiable seal keeps both paths closed. Verify the replacement
-against the sealed journal's watermarks and reconcile **every** outstanding
-registration from the fenced epoch under the new fenced recovery epoch.
+stale, or unverifiable seal keeps both paths closed. The independent
+authority is also the source of the current epoch. Each epoch transition
+atomically records its predecessor and the predecessor's seal, and carries
+forward the authenticated outstanding registrations and provider handoffs
+or references that provably enumerate them, before publishing the successor.
+If continuity or the outstanding set cannot be established, the transition
+cannot authorize recovery to reopen either path. On restart, read the
+current epoch and verify its predecessor chain and outstanding obligations
+against the authority. An older authentic seal cannot substitute for the
+seal of the epoch identified by that chain. An empty recovery epoch does
+not retire obligations inherited from its predecessors. Reconcile every
+obligation against the replacement and the sealed journal's watermarks.
+Retire an obligation only after its verified disposition is durable in the
+authority's recovery record. Reopening requires a fenced check of the
+current epoch and an empty verified outstanding set.
 For a committed operation, verify its marker and effects in the accepted
 database history and establish durability on the new eligible target set.
 Clear a registration as aborted only with trusted proof that the original
@@ -1331,9 +1350,10 @@ and never replay a consumed dispatch after failover.
 Apply the same closed recovery procedure before serving from a standalone
 restore. Before exposing the restored database, fence destructive storage
 access, queued provider sends, and conflicting policy writes outside the
-restored state. Start a new writer epoch with both paths closed. Compare
-the restored timeline and replay position with the complete journal verified
-against the same independently authenticated epoch seal.
+restored state. Apply the same independently recorded epoch transition
+with both paths closed. Compare the restored timeline and replay position
+with the complete journal verified against the current predecessor chain
+and reconcile inherited obligations before allowing a writer epoch to serve.
 Prove the committed markers and their effects survived, using retained
 WAL and trusted history to recover any missing committed state. Reconcile
 every unresolved registration and provider handoff before reopening. A
