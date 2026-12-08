@@ -240,15 +240,15 @@ write each follow this order.
 
 #### Provision the protected roles
 
-The production layout adds two non-login schema owners, an operator login,
-a separate validator login, and a dedicated release login to the application owner and runtime login above.
+The production layout adds dedicated registry, gate, and deletion schema owners,
+along with separate operator, validator, release, and deletion reconciler logins.
 Select the layout in the deployment procedure. For a tenant-schema-only
 installation, run `ats-api migrate` without provisioning protected roles.
 For a protected installation, bootstrap the target database, run
 `ats-api migrate` to install the shared tenant schema, then run the S2
 installer `ats-api provision-assessment` with the same migration connection.
 The bootstrap records the protected layout and exact role bindings in the
-target database. The installer and enabled startup read this record. The layout
+target database. The installer and protected startup read these records. The layout
 does not depend on `ASSESSMENT_RUNNER_ENABLED`.
 
 PostgreSQL role names are cluster-wide. Use distinct role names for every
@@ -262,7 +262,8 @@ For distinct API and worker logins, repeat the runtime grants and revokes for
 each login and include each in the recorded runtime role array. Record the
 subset that runs invitation delivery as delivery worker roles. This example
 uses one combined API and worker login. Provision the operator, validator, and release credentials separately
-outside this script. Give the validator and release credentials only to
+outside this script, along with the deletion reconciler credential. Give the
+reconciler credential only to the admission reconciliation service. Give the validator and release credentials only to
 their respective services. Restrict database authentication for the release
 login to the release service identity and network path. Installers must
 verify this boundary before the protected deployment is eligible for release.
@@ -273,6 +274,8 @@ gate_owner       talvoro_assessment_gate_owner
 operator_role    talvoro_assessment_operator
 validator_role   talvoro_assessment_validator
 release_role     talvoro_assessment_release
+deletion_owner   talvoro_deletion_owner
+deletion_reconciler talvoro_deletion_reconciler
 migration_role   talvoro_owner
 runtime_role     talvoro_api
 ```
@@ -296,6 +299,17 @@ CREATE ROLE :"validator_role" LOGIN NOINHERIT
 CREATE ROLE :"release_role" LOGIN NOINHERIT
     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
 ALTER ROLE :"release_role" IN DATABASE :"DBNAME" SET transaction_timeout = '5s';
+
+CREATE ROLE :"deletion_owner" NOLOGIN NOINHERIT
+    NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+CREATE ROLE :"deletion_reconciler" LOGIN NOINHERIT
+    NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+CREATE SCHEMA privacy_deletion AUTHORIZATION :"deletion_owner";
+REVOKE ALL ON SCHEMA privacy_deletion FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES FOR ROLE :"deletion_owner"
+    REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
+GRANT :"deletion_owner" TO :"migration_role"
+    WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
 
 CREATE SCHEMA assessment_registry AUTHORIZATION :"registry_owner";
 CREATE SCHEMA assessment_gate AUTHORIZATION :"gate_owner";
@@ -352,8 +366,59 @@ REVOKE ALL ON TABLE assessment_installation.binding
 GRANT USAGE ON SCHEMA assessment_installation TO :"runtime_role";
 GRANT SELECT ON TABLE assessment_installation.binding TO :"runtime_role";
 SET LOCAL ROLE NONE;
+
+-- The database administrator owns the deletion installation binding.
+CREATE SCHEMA privacy_deletion_installation;
+REVOKE ALL ON SCHEMA privacy_deletion_installation FROM PUBLIC;
+CREATE TABLE privacy_deletion_installation.binding (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    deletion_owner name NOT NULL,
+    reconciler_role name NOT NULL,
+    CHECK (deletion_owner <> reconciler_role)
+);
+INSERT INTO privacy_deletion_installation.binding
+    (singleton, deletion_owner, reconciler_role)
+VALUES (true, :'deletion_owner', :'deletion_reconciler');
+CREATE TABLE privacy_deletion_installation.capability (
+    login_role name NOT NULL,
+    operation text NOT NULL CHECK (operation IN ('dispatch', 'policy_write')),
+    domain text NOT NULL CHECK (domain <> ''),
+    organization_id uuid NOT NULL,
+    PRIMARY KEY (login_role, operation, domain, organization_id)
+);
+REVOKE ALL ON ALL TABLES IN SCHEMA privacy_deletion_installation FROM PUBLIC;
+GRANT USAGE ON SCHEMA privacy_deletion_installation
+    TO :"migration_role", :"deletion_owner";
+GRANT SELECT ON ALL TABLES IN SCHEMA privacy_deletion_installation
+    TO :"migration_role", :"deletion_owner";
 COMMIT;
 ```
+
+Before provisioning, the database administrator inserts the approved
+capabilities in `privacy_deletion_installation.capability` while deletion
+and affected policy writes remain paused. Insert the actual login, one
+operation, its owning domain, and the organization's UUID for each approved
+tuple using a parameterized insert. Repeat for each authorized organization.
+For example, with an approved `organization_id` and `deletion_domain` supplied
+as quoted `psql` values:
+
+```sql
+INSERT INTO privacy_deletion_installation.capability
+    (login_role, operation, domain, organization_id)
+VALUES (:'runtime_role', 'dispatch', :'deletion_domain', :'organization_id'::uuid),
+       (:'runtime_role', 'policy_write', :'deletion_domain', :'organization_id'::uuid);
+```
+
+Use separate login tuples where deployment roles differ. The reconciler
+gets its separate identity from the singleton and receives no dispatch or
+policy-write tuples. The installer verifies the exact expected capability
+set against the approved deployment, and validates role existence,
+ownership, and effective membership. A missing capability grants no
+authority. A fresh database without authorized organizations starts with
+an empty mapping and cannot dispatch or change protected policy for an
+organization until its approved entries are installed and validated. Use a
+fixed self-check for serving startup and a fixed privilege projection for
+the validator. Neither path grants direct access to the binding tables.
 
 On an existing deployment, reconcile the same ownership, membership, and
 default-privilege state before applying the assessment migration. Remove any
@@ -827,7 +892,7 @@ Protected API and worker startup also require a committed queue completion
 record for that installation and cutover revision. Use a fixed read that
 exposes only local queue readiness, independently of assessment admission.
 Single-role mode requires the runner off, a readable tenant schema, and
-verified absence of the local binding and protected schemas. A check error
+verified absence of both local installation bindings and all protected schemas. A check error
 prevents startup in either mode. Never select a layout by a failed lookup.
 Protected mode uses the restricted Underway operations for registration,
 enqueue, scheduling, and ordinary processing, including on API and worker
@@ -1047,7 +1112,7 @@ organization, and exact work identity. Neither a dispatcher nor an ordinary
 serving login can resolve an uncertain admission.
 
 The bootstrap records the dedicated deletion owner and reconciler in the
-protected database-local installation binding. It also records a protected
+administrator-owned database-local deletion installation binding. It also records a protected
 capability mapping keyed by authenticated database login and operation, with
 a domain and authorized tenant scope for each policy writer or dispatcher.
 Only the database administrator provisions these bindings during a fenced
@@ -1102,6 +1167,60 @@ can drain destructive calls. A single-role owner deployment
 or other legacy fleet that cannot enforce it keeps destructive storage
 access fenced until the protected path takes over.
 
+Country Pack rules are part of the effective deletion policy. Store an
+active immutable policy revision and digest for the installation in
+protected database state. Bind it to the exact policy bundle, including
+the retention and hold rules used by eligibility checks. Every admission,
+dispatch consumption, and eligibility-changing write takes the shared
+policy-revision fence before its tenant policy fence, then reads the
+committed revision in a fresh statement. A process must verify that its
+own policy bundle matches that revision. A missing revision, mismatch or
+unreadable state keeps the operation closed. Bind each admission to the
+verified revision. Keep reconciliations available through their separate
+authorization while deletion is paused.
+
+Activate a revision through an administrator-controlled, fenced deployment
+transition. First commit a pause for new admissions, consumption and
+eligibility-changing writes under the exclusive policy-revision fence.
+Fence the old fleet's ability to hand off and verify no destructive
+requests remain queued. Reconcile every outstanding admission using
+verified dispositions. Activate the new revision under the exclusive
+fence only while that pause is committed and the admission inventory
+is resolved. Reopen the protected operations only after reading back
+the committed revision and validating the deployed policy bundle.
+Old processes remain ineligible even if they reconnect. Initialize the
+first revision with admission paused and the same verification before first
+release. Rollback of a policy bundle uses the same transition and a new
+revision.
+
+A successful deletion handoff also requires a durable admission and
+consumption on every database node eligible for failover. For a deployment
+with failover targets, before releasing a provider request verify that
+every eligible target has durably replayed an externally recorded WAL
+watermark taken from the active primary after the acknowledged
+consumption commit. Bind the evidence to the primary timeline and the
+configured target set. Keep the target set fixed while this evidence is
+in use. A local commit acknowledgment alone is insufficient for provider
+dispatch in this layout. Preserve acknowledged restrictions, policy writes,
+and policy revision transitions on eligible targets before reporting their
+outcome as committed. A standalone deployment uses local durable commits
+and has no automatic promotion target. See PostgreSQL 17's
+[WAL configuration](https://www.postgresql.org/docs/17/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT)
+and [synchronous replication](https://www.postgresql.org/docs/17/warm-standby.html#SYNCHRONOUS-REPLICATION).
+
+The failover controller must keep destructive storage traffic and
+conflicting policy writes fenced independently of the served database
+through a primary change. Fence the previous primary and dispatchers,
+including queued provider sends, before permitting either operation on
+the replacement. Verify the replacement contains the recorded deletion
+and policy history and reconcile unresolved handoffs before resuming.
+A lost, ambiguous or unverified history, including promotion or restore
+behind a recorded watermark or loss of the evidence store, leaves both
+paths fenced until trusted records establish the required state. Never
+treat a missing admission on the replacement as permission to dispatch
+or to relax a conflict. A failover during an ambiguous commit also
+requires reconciliation and cannot authorize replay.
+
 A committed restriction that precedes admission prevents that request.
 A restriction pending behind one dispatch must be applied or reevaluated
 before another destructive request can be admitted for the same scope.
@@ -1140,10 +1259,18 @@ Use the same bootstrap, `ats-api migrate`, and `ats-api provision-assessment`
 command as for a fresh protected installation. To resume after interruption,
 keep the legacy credentials fenced and inspect the durable installation
 binding, ownership and migration ledgers before restarting provisioning.
-Run the one-time bootstrap only if the binding is absent and the expected
-roles and schema are unused. If a binding exists, verify that it matches the
-target database, retained owner, and replacement identities before continuing.
-Stop on inconsistent state. Recheck the reconciled queue under the legacy
+For either legacy layout, the database administrator applies the full
+bootstrap if both installation bindings are absent and their new role
+and schema names are unused. Keep both fences in place while provisioning
+the deletion roles, schema, and approved capability rows. If the assessment
+binding already exists without the deletion binding, apply only the
+deletion role, schema, membership, and binding statements from the bootstrap
+as one administrator transaction. If the deletion binding already exists,
+read back the recorded identities, compare the exact capability rows to the
+approved deployment, and reconcile ownership and effective grants under
+the same fences. Never recreate an existing identity on retry. Verify the
+retained migration owner and replacement serving identities against the
+target database in every case. Stop on inconsistent or partial state. Recheck the reconciled queue under the legacy
 fence, resume migrations from their ledger, and rerun the installer while
 the fleet is paused. It preserves the existing incident and signing state.
 Rotate from generation zero only if signing is still uninitialized. Otherwise
