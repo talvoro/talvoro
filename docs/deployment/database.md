@@ -99,7 +99,11 @@ The routines may write only the fields their operations own. Set task input,
 queue identity, and retention on enqueue and keep them immutable during
 worker transitions. On every lease-bound mutation, atomically match the
 queue, task, current attempt and lease, and check with database time that
-the lease is still valid. The claim and expired-lease recovery operations
+the lease is still valid. First acquire the locks that serialize the task
+and current attempt. Then sample the live database clock
+(`clock_timestamp()`) and require it to be strictly before lease expiry.
+If the lease expires during the lock wait, leave both rows unchanged.
+The claim and expired-lease recovery operations
 apply their own locked eligibility checks. Keep SQL fixed, qualify objects,
 and use a fixed trusted search path in any owner-executed routine. Install
 routines and restrictive grants in the same transaction. Serving identities
@@ -361,7 +365,12 @@ and release. The controller marks the revision stable under the same fence
 only after all changes complete and the intended deployment is observable.
 The operator uses `configure_deployment` with the expected closed transition
 revision, incident, current configuration revision, and requested phase
-transition. Beginning changes advances the revision and invalidates current
+transition. To begin changes for a planned drain, first acquire the
+exclusive fence, freshly check the planned incident and revisions, and use
+the system-scoped zero-started check across organizations described below.
+If any started attempt remains, leave the gate, revision, and evidence
+unchanged so the attempt can finish and planned abort stays available.
+Beginning changes advances the revision and invalidates current
 evidence. Completing changes requires the matching changing revision and
 marks it stable. Stale requests leave the record unchanged. In any
 transaction using both fences, take the maintenance fence first. Validation
@@ -488,7 +497,10 @@ assumption. Verify that an existing task's input and retention stay fixed
 through the queue routines. Verify that completion, renewal, failure, and
 deferral with an invalid, expired, or superseded lease leave the current
 task and its attempt unchanged, and that the current holder can complete
-valid work.
+valid work. For each of renewal, completion, failure, and deferral, use
+separate connections to hold a mutation lock until the previously valid
+lease expires. After releasing the lock, verify refusal and that neither
+row changed.
 Check privilege inheritance, role assumption, and default and existing
 object grants. Try a reconnecting old pool during the final drain and after
 owner login is restored for migrations. Verify its connections fail and no

@@ -159,7 +159,11 @@ Tenant roles, sessions, and API keys grant no maintenance authority.
 Planned abort matches the planned-drain state, revision, and incident under
 the exclusive fence. It reopens starts even with active attempts and preserves
 those attempts and their deadlines. It applies only before deployment changes
-begin and cannot open an emergency incident. Planned resume matches the
+begin and cannot open an emergency incident. The deployment gate refuses
+to begin a changing revision for a planned drain while any organization
+has a started attempt. It checks under the exclusive fence with a fresh
+system-scoped read and preserves the prior gate state and revision on
+refusal. Planned resume matches the
 planned-drain state after a completed drain and upgrade. It requires current
 deployment validation and the same fresh zero-started check as emergency
 reopen.

@@ -62,7 +62,9 @@ If a worker loses capability after leasing an assessment task and before the
 domain claim or issuance, complete that delivery as deferred through an
 assessment-specific queue operation. In one transaction it verifies the queue
 and task ID, exact attempt identity, unexpired lease, and current in-progress
-state before closing the dispatch. Ordinary task-ID-only success handling
+state before closing the dispatch. Check expiry against the live database
+clock after taking the locks that serialize the task and attempt. Ordinary
+task-ID-only success handling
 does not provide this guarantee. A stale or expired lease leaves the queue
 unchanged. Keep the pending run or invitation issuance as the durable recovery
 record. Deferral never claims domain work, increments its counters, or
