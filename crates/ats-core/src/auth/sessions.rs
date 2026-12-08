@@ -8,6 +8,7 @@
 //! minute, and hands out the [`TenantScope`] that opens tenant transactions.
 
 use std::fmt;
+use std::time::Duration;
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use base64::Engine;
@@ -16,12 +17,12 @@ use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 
-use crate::ai::clock;
+use crate::ai::{Clock, clock};
 use crate::auth::{OrgRole, SessionSettings, UserStatus};
 use crate::db::DbError;
 use crate::ids::{OrganizationId, SessionId, UserId};
-use crate::repo::{from_micros, micros};
-use crate::tenancy::{SystemTx, TenantScope};
+use crate::repo::{self, from_micros, micros};
+use crate::tenancy::{SystemTx, TenantScope, TenantTx};
 
 /// The length of a session token, in bytes.
 pub const TOKEN_BYTES: usize = 32;
@@ -173,6 +174,93 @@ pub async fn authenticate(
         user_id: UserId::from_uuid(row.try_get("user_id")?),
         org_role,
     }))
+}
+
+/// System scope: the session of `token`, like [`authenticate`], but with no side effect: an
+/// expired session is not deleted and the idle expiry is not extended (spec §7.1 order of checks,
+/// step 1).
+///
+/// For operations with a final credential check under a lock (the key operations of spec §7.7):
+/// they resolve the session with this, re-check it on its locked row, and write the extension
+/// with [`extend_guarded`] only after that check accepted it, so a request that answers `401`
+/// there leaves the session's `last_seen_at` and idle expiry as they were.
+pub async fn resolve(
+    pool: &PgPool,
+    token: &SessionToken,
+    now: Timestamp,
+) -> Result<Option<SessionPrincipal>, DbError> {
+    let mut tx = SystemTx::begin(pool).await?;
+    let row = sqlx::query(FIND)
+        .bind(&token.hash()[..])
+        .fetch_optional(tx.conn())
+        .await?;
+    tx.commit().await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let idle_expires_at = from_micros(row.try_get("idle_expires_at")?);
+    let absolute_expires_at = from_micros(row.try_get("absolute_expires_at")?);
+    if now >= idle_expires_at || now >= absolute_expires_at {
+        return Ok(None);
+    }
+    let role: String = row.try_get("org_role")?;
+    let status: String = row.try_get("status")?;
+    let (Some(org_role), Some(UserStatus::Active)) =
+        (OrgRole::parse(&role), UserStatus::parse(&status))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(SessionPrincipal {
+        scope: TenantScope::new(OrganizationId::from_uuid(row.try_get("organization_id")?)),
+        session_id: SessionId::from_uuid(row.try_get("id")?),
+        user_id: UserId::from_uuid(row.try_get("user_id")?),
+        org_role,
+    }))
+}
+
+/// Whether [`extend_guarded`] wrote the extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extension {
+    Extended,
+    /// The session is gone, or its idle or absolute expiry has passed on the clock reading taken
+    /// after its row was locked.
+    Expired,
+    /// The last extension is less than [`SessionSettings::EXTEND_INTERVAL`] old.
+    NotDue,
+}
+
+/// The deferred session activity write (spec §7.1 order of checks, step 4; ADR 0007 §1).
+///
+/// A short guarded transaction of its own, with no organization lock: it locks the session row,
+/// reads `clock` after that lock, writes nothing when the session is missing or has passed its
+/// idle or absolute expiry on that reading, and moves `last_seen_at` and the idle expiry only
+/// forward and only when the extension is due. A delayed write never restores a session past
+/// its deadline, and writes that arrive out of order never move the times back.
+pub async fn extend_guarded(
+    pool: &PgPool,
+    session: &SessionPrincipal,
+    clock: &dyn Clock,
+    settings: &SessionSettings,
+    lock_timeout: Duration,
+) -> Result<Extension, DbError> {
+    let mut tx = TenantTx::begin_guarded(pool, &session.scope, lock_timeout).await?;
+    let times = repo::sessions::lock_times(&mut tx, session.session_id).await?;
+    let now = clock.now();
+    let Some(times) = times else {
+        return Ok(Extension::Expired);
+    };
+    if now >= times.idle_expires_at || now >= times.absolute_expires_at {
+        return Ok(Extension::Expired);
+    }
+    if now <= times.last_seen_at
+        || clock::until(times.last_seen_at, now) < SessionSettings::EXTEND_INTERVAL
+    {
+        return Ok(Extension::NotDue);
+    }
+    let (idle, _) = expiries(times.created_at, now, settings);
+    repo::sessions::extend_forward(&mut tx, session.session_id, now, idle).await?;
+    tx.commit().await?;
+    Ok(Extension::Extended)
 }
 
 /// System scope: deletes every session whose idle (and therefore absolute) expiry has passed at

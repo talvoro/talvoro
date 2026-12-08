@@ -214,6 +214,114 @@
         ],
         "type": "object"
       },
+      "ApiKeyBody": {
+        "description": "An API key, without the key itself.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "description": "The user who created the key. The key keeps working when that user is deactivated.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "display_prefix": {
+            "description": "`tlv_<key_id>`: identifies the key and cannot authenticate.",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "`null` for a key that does not expire.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grant": {
+            "$ref": "#/components/schemas/ApiKeyGrantBody"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "last_used_at": {
+            "description": "Recorded at most once per minute; `null` until the key is first used.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "description": "`null` until the key is revoked.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "display_prefix",
+          "grant",
+          "created_by",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ApiKeyGrantBody": {
+        "description": "The grant recorded for an API key.",
+        "properties": {
+          "business_unit_id": {
+            "description": "The unit of a business unit role; absent or `null` for `admin`.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/ApiKeyRoleName"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
+      "ApiKeyList": {
+        "description": "The organization's API keys.",
+        "properties": {
+          "api_keys": {
+            "description": "Newest first, revoked and expired keys included.",
+            "items": {
+              "$ref": "#/components/schemas/ApiKeyBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "api_keys"
+        ],
+        "type": "object"
+      },
+      "ApiKeyRoleName": {
+        "description": "The role recorded for an API key.",
+        "enum": [
+          "admin",
+          "recruiter",
+          "hiring_manager",
+          "interviewer",
+          "client_reviewer"
+        ],
+        "type": "string"
+      },
       "AuditActor": {
         "description": "Who acted.",
         "properties": {
@@ -1071,6 +1179,63 @@
         ],
         "type": "object"
       },
+      "CreateApiKey": {
+        "additionalProperties": false,
+        "description": "A new API key.",
+        "properties": {
+          "expires_at": {
+            "description": "An RFC 3339 timestamp in the future; absent or `null` for a key that does not expire.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grant": {
+            "$ref": "#/components/schemas/CreateApiKeyGrant"
+          },
+          "name": {
+            "description": "1 to 80 characters after trimming, unique among the organization's keys that are not\nrevoked.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "grant"
+        ],
+        "type": "object"
+      },
+      "CreateApiKeyGrant": {
+        "additionalProperties": false,
+        "description": "Organization-wide `admin` or one supported role in a business unit.",
+        "properties": {
+          "business_unit_id": {
+            "description": "The unit of a business unit role; absent or `null` for `admin`.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/CreateApiKeyRole"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
+      "CreateApiKeyRole": {
+        "description": "The roles that either edition can issue to an API key.",
+        "enum": [
+          "admin",
+          "recruiter",
+          "hiring_manager",
+          "interviewer"
+        ],
+        "type": "string"
+      },
       "CreateBusinessUnit": {
         "additionalProperties": false,
         "description": "A new business unit.",
@@ -1377,6 +1542,23 @@
         "required": [
           "kind",
           "message"
+        ],
+        "type": "object"
+      },
+      "CreatedApiKey": {
+        "description": "A created API key and the full key, shown this once.",
+        "properties": {
+          "api_key": {
+            "$ref": "#/components/schemas/ApiKeyBody"
+          },
+          "key": {
+            "description": "`tlv_<key_id>_<secret>`, returned only in this response:\nit is never stored or shown again.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "api_key",
+          "key"
         ],
         "type": "object"
       },
@@ -4557,6 +4739,255 @@
         "summary": "Verify the AI audit chain.",
         "tags": [
           "privacy"
+        ]
+      }
+    },
+    "/v1/api-keys": {
+      "get": {
+        "description": "Every key of the organization, newest first, revoked and expired ones included. Never the key\nitself: the display prefix `tlv_<key_id>` identifies it. Needs `api_keys.manage`.",
+        "operationId": "listApiKeys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyList"
+                }
+              }
+            },
+            "description": "The organization's keys, without their secrets."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no live user session."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller lacks `api_keys.manage`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          }
+        },
+        "summary": "List API keys.",
+        "tags": [
+          "api-keys"
+        ]
+      },
+      "post": {
+        "description": "Returns the full key `tlv_<key_id>_<secret>` in this response only. Its grant is\norganization-wide `admin`, or `recruiter`, `hiring_manager`, or `interviewer` in one business\nunit. Both editions accept the same roles. Needs `api_keys.manage`, which keys never hold.",
+        "operationId": "createApiKey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateApiKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedApiKey"
+                }
+              }
+            },
+            "description": "Created. The only response that carries the full key."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no live user session."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller lacks `api_keys.manage`; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: the grant's business unit is not in the caller's organization."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Conflict: a key that is not revoked already has this name."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed. Codes: `name.invalid_length`, `name.control_characters`, `grant.business_unit_id.not_allowed`, `grant.business_unit_id.required`, `grant.archived_unit`, `expires_at.invalid`, `expires_at.in_past`; or a field is missing, unknown, or of the wrong type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "A database lock wait timed out. Retry the request.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "format": "int64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Create an API key.",
+        "tags": [
+          "api-keys"
+        ]
+      }
+    },
+    "/v1/api-keys/{api_key_id}": {
+      "delete": {
+        "description": "Idempotent: revoking a\nrevoked key changes nothing and still answers `204`. Needs `api_keys.manage`.",
+        "operationId": "revokeApiKey",
+        "parameters": [
+          {
+            "description": "The key's ID (not its key ID).",
+            "in": "path",
+            "name": "api_key_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked, now or before."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated: no live user session."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden: the caller lacks `api_keys.manage`; or CSRF Rejected: `Origin` is missing or not the public origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Not Found: no key with this ID in the caller's organization."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal Error: the server could not complete the request."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "A database lock wait timed out. Retry the request.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "format": "int64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Revoke an API key.",
+        "tags": [
+          "api-keys"
         ]
       }
     },
@@ -9402,6 +9833,10 @@
     {
       "description": "The built-in roles and the role matrix.",
       "name": "roles"
+    },
+    {
+      "description": "Management of an organization's API keys.",
+      "name": "api-keys"
     },
     {
       "description": "Invitations, users, roles, and business unit memberships.",
