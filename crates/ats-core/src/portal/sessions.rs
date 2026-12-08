@@ -66,16 +66,7 @@ pub async fn authenticate(
     clock: &dyn Clock,
 ) -> Result<Option<PortalPrincipal>, DbError> {
     let mut tx = SystemTx::begin_read_committed(pool).await?;
-    // With one connection there is no spare slot to reserve for unrelated requests.
-    let lock_timeout = if pool.options().get_max_connections() == 1 {
-        "1ms"
-    } else {
-        "1s"
-    };
-    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
-        .bind(lock_timeout)
-        .execute(tx.conn())
-        .await?;
+    super::bound_candidate_lock_wait(tx.conn(), pool).await?;
     let token_sha256 = token.hash();
     let candidate = sqlx::query(LOCK_CANDIDATE)
         .bind(&token_sha256[..])
@@ -90,7 +81,7 @@ pub async fn authenticate(
         }
         Err(err) => {
             tx.rollback().await?;
-            if err.as_database_error().and_then(|db| db.code()).as_deref() == Some("55P03") {
+            if super::is_lock_timeout(&err) {
                 return Err(DbError::Unavailable(err));
             }
             return Err(err.into());

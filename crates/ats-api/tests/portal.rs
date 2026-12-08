@@ -594,6 +594,117 @@ async fn portal_session_authentication_leaves_pool_capacity_for_unrelated_reques
     assert_eq!(response.status, 200, "{}", response.text);
 }
 
+/// Holds a shared lock on the candidate, as a concurrent reader does: authentication shares it
+/// and passes, and only a portal write's exclusive lock has to wait for it.
+async fn share_candidate(app: &AuthApp, acme: &Org, id: &str) -> ats_core::tenancy::TenantTx {
+    let mut holder = testing::tenant_tx(&app.pool, acme.id).await;
+    let locked = testing::try_execute(
+        &mut holder,
+        "SELECT 1 FROM candidates WHERE organization_id = $1 AND id = $2 FOR SHARE",
+        acme.id.as_uuid(),
+        uuid::Uuid::parse_str(id).unwrap(),
+    )
+    .await
+    .expect("share the candidate");
+    assert_eq!(locked, 1);
+    holder
+}
+
+async fn portal_requests_of(app: &AuthApp, id: &str) -> usize {
+    testing::snapshot(&app.pool, "privacy_requests")
+        .await
+        .iter()
+        .filter(|row| row.contains(id))
+        .count()
+}
+
+#[tokio::test]
+async fn a_portal_write_times_out_on_the_candidate_lock_and_can_be_retried() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let id = candidate(&app, &acme, acme.unit, &unique_email("contended-write")).await;
+    let opened = redeem(&app.router, &last_token(&sender, "acme")).await;
+    assert_eq!(opened.status, 200, "{}", opened.text);
+    let cookie = opened.portal_cookie();
+    let body = json!({ "kind": "dispute", "message": "Please check my record." });
+
+    let holder = share_candidate(&app, &acme, &id).await;
+    let response = tokio::time::timeout(
+        Duration::from_secs(5),
+        portal_call(
+            &app.router,
+            "POST",
+            "/v1/portal/requests",
+            &cookie,
+            Some(body.clone()),
+        ),
+    )
+    .await
+    .expect("the handler returns while the candidate is still locked");
+    common::team::assert_problem(&response, 503, "service-unavailable");
+    holder.commit().await.unwrap();
+    assert_eq!(
+        portal_requests_of(&app, &id).await,
+        0,
+        "the timeout rolled back"
+    );
+
+    let retry = portal_call(
+        &app.router,
+        "POST",
+        "/v1/portal/requests",
+        &cookie,
+        Some(body),
+    )
+    .await;
+    assert_eq!(retry.status, 201, "{}", retry.text);
+    assert_eq!(portal_requests_of(&app, &id).await, 1);
+}
+
+#[tokio::test]
+async fn a_portal_write_on_a_single_connection_pool_times_out_and_frees_the_connection() {
+    let sender = Arc::new(RecordingEmailSender::new());
+    let app = AuthApp::with_email(sender.clone()).await;
+    let acme = org(&app, "acme").await;
+    let id = candidate(&app, &acme, acme.unit, &unique_email("single-connection")).await;
+    let opened = redeem(&app.router, &last_token(&sender, "acme")).await;
+    assert_eq!(opened.status, 200, "{}", opened.text);
+    let cookie = opened.portal_cookie();
+    let body = json!({ "kind": "dispute", "message": "Please check my record." });
+
+    let mut settings = app.test_db.settings();
+    settings.max_connections = 1;
+    let pool = ats_core::db::connect(&settings).await.unwrap();
+    let router = common::auth_router(&pool, app.clock.clone(), app.passwords.clone(), Vec::new());
+    let holder = share_candidate(&app, &acme, &id).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let response = portal_call(
+            &router,
+            "POST",
+            "/v1/portal/requests",
+            &cookie,
+            Some(body.clone()),
+        )
+        .await;
+        common::team::assert_problem(&response, 503, "service-unavailable");
+        // The only connection went back to the pool while the candidate is still locked.
+        let ready = common::get(&router, "/readyz").await;
+        assert_eq!(ready.status, 200, "{}", ready.text);
+    })
+    .await
+    .expect("the handler returns while the candidate is still locked");
+    holder.commit().await.unwrap();
+    assert_eq!(
+        portal_requests_of(&app, &id).await,
+        0,
+        "the timeout rolled back"
+    );
+
+    let retry = portal_call(&router, "POST", "/v1/portal/requests", &cookie, Some(body)).await;
+    assert_eq!(retry.status, 201, "{}", retry.text);
+}
+
 #[tokio::test]
 async fn two_concurrent_redemptions_of_one_token_open_exactly_one_session() {
     let sender = Arc::new(RecordingEmailSender::new());
@@ -1060,4 +1171,40 @@ async fn portal_and_staff_sessions_never_open_each_others_routes() {
     assert_eq!(out.status, 204);
     let portal_me = portal_call(&app.router, "GET", "/v1/portal/me", &portal, None).await;
     assert_eq!(portal_me.status, 200, "{}", portal_me.text);
+}
+
+/// Every portal operation that checks a session can answer the retryable `503` when the
+/// candidate stays locked or portal admission is full, so the contract lists it (REL-04).
+#[test]
+fn every_portal_session_operation_documents_the_retryable_503() {
+    const SESSION_OPERATIONS: [&str; 9] = [
+        "createPortalSession",
+        "deleteCurrentPortalSession",
+        "getPortalMe",
+        "putPortalConsent",
+        "getPortalConsentReceipt",
+        "createPortalPrivacyRequest",
+        "getPortalPrivacyRequest",
+        "erasePortalCandidate",
+        "downloadPortalExport",
+    ];
+    let doc: Value = serde_json::from_str(&openapi::to_json()).unwrap();
+    let mut found = BTreeMap::new();
+    for item in doc["paths"].as_object().unwrap().values() {
+        for operation in item.as_object().unwrap().values() {
+            let Some(id) = operation["operationId"].as_str() else {
+                continue;
+            };
+            if SESSION_OPERATIONS.contains(&id) {
+                found.insert(id, operation["responses"]["503"].clone());
+            }
+        }
+    }
+    assert_eq!(found.len(), SESSION_OPERATIONS.len(), "{found:?}");
+    for (id, response) in found {
+        assert!(
+            response["content"]["application/problem+json"].is_object(),
+            "{id} documents 503 as Problem Details: {response}"
+        );
+    }
 }

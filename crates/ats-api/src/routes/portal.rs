@@ -587,6 +587,7 @@ pub async fn request_portal_link(
         (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin. The link still works.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 410, description = "Candidate Anonymized: the candidate's personal data was erased.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation Failed: a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Service Unavailable: the candidate's record stayed locked by another change after the link was used. No cookie is set; request a new link.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
 )]
 pub async fn create_portal_session(
@@ -653,6 +654,7 @@ pub async fn create_portal_session(
             headers(("Set-Cookie" = String, description = "Clears the `__Host-talvoro_portal` cookie.")),
         ),
         (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin. The session is kept.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Service Unavailable: the session could not be checked in time: the candidate's record stayed locked by another change, or too many portal requests are in progress. The session and the cookie are kept; retry the request.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
 )]
 pub async fn delete_current_portal_session(
@@ -693,6 +695,7 @@ pub async fn delete_current_portal_session(
     responses(
         (status = 200, description = "The signed-in candidate's overview.", body = PortalMe),
         (status = 401, description = "Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Service Unavailable: the candidate's record stayed locked by another change, or too many portal requests are in progress. Nothing was done; retry the request.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
 )]
 pub async fn get_portal_me(
@@ -837,6 +840,7 @@ fn purpose(raw: &str) -> Result<Purpose, ApiError> {
         (status = 409, description = "Notice Changed: the grant names a notice version or hash that is not the current one. Erasure Scheduled: a grant while the candidate's erasure is scheduled behind a legal hold.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 410, description = "Candidate Anonymized: the candidate's personal data was erased.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation Failed: a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Service Unavailable: the candidate's record stayed locked by another change, or too many portal requests are in progress. Nothing was done; retry the request.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
 )]
 pub async fn put_portal_consent(
@@ -912,6 +916,7 @@ pub async fn put_portal_consent(
         (status = 200, description = "The receipt.", body = ConsentReceipt),
         (status = 401, description = "Unauthenticated: no portal session, or it expired or ended; or the request carries an `Authorization` header.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Not Found: no such ledger row of the signed-in candidate.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Service Unavailable: the candidate's record stayed locked by another change, or too many portal requests are in progress. Nothing was done; retry the request.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
 )]
 pub async fn get_portal_consent_receipt(

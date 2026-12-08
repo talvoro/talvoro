@@ -159,6 +159,7 @@ fn attachment(document: Value) -> impl IntoResponse {
             headers(("Content-Disposition" = String, description = "An attachment."))),
         (status = 401, description = "A valid portal session is required.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "The request comes from another site (`Sec-Fetch-Site` or `Origin`).", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Service Unavailable: the candidate's record stayed locked by another change, or too many portal requests are in progress. Nothing was done; retry the request.", body = ProblemDetails, content_type = "application/problem+json"),
     ),
 )]
 pub async fn portal_export(
