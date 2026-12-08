@@ -1160,19 +1160,31 @@ Both deletion paths use the same per-object claim. Before each destructive
 provider request, acquire the tenant-scoped policy fence shared with
 authority-revoking writes. In a separate READ COMMITTED statement after
 acquiring the fence, read the claim and current eligibility. If allowed,
-commit a durable admission bound to the tenant, exact object version or
-delete marker, and a single dispatch attempt. Dispatch only from a verified
-committed admission. Bind that admission to one authenticated dispatcher
+commit a durable admission bound to the tenant, canonical storage
+destination, exact object version or delete marker, and a single dispatch
+attempt. Resolve the destination from verified installation configuration.
+Its identity covers the backend, storage authority and namespace, including
+the bucket or filesystem root and tenant prefix, as applicable. Bind
+consumption to the same destination. Before consumption and again at
+handoff, verify the effective destination of the provider request against
+the admission. Pin that destination through dispatch and reject any
+redirect or fallback that changes it. If the destination is unknown or
+differs, send no request and keep the obligation unresolved for fenced
+reconciliation. Dispatch only from a verified committed admission. Bind
+that admission to one authenticated dispatcher
 process instance and consume its right to dispatch durably before handing
 off the request. Require current proof of possession of the instance
 identity in the admission and consumption operations. A trusted workload
 identity binding distinguishes concurrent instances using the same
 database login and issues a new identity on restart. A caller-supplied
 instance identifier or the database login alone does not prove ownership.
-Reject a mismatched instance without changing or consuming the admission. Another process,
-a restarted dispatcher, and an automatic storage-client retry cannot reuse
-that right. The original dispatcher may hand off only after it receives a
-definite successful commit result for consumption. After rollback, handoff
+Reject a mismatched instance without changing or consuming the admission.
+Each consumption allows at most one outbound destructive request. Disable
+automatic retries for that request, including on an ambiguous transport
+result. Keep an ambiguous disposition for fenced reconciliation. Any later
+eligible retry needs a fresh policy decision, a new admission, and its own
+definite consumption commit. The original dispatcher may hand off only after it receives a definite
+successful commit result for consumption. After rollback, handoff
 is forbidden. If the commit result is unknown, the dispatcher abandons that
 handoff and stops any queued client send. Reconciliation reads committed
 state under the fence and verifies the dispatcher can no longer send before
@@ -1229,8 +1241,15 @@ The reconciler uses a separate login. Serving identities cannot modify the
 binding or assume the owner or reconciler. Install and validation retries
 reuse the committed mapping. An absent, partial, or conflicting mapping fails
 closed. Rebinding requires fenced reprovisioning and validation before any
-affected service starts again. Validation and startup use the same committed
-mapping and verify the actual login and its effective privileges.
+affected service starts again. Apply this procedure to changes of the
+mapping or effective grants, including removals, scope narrowing, and
+replacement of existing tuples. Keep affected operations paused through
+publication and verification. Drain and reconcile affected admissions
+before reopening and keep old processes fenced. Validation and startup use
+the same committed mapping and verify the actual login and its effective
+privileges. Recovery must verify the current capability state before
+either deletion dispatch or conflicting policy writes can resume. Agreement
+between recovered grants and a recovered mapping does not prove currency.
 
 Use one deletion privilege matrix for installer grants, deployment validation,
 and protected startup. The protected migration must enumerate the exact
@@ -1322,8 +1341,13 @@ independent of the served database and its backup and restore lifecycle.
 Before any guarded writes, the trusted transaction authority obtains the
 database-assigned top-level transaction ID and registers the operation in
 the journal. Cover admission, consumption, reconciliation, pending
-restrictions, eligibility writes, policy revision transitions, and
-onboarding writes that affect deletion authority.
+restrictions, eligibility writes, policy revision transitions, and every
+capability change that affects deletion authority. This includes onboarding,
+grant changes, tuple replacement, scope narrowing, and removal. Verify
+journal continuity through those changes before recovery releases either
+guarded path. Keep the affected operations closed if the selected target
+cannot prove it retains the current mapping and effective grants, even
+when an older mapping and its grants agree.
 
 The authenticated registration binds one operation ID to the installation,
 writer epoch, timeline, eligible target set, top-level transaction ID,
