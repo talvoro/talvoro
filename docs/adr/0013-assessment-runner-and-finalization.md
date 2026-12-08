@@ -212,8 +212,12 @@ original deadline for the matching incident, revisions, and signing
 generation. Confirmation requires the reserved validation to remain current
 and successful. Starting a new validation invalidates the earlier pending
 release in the same transaction. The deadline bounds the fenced confirmation
-observation. Only the isolated release service can execute the fixed
-confirmation statement in its own database session. It uses the configured
+observation. The isolated release service authorizes the deployment
+controller workload before using its exclusive database login. A committed
+single-use reservation binds the winning service request to the exact
+staging. Only that request may execute the fixed confirmation statement,
+once in its own database session. A rollback or interruption leaves the
+reservation spent and requires fresh validation and staging if still closed. It uses the configured
 five-second PostgreSQL transaction limit and a server with prepared
 transactions disabled. No work is admitted before commit. The operator
 reads a fenced projection of the exact committed release before resuming

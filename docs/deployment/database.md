@@ -112,7 +112,8 @@ logins and reconcile them in the same transaction as routine grants.
 The S2 installer owns one list of exact schema-qualified queue routine
 signatures, with argument types, operation, and eligible login classes. It
 uses this list for grants and startup and deployment checks. Check both the
-effective signature set and the configured queue-operation pairs. An API-only
+effective signature set, the configured queue-operation pairs, and the
+organization scopes of all recovery bindings. An API-only
 producer has only registration and enqueue for its bound queues. An ordinary
 worker has no assessment queue pairs. Maintenance-only cleanup never enters
 a serving login's allowed set.
@@ -139,8 +140,13 @@ same queue, due time, and attempt budget, and requires a running task with
 a current active attempt whose lease has expired at the post-lock database
 time. It closes that attempt and installs the replacement lease atomically.
 The recovery sweep uses a fixed queue routine that takes the expected queue,
-organization, and typed work identity. It checks the login's eligibility-read
-binding and matches the authorized queue and scoped work identity in its query.
+organization, and typed work identity. Before reading any dispatch state, it checks the login's eligibility-read
+binding for both the queue and the requested organization. The migration
+identity provisions explicit organization scopes. A dedicated fleet recovery
+login may have an explicit all-organizations binding for its recovery queue.
+An absent scope denies access. A supplied organization, tenant setting, or
+work identity cannot grant scope. Match the authorized queue, organization,
+and typed work identity in the query.
 It returns only whether the matching dispatch is live, scheduled for later,
 or eligible for recovery under the same state, due-time, and budget rules.
 An exhausted expired dispatch does not count as live. Give this operation
@@ -192,7 +198,7 @@ design. Apply the same visibility rule to operator transitions under the exclusi
 fence. If a fresh read cannot be established, keep the operation paused. Runtime
 identities have no direct access to gate tables or transition routines.
 Grant the operator the transition, configuration, rotation, and recovery
-routines below. Grant confirmation only to the isolated release service.
+routines below. Grant confirmation reservation and execution only to the isolated release service.
 Install gate routines and their restrictive grants together.
 Runner writes and scoring transactions acquire the maintenance fence and read the
 gate before taking cutoff admission or tenant row locks. They hold the fence
@@ -326,7 +332,7 @@ release login has no alternate path to additional protected privileges and
 that serving identities cannot inherit or assume it.
 The database administrator and the explicitly authorized migration login are the
 provisioning identities. The operator alone can request signing rotation or stage a gate release.
-The release service can confirm only an eligible staged release.
+The release service can reserve and confirm only an eligible staged release.
 
 Run `ats-api provision-assessment` as the recorded migration login, with
 `DATABASE_URL` pointing at the bootstrapped database. The installer takes a
@@ -396,7 +402,9 @@ GRANT EXECUTE ON FUNCTION assessment_gate.rotate_signing(bigint, uuid, bigint, b
     TO :"operator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.read_release_state()
     TO :"operator_role";
-GRANT EXECUTE ON FUNCTION assessment_gate.confirm_release(bigint, uuid, uuid)
+GRANT EXECUTE ON FUNCTION assessment_gate.reserve_release_attempt(bigint, uuid, uuid)
+    TO :"release_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.confirm_release(bigint, uuid, uuid, uuid)
     TO :"release_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.begin_validation(bigint, uuid)
     TO :"validator_role";
@@ -608,15 +616,28 @@ pending release, stamps it with the database's current top-level transaction
 ID, and reserves that result in the same write while admission stays closed.
 Rollback leaves the gate unchanged.
 
-The deployment controller requests confirmation through an authenticated
-release service entry point that accepts only the expected gate revision,
-incident, and validation run ID. That service owns the exclusive database
-credential and opens a fresh, unshared connection for each request. It
-executes only the fixed, parameterized `confirm_release` statement, with
-implicit transaction completion included in that request. The operator and
-other callers cannot pass SQL, change connection settings, manage the
-transaction, or connect with the release credential. The release service
-is part of the privileged deployment boundary and has no public ingress.
+The deployment controller requests confirmation through a private release
+service entry point that accepts only the expected gate revision, incident,
+and validation run ID. Authenticate and authorize the exact deployment
+controller workload identity for this installation before opening a database
+connection. Deny other identities, including authenticated internal workloads.
+The service owns the exclusive database credential. It first executes the fixed
+`reserve_release_attempt` statement in its own transaction. Under the exclusive
+gate fence and a fresh read, the routine checks the staged identity and
+deadline, requires committed staging, and creates one durable reservation
+per staging. A uniqueness constraint binds the reservation to the staging
+identity. Record the reservation's top-level transaction ID. Only the request
+that creates it and receives a definite commit
+acknowledgment may use the returned attempt ID. Never return the ID on an
+existing reservation or expose it to callers. If the reservation outcome is
+uncertain, do not dispatch confirmation.
+
+The winning service request executes the fixed, parameterized
+`confirm_release` statement once on a fresh, unshared connection with
+implicit transaction completion. The service uses no automatic retries for
+that statement. The operator and other callers cannot pass SQL, change
+connection settings, manage either transaction, or connect with the release
+credential.
 
 Configure [PostgreSQL 17's `transaction_timeout`](https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-TRANSACTION-TIMEOUT)
 at five seconds for that login in the target database before the
@@ -624,10 +645,12 @@ confirmation transaction starts. Verify the effective setting on the
 release connection and require the routine to observe a nonzero limit no
 greater than five seconds. Require `max_prepared_transactions = 0` on the
 protected database server and verify it at provisioning and startup.
-Staging, validation, and confirmation use separate transactions. The
-confirmation routine requires the recorded release login as
-`session_user`, takes the same fence, and freshly reads the pending release. It refuses if the staging transaction ID
-is missing or equals its current top-level ID, including under a savepoint.
+Staging, validation, confirmation reservation, and confirmation use separate
+transactions. The confirmation routine requires the recorded release login as
+`session_user`, takes the same fence, and freshly reads the pending release
+and its committed reservation. It requires a matching attempt ID and refuses
+if either recorded transaction ID is missing or equals its current top-level
+ID, including under a savepoint.
 A matching pending row read from another transaction under READ COMMITTED
 establishes that staging committed. Check database time after that read and
 require it to be strictly before the original 60-second deadline. Recheck
@@ -639,13 +662,16 @@ and signing generation, and opens the gate atomically. This second transaction r
 and was observed within the window. The deadline bounds that observation.
 A timely observation authorizes only this bounded transaction to open
 admission when it commits. A confirmation that times out before committing
-rolls back. The controller dispatches confirmation once per staging.
+rolls back. The committed reservation remains spent even when confirmation
+rolls back or never starts. Duplicate deliveries and restarted service
+instances cannot obtain authority to confirm that staging.
 After restart, timeout, or any uncertain outcome, keep ingress and consumers
 paused while the operator reads `read_release_state()`. This fixed read-only
 routine takes the shared gate fence and reads fresh committed state. It
 returns the gate state, incident and transition revision, configuration phase
 and revision, the current signing generation, and the pending or last
-committed release identity and its bindings. Read the registry under its
+committed release identity and its bindings. For a pending release, also
+return whether a reservation exists, omitting the attempt ID. Read the registry under its
 shared lock after the gate fence. Return no tenant rows, credentials, or
 probe details. Resume only when the current open revision matches the exact
 committed release and the deployed fleet and bindings still match. If the
@@ -788,8 +814,11 @@ outcomes, and that the fenced legacy worker and scheduler cannot write.
 Verify the protected serving login has no effective direct queue reads or
 writes, including column-specific grants and role assumption. Verify startup
 and deployment validation reject a surviving legacy read grant. Verify a
-bound recovery sweep receives only eligibility for its queue and work
-identity, and a login without that binding is denied. Verify that an existing task's input and retention stay fixed
+bound recovery sweep receives only eligibility for its authorized queue,
+organization, and work identity. Hold queue and operation constant and verify
+a scoped login cannot read another organization's eligibility. Verify a
+dedicated, explicitly fleet-bound recovery identity can cover both organizations
+in its own queue, and verify a missing binding denies access. Verify that an existing task's input and retention stay fixed
 through the queue routines. Verify that completion, renewal, failure, and
 deferral with an invalid, expired, or superseded lease leave the current
 task and its attempt unchanged, and that the current holder can complete
@@ -824,18 +853,26 @@ that planned abort remains refused. Verify first-install rotation succeeds
 only after the closed installation state commits. Verify that release
 confirmation in the staging transaction is refused. Commit staging at or
 after expiry and verify that admission stays closed after restart. Commit
-staging while fresh, then hold the maintenance fence on another connection.
+staging and reserve its attempt while fresh, then hold the maintenance fence
+on another connection.
 Begin confirmation before expiry, release the fence at the deadline or
 later, and verify that the fresh fenced read leaves admission closed.
 Verify confirmation admits only the same fenced revision after commit and
 that rollback keeps it closed. With the production grants and release
 entry point, verify direct operator confirmation is denied and callers
-cannot control the release session or transaction. In the database fixture,
+cannot control the release session or transaction. Verify a different
+authenticated workload is denied before database access and leaves admission
+closed. Run concurrent duplicate requests against one staging and verify
+only the reservation winner can dispatch confirmation. Verify that confirmation
+in the reservation transaction is refused. In the database fixture,
 hold the release statement after a timely observation through the five-second
 timeout. Verify termination and rollback. Restart the controller before it
 records the outcome and check through the operator recovery routine that
 fresh validation and staging are required even while the old pending row
-is fresh. Separately drop the response after confirmation commits. Verify
+is fresh. Redeliver the request before replacement validation and verify the
+committed reservation prevents another confirmation. Repeat with a service
+restart after reservation commit and before confirmation dispatch. Separately
+drop the response after confirmation commits. Verify
 the operator reads the exact committed release and its bindings and can
 resume only the matching deployment. Verify the protected deployment
 rejects a missing or excessive timeout and enabled prepared transactions. Interrupt
@@ -913,7 +950,7 @@ delivery worker gets those and the two marked delivery-worker signatures.
 The validator gets pending-registration lookup and activation, drain lookup
 and recording, and validation begin and finish. The operator gets the gate lock-and-read, transition, configuration,
 rotation, and release recovery signatures. The release login gets only
-the confirmation signature in the protected schemas. Only the gate owner
+the reservation and confirmation signatures in the protected schemas. Only the gate owner
 gets the registry rotation signature through the grant shown above. A runtime login combines permissions only for its
 recorded capabilities. Compare each login's full set, including required
 signatures, against the same matrix at startup and deployment validation. Verify schema usage, deny direct protected
