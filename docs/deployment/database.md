@@ -142,11 +142,19 @@ or rolls back with that operation on the original connection.
 
 The S2 installer owns one list of exact schema-qualified queue routine
 signatures, with argument types, operation, and eligible login classes. It
-uses this list for grants and startup and deployment checks. Before accepting
-traffic or claiming work, compare each deployed login's effective signatures,
-queue-operation pairs, and recovery and enqueue organization scopes with the
-committed expected sets. Refuse readiness for any missing, changed, or
-unexpected entry, including when the runner is disabled. An API-only
+uses this list for routine grants. The deployment administrator separately
+approves and protects a baseline for the installation, authenticated database
+login, and provisioning revision before applying the grants and bindings.
+That baseline enumerates the exact routine signatures, queue-operation
+pairs, and organization scopes for enqueue, recovery, and any other scoped
+operation. Record fleet scope explicitly where approved. Publish the approved
+baseline with the provisioning revision; the installer and serving logins
+cannot derive or overwrite the baseline from the observed bindings or grants.
+Before accepting traffic or claiming work, API and worker startup compare
+the approved baseline with the effective grants and observed bindings from
+one committed view under the provisioning fence. Missing or unverifiable
+approval, a mismatched revision, or any missing, changed, or unexpected
+entry refuses readiness, including when the runner is disabled. An API-only
 producer has only registration and enqueue for its bound queues. An ordinary
 worker has no assessment queue pairs. Maintenance-only cleanup never enters
 a serving login's allowed set.
@@ -1229,7 +1237,10 @@ to assume its owner role. Across all schemas, deny indirect access to deletion
 state outside the fixed routine allowlist for that login, including effective
 access through views, materialized views, and privileged wrappers. Validate
 these paths through direct, inherited, assumable, and PUBLIC grants at
-deployment and reconciliation startup. Verify required privileges and reject extra callable functions, procedures, or overloads
+deployment, at each protected API and worker startup even with the runner
+disabled, and at reconciliation startup for the reconciler. Refuse readiness
+if any path outside the login's allowlist is effective. Verify required
+privileges and reject extra callable functions, procedures, or overloads
 through direct, inherited, assumable, or PUBLIC grants. Check actual
 deployed identities after fresh install and upgrade and at each protected
 API and worker startup. Validation inspects privileges without receiving
@@ -1358,8 +1369,14 @@ authenticated references that enumerate them. Before reopening, under the
 fence verify the current epoch, an empty verified outstanding set, and that
 the replacement proves continuity through every retained recovery boundary.
 Each replay proof must authenticate that boundary's accepted database lineage,
-timeline, and replay watermark. Reject a proof whose binding differs from the
-expected boundary even when the proof is authentic for another boundary.
+timeline, and replay watermark. It must also identify the selected target
+database instance and the current recovery epoch, including the specific
+restore or promotion of that instance, and attest that this target durably
+contains the registered marker and guarded effects through the boundary.
+Under the recovery fence, resolve the database instance and recovery epoch
+about to serve from the independent authority and verify that the evidence
+matches them. Reject an authentic proof from another boundary, target, or prior
+restore or promotion, including one with the same lineage and replay position.
 Compare the complete boundary set used for that decision with the set
 independently authenticated by the current authority. Missing, unexpected, or
 unverifiable records keep both paths fenced across restart.
