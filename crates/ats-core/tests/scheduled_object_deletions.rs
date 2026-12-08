@@ -169,13 +169,14 @@ async fn legacy_row(
     request: Option<Uuid>,
     object: &ObjectKey,
     due: Timestamp,
-) {
+) -> u64 {
     let mut tx = system(pool).await;
-    sqlx::query(
+    let result = sqlx::query(
         "INSERT INTO object_deletions (id, organization_id, erasure_request_id, object_key,
              reason, created_at, due_at)
          VALUES ($1, $2, $3, $4, $5, to_timestamp($6::float8 / 1e6),
-             to_timestamp($6::float8 / 1e6))",
+             to_timestamp($6::float8 / 1e6))
+         ON CONFLICT DO NOTHING",
     )
     .bind(Uuid::new_v4())
     .bind(org.as_uuid())
@@ -191,6 +192,7 @@ async fn legacy_row(
     .await
     .unwrap();
     tx.commit().await.unwrap();
+    result.rows_affected()
 }
 
 /// Every row of `org`: its key, due time and erasure request, oldest first.
@@ -322,6 +324,7 @@ async fn the_upgrade_keeps_every_legacy_row_and_each_request_keeps_its_own() {
     let (org, _) = testing::create_organization(&pool, "legacy-rows").await;
     let first = erasure_request(&pool, org, "legacy-first").await;
     let second = erasure_request(&pool, org, "legacy-second").await;
+    let third = erasure_request(&pool, org, "legacy-third").await;
     let (shared, twice) = (key(org), key(org));
     // Two requests queued one object; one request queued another object at two due times; a
     // standalone intent deletes the shared object later.
@@ -330,8 +333,16 @@ async fn the_upgrade_keeps_every_legacy_row_and_each_request_keeps_its_own() {
     legacy_row(&pool, org, Some(first), &twice, minutes(2)).await;
     legacy_row(&pool, org, Some(first), &twice, minutes(3)).await;
     legacy_row(&pool, org, None, &shared, minutes(30)).await;
+    assert_eq!(
+        legacy_row(&pool, org, Some(third), &shared, minutes(0)).await,
+        0
+    );
 
     db::migrate(&pool).await.unwrap();
+
+    let mut deletion = intent(&shared, DeletionReason::Erasure, Due::At(minutes(0)));
+    deletion.erasure_request_id = Some(third);
+    schedule(&pool, org, deletion).await.unwrap();
 
     // Every intent stays with its key and due time. A request keeps its earliest row of an
     // object; its later row of the same object stays as a standalone intent.
@@ -341,6 +352,7 @@ async fn the_upgrade_keeps_every_legacy_row_and_each_request_keeps_its_own() {
         intents_of(&pool, org).await,
         BTreeSet::from([
             (shared_key(), minutes(0), Some(first)),
+            (shared_key(), minutes(0), Some(third)),
             (shared_key(), minutes(1), Some(second)),
             (twice_key(), minutes(2), Some(first)),
             (twice_key(), minutes(3), None),
