@@ -256,8 +256,8 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Target criteria**: the criteria the match score uses: the job's own and its approved calibration criteria. With their embeddings they form the job's **target vector**.
 - **Calibration version**: a counter on the job that changes on every approval or removal of a calibration; it invalidates the job's explanations.
 - **Ranking diff**: the job's ranking just before an approval compared with the ranking after the re-score.
-- **Re-score run**: the re-scoring of a job's applications under one calibration version, with a state staff can read: `running`, `complete`, or `incomplete` (an application kept no score after three recovery attempts).
-- **Privacy correction**: the versioned removal of a calibration and the scrubbing of every stored copy of a criterion that a person finds personal, with the deletion of the reference profiles that can carry the text; confirmed against a preview, and extendable to a source found later.
+- **Re-score run**: the re-scoring of a job's applications under one pair of calibration and settings versions, with a state staff can read: `running`, `complete`, or `incomplete` (an application kept no score after three recovery attempts, or three recovery passes never settled).
+- **Privacy correction**: the versioned removal of a calibration and the scrubbing of every stored copy of a criterion that a person finds personal, with the deletion of the reference profiles that can carry the text; every correction is previewed and then confirmed against a server-side plan applied once, and a completed correction can be extended to a source found later only by a span of the corrected text.
 
 ## Talent pool search and rediscovery
 
