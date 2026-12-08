@@ -668,7 +668,12 @@ Depends on: S1, ATS-004 S1, ATS-004 S2, ATS-001 S8a1, ATS-002 I1 (§11.4). Waits
     matching transition and configuration revisions and signing generation.
     Restart API and worker replicas before reconciliation. Verify runner
     writes, issuance, delivery and scoring remain fenced even when local
-    signing settings match. With current bindings request the isolated
+    signing settings match. In each protected upgrade layout, call both
+    resume entry points independently as an authenticated non-controller
+    workload under production grants. Use current evidence for staging
+    and a valid committed request for confirmation. Verify each rejection
+    precedes database access and leaves the evidence, revision, and pause
+    unchanged. With current bindings request the isolated
     release service's staging action with absent, failed, uncommitted, and stale
     post-confirmation evidence. Each refusal leaves the pause and gate revision unchanged.
     Verify a fleet revision change invalidates earlier evidence. Effective
@@ -723,8 +728,15 @@ Depends on: S1, ATS-004 S1, ATS-004 S2, ATS-001 S8a1, ATS-002 I1 (§11.4). Waits
     the legacy worker. Use only records produced by that source deployment.
     Verify the unresolved dispatch cannot promote or run, record its retirement,
     and exercise both an eligible replacement from a fresh authorized domain
-    operation and an ineligible case without replacement. Verify the deletion
-    obligations remain visible and restart does not duplicate the replacement.
+    operation and an ineligible case without replacement. During the drain,
+    verify an already admitted, authorized attempt can settle and an
+    unverified due dispatch left pending cannot be claimed or call storage.
+    After cutover and restart, run the real scheduled deletion sweep and
+    consumer for an eligible and a still-due ineligible obligation in the
+    same organization. Verify the eligible obligation proceeds and the
+    ineligible one remains visible without a storage call. Verify the
+    consumer also refuses an obligation that becomes ineligible between
+    authorized enqueue and execution. Restart must not duplicate replacement.
 
 ### S3. Automatic stage progression and the `send_assessment` automation (backend; full gate)
 

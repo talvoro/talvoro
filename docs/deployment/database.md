@@ -877,8 +877,13 @@ sessions, and verify the legacy fleet cannot reconnect using them. Retain a
 serving role only after old credentials are fenced, its direct queue read
 and write privileges are revoked, and it can connect only from the replacement fleet.
 
-For either source layout, verify that no legacy process or session can
-write to the queue. Reconcile any remaining running tasks with the
+For either source layout, fence legacy producers, schedulers, and new
+worker claims before allowing a drain. Only work already admitted before
+the fence may settle. If the installation cannot fence new claims separately,
+stop the legacy workers and reconcile any unfinished attempts under the
+migration identity. Verify the old fleet cannot claim, run, or retry pending
+work after the fence, and that no legacy process or session can write to
+the queue before reconciliation starts. Reconcile any remaining running tasks with the
 migration identity while legacy workers remain fenced. Under
 task-before-attempt locks, verify the running task's dispatch authority and
 its heartbeat and attempt state against independent records before recovering
@@ -916,22 +921,31 @@ contract for the same verification of scheduling and retry state.
 Before fencing the legacy fleet, inventory registered queues and document
 which independent records can establish each eligible dispatch's authority
 and exact scheduling and retry state. Preserve an original only when the
-queue's documented evidence can prove those facts. Where the source did
-not record them, finish the work with the supported legacy deployment before
-cutover, or use the retirement procedure below after fencing legacy writers.
-A delayed or partially retried task may require retirement rather than
-promotion. For `privacy.delete_objects`, the legacy producer records
-object-deletion obligations with the tenant erasure request but does not
-record the dispatch receipt or retry history independently of Underway.
-Drain that work on the legacy deployment where possible. Otherwise record
-its retirement without importing its attempt history or treating the
-unverified queue row as authority. Independently re-evaluate the committed
+queue's documented evidence can prove those facts. Quarantine and resolve
+any unverified dispatch left after the claim fence. If work must finish
+before cutover, use a fresh, authorized domain operation that establishes
+current eligibility independently of the old dispatch and leaves the
+legacy claim fence in place. For `privacy.delete_objects`, the legacy
+producer records object-deletion obligations with the tenant erasure request
+but does not record the dispatch receipt or retry history independently of
+Underway. Retire any remaining unverified dispatch without importing its
+attempt history or treating the unverified queue row as authority. Independently re-evaluate the committed
 tenant erasure request and pending object-deletion obligations. An authorized
 domain operation may create a bounded replacement for work that its current
 policy permits. If policy or authorization cannot be established, record
 the disposition without replacement and keep unresolved deletion obligations
-visible for domain recovery. A due deletion alone does not recreate an
-old dispatch or reset its retry budget.
+visible for domain recovery. Carry that disposition forward per
+organization, erasure request, and deletion obligation. In the protected
+layout, the scheduled recovery sweep must verify a committed, completed
+erasure request for the same organization and a matching pending obligation
+created by the authorized erasure. It must also enforce current deletion
+policy and any unresolved cutover restriction for that obligation. The
+consumer rechecks the same conditions before permanent deletion. Missing or
+ambiguous authority, or a policy restriction, leaves the obligation visible
+without dispatch or a storage call. Only a fresh authorized domain operation
+may clear an unresolved restriction as part of recording its new decision.
+Due time and backoff apply only after eligibility is established. A due
+deletion alone does not recreate an old dispatch or reset its retry budget.
 Quarantine unknown queues, invalid input, and rows with missing, ambiguous,
 or mismatched identity, authority, schedule, or retry state in
 durable migration state. A quarantined row cannot dispatch or authorize
@@ -1010,7 +1024,15 @@ dispatch, and verify that a separate currently authorized domain operation
 is the only path to a replacement. Cover both eligible and ineligible
 replacement, preserve the underlying deletion obligations, and verify that
 interruption and restart cannot duplicate replacement work or leave protected
-startup enabled before cutover commits.
+startup enabled before cutover commits. At the drain boundary, leave an
+unverified due dispatch pending while an independently authorized, already
+admitted attempt settles. Verify no new legacy claim and no provider call
+for the pending dispatch. After cutover, run the ordinary scheduled deletion
+sweep and consumer against a still-due ineligible obligation and an eligible
+obligation in the same organization. Verify the ineligible obligation
+remains visible without a storage call and the eligible one proceeds. Also
+exercise the consumer with an authorized dispatch whose obligation becomes
+ineligible before it runs.
 In each source layout reconcile
 an abandoned in-flight ordinary attempt with retries remaining and one
 with its budget exhausted. Verify their history and retry times or terminal
@@ -1105,7 +1127,12 @@ restart. Observe the request at the exact deadline and verify refusal.
 Use two connections to hold the exclusive fence until after expiry while
 the second action is already waiting. Verify that its first fenced read
 rejects the expired request and that the staged revision and pause persist
-across restart. With production grants, deny both resume actions to the
+across restart. After each legacy upgrade layout, use the release service
+with production grants to deny an authenticated non-controller workload
+independently at each resume entry point. Supply current evidence for staging
+and a valid committed request for confirmation. Verify each denial happens
+before database access and leaves the evidence, revision, and pause
+unchanged. With production grants, also deny both resume actions to the
 direct operator login, including through the generic dispatcher. Start the
 second service-owned transaction with a valid request and hold it after
 the fenced observation but before commit until its five-second timeout.
