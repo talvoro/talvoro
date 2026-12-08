@@ -93,7 +93,11 @@ and enqueue operations. Worker identities get the operations they use to
 schedule and process jobs. A combined process gets the union. Keep the
 transactional enqueue on the caller's tenant connection as required by ADR
 0008 §2. Preserve scheduled execution and processing of jobs already queued
-before cutover.
+before cutover. All fixed serving operations check committed cutover
+completion for the local installation and queue cutover revision under
+a shared cutover fence held through their transaction. Missing, unreadable,
+or incomplete state denies admission, including registration and ordinary
+queue work with the runner off.
 
 The installation binding authorizes each authenticated database login for
 explicit queue and operation pairs. The migration identity owns this mapping.
@@ -433,6 +437,10 @@ GRANT EXECUTE ON FUNCTION assessment_gate.begin_validation(bigint, uuid)
     TO :"validator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.finish_validation(bigint, uuid, uuid, boolean)
     TO :"validator_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.begin_resume_validation(bigint, uuid, uuid)
+    TO :"validator_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.finish_resume_validation(bigint, uuid, uuid, uuid, boolean)
+    TO :"validator_role";
 SET LOCAL ROLE NONE;
 GRANT USAGE ON SCHEMA public TO :"gate_owner";
 GRANT SELECT (status) ON public.assessment_submissions
@@ -700,16 +708,28 @@ and revision, the current signing generation, and the pending or last
 committed release identity and its bindings. For a pending release, also
 return whether a reservation exists, omitting the attempt ID. Read the registry under its
 shared lock after the gate fence. Return no tenant rows, credentials, or
-probe details. The operator checks the live fleet and bindings against the exact committed
-release returned by readback, then uses the fixed admission-resume operation
-on the existing operator-only gate transition. It takes the exclusive gate
-fence, checks that the current revision and incident identify that confirmed
-release, and rechecks stable configuration, deployment revision and signing
-generation before clearing the pause and advancing the revision atomically.
-The controller serializes fleet changes with readback and resume, and never
-requests resume after failed or uncertain verification. A stale or duplicate
-request cannot clear another revision's pause. The confirmation service
-cannot clear it.
+probe details. The operator reads back the exact committed release. The independent
+deployment validator starts a separate run using
+`begin_resume_validation(open_revision, incident, release_id)`. Under the
+exclusive gate fence this reads the committed paused release and captures
+its deployment revision, signing generation, and authoritative fleet
+revision and membership. After begin commits, probe that live fleet and
+commit the result through
+`finish_resume_validation(open_revision, incident, release_id, run_id, passed)`.
+Finish rechecks the bindings under the fence and records a terminal result
+for the current run. A new run supersedes older evidence. The 60-second
+validity window starts at begin, using database time.
+
+The operator-only admission-resume transition acquires the exclusive gate
+fence and checks the exact incident, open revision, release identity, stable
+deployment revision, signing generation, and fleet revision and membership.
+It requires successful, current, unused validator evidence from an earlier
+committed transaction and checks its freshness after acquiring the fence.
+The controller records fleet changes under this fence before changing the
+serving fleet, so a change invalidates prior evidence. Resume consumes
+the result, clears the pause, and advances the revision in one transaction.
+Operator and release logins cannot record evidence. The validator cannot
+resume admission.
 
 Ingress and every protected assessment consumer start paused until they
 observe effective admission for their own deployment. The fixed gate read
@@ -754,6 +774,9 @@ installation ID from deployment configuration and compare it with the
 installer's database-local binding, using the actual deployed identities.
 The installer creates the immutable ID at provisioning. A missing, unreadable,
 partial, or mismatched binding or protected schema prevents startup.
+Protected API and worker startup also require a committed queue completion
+record for that installation and cutover revision. Use a fixed read that
+exposes only local queue readiness, independently of assessment admission.
 Single-role mode requires the runner off, a readable tenant schema, and
 verified absence of the local binding and protected schemas. A check error
 prevents startup in either mode. Never select a layout by a failed lookup.
@@ -824,9 +847,14 @@ identity of every legacy task that can still dispatch while legacy writers
 remain fenced. Decode the supported legacy input with the registered
 queue's typed decoder. Verify tenant identity and producer authority separately. For each tenant
 queue, require independently trusted provenance or domain state that
-establishes a committed authorization for the same operation, organization,
-and typed work identity. An existing organization or matching object alone
-does not establish authority, including for organization-wide work. Under
+establishes committed authorization for the operation, organization,
+typed work identity, and individual dispatch. Bind evidence to the original
+task ID, or use a committed domain record that authorizes a bounded set of
+identifiable dispatches. Record a unique evidence slot per dispatch under
+the task lock in the promotion transaction. A slot authorizes at most one
+task. Quarantine duplicates whose evidence cannot identify the original
+dispatch. An existing organization or matching object alone does not
+establish authority, including for organization-wide work. Under
 the task lock, persist the verified identity and derive the matching worker
 input. Preserve task IDs, schedules, retention,
 attempt history, and remaining budgets. Registered non-tenant queues use
@@ -836,13 +864,22 @@ durable migration state. A quarantined row cannot dispatch or authorize
 replacement work. Keep protected serving paused until the migration operator
 records a resolution for each row from trusted evidence. Verify the original
 for promotion, or retire it explicitly and regenerate work only when an
-authorized domain operation establishes its current eligibility. Record the
-disposition and any replacement identity so restart cannot promote the
-original or create a second replacement.
+authorized domain operation establishes its current eligibility. During
+cutover, only the migration identity can invoke the fixed reconciliation
+operation that writes this authorized replacement while serving is closed.
+Commit retirement, any replacement enqueue, and its recorded identity together
+under the original task lock. Retry by reading that disposition.
 After interruption, recheck committed reconciliations and continue under
-the legacy write fence. Release the protected fleet only after verifying
-all dispatchable tasks meet their queue contract, no legacy running task
-remains, and the old fleet still cannot write.
+the legacy write fence. Persist an incomplete queue cutover record against
+the installation and cutover revision before any protected startup. The
+installer preserves that record on retry. Only the migration identity can
+complete cutover. Under the exclusive cutover fence it verifies no unresolved
+quarantine, no legacy running tasks, valid identities and dispatch authority
+for all eligible work, and the legacy write fence. It commits completion for
+that installation and revision before protected serving starts. On a fresh
+database the installer may complete the initial record after verifying an
+empty queue and the protected grants. Provisioning an upgrade never implies
+completion.
 
 Use the same bootstrap, `ats-api migrate`, and `ats-api provision-assessment`
 command as for a fresh protected installation. To resume after interruption,
@@ -883,8 +920,13 @@ no duplicate. At the due time claim those same tasks and verify that
 each runs only the authorized work in its own organization. Verify a
 well-formed delayed task whose identity resolves but lacks independent
 authority is quarantined and never claimed or used to regenerate work.
-Verify unresolved identity or authority keeps protected serving paused, and
-that reconciliation after restart preserves both verified jobs and their schedules.
+Add an unproven duplicate of an authorized job and verify it cannot reuse
+the original dispatch evidence. After provisioning, restart the protected
+API and ordinary worker with the runner off and unresolved quarantine.
+Verify startup and direct fixed queue operations refuse admission until
+cutover completion commits. Interrupt replacement creation before commit
+and verify the disposition and enqueue roll back together. Verify recovery
+preserves both verified jobs and their schedules.
 In each source layout reconcile
 an abandoned in-flight ordinary attempt with retries remaining and one
 with its budget exhausted. Verify their history and retry times or terminal
@@ -965,10 +1007,12 @@ restart after reservation commit and before confirmation dispatch. Separately
 drop the response after confirmation commits. Restart an API replica and
 assessment consumers before controller reconciliation. Verify that runner
 writes, issuance, delivery and scoring remain fenced even with matching
-local signing settings. Verify a failed fleet check leaves the durable
-pause set, and stale revision or deployment requests cannot clear it.
-Read back the exact release, verify the matching fleet, and verify admission
-remains closed until the admission-resume transition commits. Once the reservation commits, keep the
+local signing settings. Call the operator transition with current bindings
+and separately absent, failed, uncommitted, or stale fleet evidence. Verify
+each refusal leaves the revision and pause unchanged. Verify a fleet change
+invalidates earlier evidence. Read back the exact release and commit
+successful validator evidence for the matching fleet. Verify admission
+stays closed until the admission-resume transition commits. Once the reservation commits, keep the
 original service request live while restarting the controller. Use barriers
 to force both exclusive-fence orders between confirmation and replacement
 validation. For confirmation first, pause the restarted controller after
@@ -1036,9 +1080,10 @@ Only committed outcomes count toward a completed drain or emergency
 cancellation. Confirm the committed pending release within the original
 validation window, in a new transaction, before opening admission. After
 restart or an uncertain result, read the durable gate, incident, and
-release status before lifting maintenance mode. Resume ingress and
-consumers only after the matching confirmation committed and the gate
-reads open. Keep rollback API replicas and
+release status before lifting maintenance mode. Resume ingress and consumers
+only after confirmation, successful post-confirmation fleet validation,
+and the admission-resume transition have all committed for the same release.
+Read back effective admission before exposing traffic. Keep rollback API replicas and
 workers paused unless they enforce the current gate contract. Keep the overdue
 monitor and its independent stale-sample alert running throughout maintenance.
 Verify that the alert expires health during database unavailability without another
@@ -1052,7 +1097,7 @@ single matrix for provisioning and effective-privilege checks. A separate
 API or ordinary worker gets both runtime lock-and-read signatures. A bound
 delivery worker gets those and the two marked delivery-worker signatures.
 The validator gets pending-registration lookup and activation, drain lookup
-and recording, and validation begin and finish. The operator gets the gate lock-and-read, transition, configuration,
+and recording, and both validation and resume validation begin and finish. The operator gets the gate lock-and-read, transition, configuration,
 rotation, and release recovery signatures. The release login gets only
 the reservation and confirmation signatures in the protected schemas. Only the gate owner
 gets the registry rotation signature through the grant shown above. A runtime login combines permissions only for its

@@ -223,9 +223,11 @@ transactions disabled. Confirmation commits a release with a durable
 admission pause tied to its incident, revision, deployment and signing
 generation. Ingress, API admission under the maintenance fence, and every
 protected assessment consumer enforce the pause across startup and restart.
-The operator reads back the exact committed release, verifies the live
-deployment, and clears the pause with the fenced admission-resume transition
-defined in the database runbook. Effective admission begins after that
+The operator reads back the exact committed release. The independent
+validator verifies its live deployment and commits evidence bound to that
+release and fleet. The fenced admission-resume transition requires and
+consumes that evidence before clearing the pause, as defined in the
+database runbook. Effective admission begins after that
 transition commits. If confirmation did not commit, require
 new validation and staging, even if an earlier pending release is fresh.
 After a controller restart, the original service request may still finish.
