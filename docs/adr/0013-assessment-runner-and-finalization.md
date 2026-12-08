@@ -225,10 +225,12 @@ generation. Ingress, API admission under the maintenance fence, and every
 protected assessment consumer enforce the pause across startup and restart.
 The operator reads back the exact committed release. The independent
 validator verifies its live deployment and commits evidence bound to that
-release and fleet. The fenced admission-resume transition requires and
-consumes that evidence before clearing the pause, as defined in the
-database runbook. Effective admission begins after that
-transition commits. If confirmation did not commit, require
+release and fleet. The operator first consumes that evidence and commits
+a fenced admission-resume request with the pause still set. A second fenced
+transaction must observe the committed request before the evidence expires
+and recheck all bindings before clearing the pause. Effective admission
+begins after the second transaction commits. A late or unverifiable first
+commit keeps admission paused and requires fresh fleet validation. If confirmation did not commit, require
 new validation and staging, even if an earlier pending release is fresh.
 After a controller restart, the original service request may still finish.
 If it commits first, reconcile that exact release under the fence before

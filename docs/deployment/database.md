@@ -472,11 +472,10 @@ records fresh successful evidence for its exact bindings. The operator
 stages the first protected release through the gate transition. The
 authorized deployment controller requests confirmation through the private
 release service. The operator reads back the exact committed release and
-verifies the deployment still matches before committing the admission
-resume transition. This
-transition is available only to that
-closed installation incident and requires the same fresh zero-started and
-evidence checks as planned resume. The initial closed state cannot admit
+verifies the deployment still matches before running both admission-resume
+transitions. The first release can be staged only from the closed
+installation incident, with the same fresh zero-started and evidence
+checks as planned resume. The initial closed state cannot admit
 runner or scoring traffic. The gate transition takes the expected state, expected revision, incident identifier,
 and requested transition. The core operation is the supported operator entry
 point. The database routine enforces the boundary for every invocation. It
@@ -726,10 +725,32 @@ deployment revision, signing generation, and fleet revision and membership.
 It requires successful, current, unused validator evidence from an earlier
 committed transaction and checks its freshness after acquiring the fence.
 The controller records fleet changes under this fence before changing the
-serving fleet, so a change invalidates prior evidence. Resume consumes
-the result, clears the pause, and advances the revision in one transaction.
-Operator and release logins cannot record evidence. The validator cannot
+serving fleet, so a change invalidates prior evidence. The operator command
+submits one fixed transition call per transaction, using READ COMMITTED
+and a five-second transaction timeout set before the call. The routine
+requires an effective nonzero timeout no greater than five seconds for
+both resume actions. The first call consumes the result and stages the admission-resume request while
+leaving the pause set. It records the evidence deadline and the request's
+top-level transaction ID, advances the revision, and commits. Operator
+and release logins cannot record fleet evidence. The validator cannot
 resume admission.
+
+The operator command then calls the fixed transition again in a separate
+transaction at the staged revision. Under the exclusive fence, it rechecks
+all release and fleet bindings and the identity of the consumed validation.
+It must observe the staged request in committed state and read database
+time strictly before the recorded deadline. A missing transaction ID or
+an ID equal to its own top-level transaction ID fails this check, including
+under a savepoint. Only this observation can clear the pause and advance
+the revision, effective when the second transaction commits. The deadline
+bounds observation of the committed request. The fence holds through the
+second commit and prevents intervening release or fleet changes. If the
+first transaction commits too late, timed out, or its committed state cannot
+be verified before expiry, the gate stays paused. Reconcile the committed
+state through the fixed readback, then start a fresh fleet validation
+at the current paused revision. A new validation run invalidates staged
+admission requests. The readback includes the pending resume revision and
+deadline and the effective admission state.
 
 Ingress and every protected assessment consumer start paused until they
 observe effective admission for their own deployment. The fixed gate read
@@ -748,7 +769,8 @@ revision. Read the gate again and reconcile that committed release before
 proceeding. An open state with a changed or unverifiable deployment requires a new closed
 revision and fresh validation before traffic resumes. Configuration
 cannot change under the exclusive fence during confirmation or admission
-resume. Effective admission starts only after resume commits. Planned abort
+resume. Effective admission starts only after the second resume transition
+commits. Planned abort
 continues to use its existing pre-change checks and cannot clear a
 confirmed release's pause. If observation is late or bindings have changed,
 invalidate the pending release, leave admission closed, and require fresh
@@ -835,8 +857,10 @@ and write privileges are revoked, and it can connect only from the replacement f
 For either source layout, verify that no legacy process or session can
 write to the queue. Reconcile any remaining running tasks with the
 migration identity while legacy workers remain fenced. Under
-task-before-attempt locks, use the legacy heartbeat and attempt history to
-identify abandoned attempts. If heartbeat authority has not yet expired,
+task-before-attempt locks, verify the running task's dispatch authority and
+its heartbeat and attempt state against independent records before recovering
+an abandoned attempt. Quarantine any running task whose state cannot be
+verified. If heartbeat authority has not yet expired,
 wait for it to expire. Close each abandoned attempt once without resetting
 its budget. Make the task pending at the later of its original due time and
 the time permitted by the ordinary failure retry policy when another attempt
@@ -856,10 +880,17 @@ task. Quarantine duplicates whose evidence cannot identify the original
 dispatch. An existing organization or matching object alone does not
 establish authority, including for organization-wide work. Under
 the task lock, persist the verified identity and derive the matching worker
-input. Preserve task IDs, schedules, retention,
-attempt history, and remaining budgets. Registered non-tenant queues use
-their own typed contract. Quarantine unknown queues, invalid input, and
-rows with missing, ambiguous, or mismatched identity or authority in
+input. Preserve task IDs and independently verified schedules, retention,
+attempt history, and remaining budgets. For each legacy dispatch, compare
+the exact persisted values with trusted provenance or derive the expected
+values from authoritative domain records and the registered queue's retry
+policy. Verify the next eligible time, in-flight or completed attempt
+history, and remaining budget before recovering or promoting the task.
+Legacy queue rows may identify what needs verification. They cannot supply
+that verification. Registered non-tenant queues use their own typed
+contract for the same verification of scheduling and retry state.
+Quarantine unknown queues, invalid input, and rows with missing, ambiguous,
+or mismatched identity, authority, schedule, or retry state in
 durable migration state. A quarantined row cannot dispatch or authorize
 replacement work. Keep protected serving paused until the migration operator
 records a resolution for each row from trusted evidence. Verify the original
@@ -875,7 +906,8 @@ the installation and cutover revision before any protected startup. The
 installer preserves that record on retry. Only the migration identity can
 complete cutover. Under the exclusive cutover fence it verifies no unresolved
 quarantine, no legacy running tasks, valid identities and dispatch authority
-for all eligible work, and the legacy write fence. It commits completion for
+for all eligible work, verified scheduling and retry state, and the legacy
+write fence. It commits completion for
 that installation and revision before protected serving starts. On a fresh
 database the installer may complete the initial record after verifying an
 empty queue and the protected grants. Provisioning an upgrade never implies
@@ -899,7 +931,8 @@ retrying validation and staging. Recover first release using
 reopen. A pending release left across restart requires fresh validation
 and staging. If confirmation already committed, verify that exact release
 and the current deployment before lifting maintenance. Enable public runner traffic and
-scoring only after the admission-resume transition has committed.
+scoring only after both admission-resume transitions have committed and
+the fixed readback confirms effective admission.
 
 Single-role CI verifies forced row-level security, cross-tenant denial, normal
 template behavior, the disabled-runner responses and absence of issuance side
@@ -1012,7 +1045,14 @@ and separately absent, failed, uncommitted, or stale fleet evidence. Verify
 each refusal leaves the revision and pause unchanged. Verify a fleet change
 invalidates earlier evidence. Read back the exact release and commit
 successful validator evidence for the matching fleet. Verify admission
-stays closed until the admission-resume transition commits. Once the reservation commits, keep the
+stays closed when the first resume call commits and until the second
+fenced call observes it before expiry and commits effective admission.
+Start the first call near the end of the evidence window. Hold it past
+expiry without exceeding the transaction timeout, then commit. Verify both
+an API replica and an assessment consumer remain paused, including after
+restart. Observe the request at the exact deadline and verify refusal.
+Repeat with rollback, and verify fresh evidence can recover without
+reusing the expired request. Once the reservation commits, keep the
 original service request live while restarting the controller. Use barriers
 to force both exclusive-fence orders between confirmation and replacement
 validation. For confirmation first, pause the restarted controller after
@@ -1082,7 +1122,9 @@ validation window, in a new transaction, before opening admission. After
 restart or an uncertain result, read the durable gate, incident, and
 release status before lifting maintenance mode. Resume ingress and consumers
 only after confirmation, successful post-confirmation fleet validation,
-and the admission-resume transition have all committed for the same release.
+and both admission-resume transitions have committed for the same release.
+The second transition must observe the first commit within the validation
+window.
 Read back effective admission before exposing traffic. Keep rollback API replicas and
 workers paused unless they enforce the current gate contract. Keep the overdue
 monitor and its independent stale-sample alert running throughout maintenance.
