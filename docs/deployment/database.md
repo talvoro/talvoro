@@ -161,7 +161,22 @@ committed view under the provisioning fence. A missing, stale, mismatched,
 or unverifiable approval, or any missing, changed, or unexpected entry,
 refuses readiness, including with the runner disabled. A restored database
 cannot make an older approval current. Restore readiness by reconciling
-the live grants and bindings with the current approved baseline. An API-only
+the live grants and bindings with the current approved baseline.
+
+Startup approval does not authorize future protected queue operations. For
+each fixed operation, check current approval under the provisioning fence
+and require the committed binding, revision, and digest to agree. Order
+approval changes against that fence: before the independent authority makes
+a withdrawal effective, close admission for the affected login and scope
+under the exclusive fence and wait for the affected in-flight transactions
+to finish. Keep the closure in effect while local publication is pending.
+The authority records the closure and its disposition in rollback-protected
+state. Every live admission checks that state and the current approval,
+including after reconnect or restore. If the authority or the ordering
+cannot be verified, refuse the affected operation. A live session, an
+existing lease, or an authentic earlier approval does not override the
+closure. Reopen only after the current approval and reconciled bindings
+agree. The check applies with the runner disabled. An API-only
 producer has only registration and enqueue for its bound queues. An ordinary
 worker has no assessment queue pairs. Maintenance-only cleanup never enters
 a serving login's allowed set.
@@ -1129,14 +1144,32 @@ Bind the verified or fresh disposition to the existing intent in one
 transaction. Preserve its original due time, attempts and next retry
 time, including any separate delayed intent for the same object.
 
+In a protected installation, all application permanent deletion goes
+through the protected dispatcher and its admitted request path. Give only
+the dispatcher workload effective storage authority to remove an exact
+object version or delete marker. Ordinary API and worker workloads must
+lack that authority directly and through inherited or assumable identities,
+shared credentials, callable services, and filesystem access. The
+dispatcher accepts only admitted work and exposes no generic delete
+operation. Verify effective permissions for the configured storage backend
+before enabling destructive dispatch, including after a deployment or
+credential change. A backend that cannot separate these privileges must
+keep destructive dispatch disabled until that separation is established.
+
 Both deletion paths use the same per-object claim. Before each destructive
 provider request, acquire the tenant-scoped policy fence shared with
 authority-revoking writes. In a separate READ COMMITTED statement after
 acquiring the fence, read the claim and current eligibility. If allowed,
 commit a durable admission bound to the tenant, exact object version or
 delete marker, and a single dispatch attempt. Dispatch only from a verified
-committed admission. Bind that admission to one dispatcher and consume its
-right to dispatch durably before handing off the request. Another process,
+committed admission. Bind that admission to one authenticated dispatcher
+process instance and consume its right to dispatch durably before handing
+off the request. Require current proof of possession of the instance
+identity in the admission and consumption operations. A trusted workload
+identity binding distinguishes concurrent instances using the same
+database login and issues a new identity on restart. A caller-supplied
+instance identifier or the database login alone does not prove ownership.
+Reject a mismatched instance without changing or consuming the admission. Another process,
 a restarted dispatcher, and an automatic storage-client retry cannot reuse
 that right. The original dispatcher may hand off only after it receives a
 definite successful commit result for consumption. After rollback, handoff
