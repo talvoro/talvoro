@@ -272,3 +272,24 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Talent rediscovery**: the automatic search for consenting past candidates that runs when a job opens.
 - **Rediscovery suggestion**: a candidate placed in a job's Sourced / Rediscovered column by talent rediscovery, until a person adds or dismisses it. It is not an application.
 - **Sourced / Rediscovered column**: the column before the first stage of a job's board that lists its rediscovery suggestions.
+
+## Outbound sourcing
+
+- **Sourced list**: a job's list of prospects: people the team intends to contact about the job who have not applied. It is the epic's "Sourced stage", and it is not a pipeline stage.
+- **Prospect**: one candidate on one job's Sourced list, `sourced`, `added` to the pipeline, or `dismissed`.
+- **Sourcing profile**: the facts a sourcer captured about a candidate (headline, current title and company, skills, profile URL, time zone, source), used to personalize messages.
+- **Profile import**: capturing a passive candidate into a job's Sourced list in one request, matched inside the unit by any candidate key the request carries (email, phone, tax ID, or LinkedIn URL).
+- **Outreach sequence**: up to five timed steps of email, WhatsApp, or SMS messages written for one job.
+- **Enrollment**: one run of one sequence for one prospect, `active` until it is `replied`, `bounced`, `unsubscribed`, or `completed`.
+- **Fact placeholder**: a named slot in a step's text, such as `{current_company}`, filled only from a stored fact, with an optional fallback text.
+- **Business window**: 09:00 to 17:00 on a business day (no weekend, no public holiday) in the recipient's time zone and country; no step is sent outside it.
+- **Business calendar**: a Country Pack's weekend days and public holiday rules for a country.
+- **Daily cap**: the most messages one sender may send in any 24 hours; 40 by default.
+- **Sender**: the user in whose name an email step goes, or the channel account a WhatsApp or SMS step uses.
+- **Dispatch**: the claim of one outbound message for sending; the decision that commits before the provider call.
+- **CandidateReplied**: the event that ends an enrollment as `replied` because the person replied on any channel or applied on the career site; it cancels every pending step.
+- **Cross-channel stop**: the rule that a reply on any channel, or an application, stops every channel of the sequence at once.
+- **One-click opt-out**: the link and the `List-Unsubscribe-Post` header that stop all outreach of the organization to the person in one action.
+- **Outreach opt-out**: the record, kept after erasure, that an address asked the organization to stop recruiting outreach. On a live candidate the stop is also kept on the candidate itself, so a later change of their email or phone never lifts it; erasure deletes that part.
+- **Hard bounce**: a permanent rejection of an email by the recipient's server, at send or in a delivery status notification; it ends the enrollment as `bounced`.
+- **Notice gate**: the one check that says whether a person has had the privacy notice before a WhatsApp step or a candidate-facing stage email goes to them: given, pending, or not given.
