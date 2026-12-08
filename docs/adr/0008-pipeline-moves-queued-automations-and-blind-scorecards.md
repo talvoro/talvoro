@@ -57,6 +57,17 @@ run row. The assessment guard fences duplicate dispatch and preserves
 normal eligibility checks. While no capable worker is available, assessment
 dispatch is parked without charging an attempt or refreshing ordinary jobs.
 
+If a worker loses capability after leasing an assessment task and before the
+domain claim or issuance, finish that queue delivery with a successful,
+lease-fenced acknowledgement of deferral. Keep the pending run or invitation
+issuance as the durable recovery record. Deferral never claims domain work,
+increments its counters, or returns a retryable job failure. The acknowledged
+dispatch leaves the live set. A capable sweeper can then recover the original
+record on its normal schedule. If the acknowledgement cannot commit, lease
+recovery must eventually remove the expired dispatch from the live set. A
+stale worker must not acknowledge a replacement lease. Apply the same rule to
+invitation dispatch using the original generation and link version (ADR 0013 A1).
+
 
 ### 3. Lock order for moves, bulk moves, intake and stage changes (A3)
 

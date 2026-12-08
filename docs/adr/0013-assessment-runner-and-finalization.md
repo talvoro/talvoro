@@ -47,7 +47,12 @@ protected layout and active signing settings. Filter or route both initial work
 and recovery to capable workers. If capability is lost before delivery claim
 or stage-entry issuance, leave the work durably pending without recording a
 delivery claim, charging an attempt, or scheduling ordinary failure retries.
-Check signing admission before making those changes. Preserve any earlier
+Check signing admission before making those changes. If a worker has already
+leased the queue task when capability is lost, positively acknowledge that
+dispatch as deferred under the queue's lease fence, using ADR 0008 §2. This
+retires the dispatch from the live set without marking the business work
+complete or consuming a failure retry. Recovery uses the original run ID or
+the original invitation generation and link version. Preserve any earlier
 claim and its normal fenced recovery, including its original attempt charge.
 When no capable worker exists, hold just assessment work until one becomes
 available. Other stage automations keep their own consumers and retry behavior. Apply
@@ -146,16 +151,18 @@ Any other locking design must provide equivalent post-acquisition visibility. If
 the operation cannot establish that visibility, it cannot proceed.
 Only the database deployment maintenance role can execute gate transitions.
 Tenant roles, sessions, and API keys grant no maintenance authority.
-The planned-abort operation accepts only its matching planned drain.
-
-After cancellation and the deployment checks, the operator explicitly reopens the
-current incident under the exclusive fence. Each close or open request names the
+Planned abort matches the planned-drain state, revision, and incident under
+the exclusive fence. It reopens starts even with active attempts and preserves
+those attempts and their deadlines. It cannot open an emergency incident.
+Emergency reopen matches the emergency-closed state, revision, and incident
+under the same fence. It requires completed cancellation, successful deployment
+checks, and the fresh zero-started check below. Each close or open request names the
 expected gate state and transition revision and its incident identifier. Persist the
 last incident across reopening and advance the revision on each committed transition.
 A duplicate or stale request cannot change the gate. This applies when two controllers
 act on the same incident and when an earlier close is replayed after reopening.
 
-In the READ COMMITTED reopening transaction, after acquiring the fence and checking
+Only in the READ COMMITTED emergency-reopen transaction, after acquiring the fence and checking
 the expected state, run a fixed deployment-only existence check for started
 submissions across every organization. Call the privileged routine through a
 named operation in `ats-core`. The routine itself rejects any transaction

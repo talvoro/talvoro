@@ -317,10 +317,21 @@ topology. Run the normal tenant-schema migration for this database. It installs
 the assessment tables and forced row-level security. Do not run the protected
 installer. A tenant-schema-only fixture verifies that the local binding and
 protected schemas are absent. Role names created for other databases do not select a layout.
-To upgrade a single-role installation, first create distinct migration and
-runtime logins using the production layout. While the fleet is paused, run the same bootstrap, tenant-schema migration,
-and `ats-api provision-assessment` command used for a fresh protected
-installation. Keep this
+To upgrade a single-role installation, pause the fleet and drain all database
+sessions using the shared login. Keep the existing object-owning login as
+`migration_role`. Verify that it can manage the existing tenant schema, own
+or alter the application objects and migration ledger, and grant access to
+the assessment columns required by the installer. If ownership is
+inconsistent, reconcile it in the target database before migrating. Create
+a new non-owner runtime login and issue new runtime credentials. Apply the
+production tenant grants and default privileges for existing and future
+objects. Verify that the runtime cannot assume the migration login or any
+protected owner. Rotate the old shared credential and keep the replacement
+migration credential outside the serving fleet.
+
+Run the same bootstrap, `ats-api migrate`, and
+`ats-api provision-assessment` command used for a fresh protected installation,
+recording the retained migration login and the new runtime login. Keep the
 installer independently callable so an already recorded tenant-schema
 migration never has to be replayed. Initialize the signing singleton using
 the operator's rotation routine with expected generation zero, the first key
@@ -334,8 +345,13 @@ template behavior, the disabled-runner responses and absence of issuance side
 effects. Run enabled runner, rotation, and maintenance-gate journeys in a
 separate PostgreSQL fixture with the production role split, including the
 non-owner runtime and operator identities. That fixture verifies both a fresh
-install and an upgrade, including privilege inheritance, role assumption,
-and default and existing object grants. Exercise direct operator calls at
+install and an upgrade starting from an already-migrated single-role database
+with tenant rows. Verify that the retained owner can run migrations and grant
+the required column privilege, the migration ledger and tenant rows survive
+the cutover, and the new runtime can perform tenant-scoped operations with
+forced row-level security. Check privilege inheritance, role assumption, and
+default and existing object grants. Verify that the old shared credential is
+unusable by the serving fleet. Exercise direct operator calls at
 REPEATABLE READ and SERIALIZABLE and verify that neither changes the gate.
 Under READ COMMITTED, verify that a caller waiting on the fence observes a
 committed started submission in a different organization, cannot reopen with
