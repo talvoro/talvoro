@@ -30,8 +30,6 @@ use uuid::Uuid;
 
 /// The migration under test.
 const SCHEDULED_DELETIONS: i64 = 20261213000000;
-/// The migration that keeps one row per erasure request and object.
-const REQUEST_IDENTITY: i64 = 20261216000000;
 const T0: &str = "2026-03-02T09:00:00Z";
 
 fn t0() -> Timestamp {
@@ -320,7 +318,7 @@ async fn intents_of_one_key_coexist_by_due_time_and_repeat_as_no_ops() {
 async fn the_upgrade_keeps_every_legacy_row_and_each_request_keeps_its_own() {
     let test_db = TestDatabase::create().await;
     let pool = db::connect(&test_db.settings()).await.unwrap();
-    migrated_before(&pool, REQUEST_IDENTITY).await;
+    migrated_before(&pool, SCHEDULED_DELETIONS + 1).await;
     let (org, _) = testing::create_organization(&pool, "legacy-rows").await;
     let first = erasure_request(&pool, org, "legacy-first").await;
     let second = erasure_request(&pool, org, "legacy-second").await;
