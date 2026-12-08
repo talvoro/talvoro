@@ -11,6 +11,7 @@
 import type { Route } from "@playwright/test";
 
 import { expect, test } from "./support/app-test";
+import { animationsFinished, findContrastFailures } from "./support/audits";
 import { useOwnClientAddress } from "./support/client-address";
 import { emailedPortalLink, messageCount, waitForMessages } from "./support/mailpit";
 import {
@@ -242,6 +243,10 @@ test.describe("Privacy portal rights", () => {
     await expect(dialog).toContainText(app.t("privacy.erase.confirmNow"));
     await app.expectGlobalCriteria("privacy.erase.title", { apiRequests: baseRequests });
     await screenshot(page, "privacy-erase-confirm");
+    await page.getByTestId("privacy-erase-confirm").hover();
+    await animationsFinished(page);
+    expect(await findContrastFailures(page), "erasure confirmation hover contrast (REL-07)").toEqual([]);
+    await screenshot(page, "privacy-erase-confirm-hover");
     await page.getByTestId("privacy-erase-cancel").click();
     await expect(dialog).toHaveCount(0);
     expect(app.monitor.apiRequests()).not.toContain(erasureUrl);
