@@ -330,7 +330,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Offer letter**: the plain-text letter of an offer, rendered from placeholders and frozen at submission; the candidate signs its hash.
 - **Offer snapshot**: the rendered offer letter and every displayed term of an offer (pay and its period, bonus, variable pay, start date, contract type, additional terms), frozen at submission; its canonical digest is what approvers approve and the candidate signs.
 - **Pay finding**: a non-blocking note on an offer's pay against the job's salary range, shown to approvers.
-- **Offer link**: the private link for one offer. The candidate uses the email-delivered credential or proves control of the bound phone to read and answer.
+- **Offer link**: the private link for one offer. Direct email carries mailbox proof. Direct phone opens code entry and requires proof from a currently enrolled number held only by the candidate in the organization. A staff-shared link is an entry credential used with separate contact proof for the same offer, share grant, version and contact.
 - **Contact binding**: the recipient an offer or onboarding link is tied to. Offers use the selected email or phone. Onboarding uses the email, or the candidate’s other identity keys when no email is on file. A correction ends the affected links.
 - **Contact revision**: the version of the candidate’s onboarding contact binding. A correction advances the revision even when it restores an earlier binding.
 - **Active provenance set**: the provenances a checklist's current link holder sees (the contact binding for an emailed link, the share grant and the grants it carries for a shared one); only records in it count for applicability, staff review, and completion.
