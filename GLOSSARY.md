@@ -126,6 +126,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **AI audit payload**: the erasable outcome of one AI evaluation, kept next to its AI audit log row and deleted by erasure.
 - **Hash chain**: the link from each AI audit row to the previous one of its organization by hash, so a changed, removed, or inserted row is detectable.
 - **Candidate data provider**: a module's registered export and erase functions for the tables where it stores candidate data.
+- **Export recipient scope**: the mailbox, current phone revision, or exact share grant independently authorized for the intended recipient of one candidate export. Every provider and file projection uses the same recipient scope.
 - **Compliance audit trail (`audit_logs`)**: the append-only record of privacy-relevant actions by staff, candidates, and the system.
 - **Privacy portal**: the candidate's self-service pages at `/privacy/{organization_slug}`, reached by magic link or by one-time code.
 - **Magic link**: a single-use, 24-hour email link that opens a portal session for one candidate.
