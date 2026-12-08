@@ -88,7 +88,15 @@ The migration login also owns the Underway queue schema. After running the
 queue migrations, apply the following object-specific grants as its owner to
 each API or worker login that runs the combined serving process. That process
 registers queues and starts workers before serving. A separately deployed
-producer needs only the grants for its exercised queue operations. Review new
+producer gets a separate identity with grants only for its exercised enqueue
+operations. A separately deployed consumer gets its own grants for
+registration, leasing, scheduling, and completion as applicable. Keep the
+combined login's grants for deployments that actually run the combined
+process. Underway's queue tables are deployment-wide infrastructure, and
+their grants form part of the trusted worker boundary. Tenant-facing code
+uses the scoped enqueue path and never exposes a queue-table interface.
+Assessment state changes still require their tenant and issuance fences.
+Verify the relevant operations with each deployed identity and review new
 queue objects explicitly on upgrade. Keep schema creation, object ownership,
 and the Underway migration ledger with the migration login.
 
@@ -101,7 +109,7 @@ GRANT SELECT, INSERT, UPDATE ON underway.task_attempt TO talvoro_api;
 ```
 
 Check effective privileges and remove any direct, inherited, or default queue
-`DELETE` grants on serving identities. Run optional task cleanup and schedule
+`DELETE` and `TRUNCATE` grants on serving identities. Run optional task cleanup and schedule
 removal through a separately authorized maintenance identity.
 
 Run the API and the workers as `talvoro_api`, and let only the owner migrate:
@@ -250,8 +258,7 @@ schemas. Check effective access through intermediate roles as well. Runtime, ope
 either schema owner. Verify that neither deployment login can assume the
 other, including through intermediate roles.
 The database administrator and the explicitly authorized migration login are the
-provisioning identities. The operator is the only serving login that can rotate
-the registry or transition the gate.
+provisioning identities. The operator alone can request signing rotation or a gate transition.
 
 Run `ats-api provision-assessment` as the recorded migration login, with
 `DATABASE_URL` pointing at the bootstrapped database. The installer takes a
@@ -287,7 +294,7 @@ REVOKE ALL ON ALL ROUTINES IN SCHEMA assessment_registry
 GRANT EXECUTE ON FUNCTION assessment_registry.lock_and_read()
     TO :"runtime_role", :"gate_owner";
 GRANT EXECUTE ON FUNCTION assessment_registry.rotate(bigint, bytea, text)
-    TO :"operator_role";
+    TO :"gate_owner";
 
 SET LOCAL ROLE :"gate_owner";
 REVOKE ALL ON ALL TABLES IN SCHEMA assessment_gate
@@ -302,6 +309,10 @@ GRANT EXECUTE ON FUNCTION assessment_gate.transition(text, bigint, uuid, text)
     TO :"operator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.configure_deployment(bigint, uuid, bigint, text)
     TO :"operator_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.rotate_signing(bigint, uuid, bigint, bigint, bytea, text)
+    TO :"operator_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.confirm_release(bigint, uuid, uuid)
+    TO :"operator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.begin_validation(bigint, uuid)
     TO :"validator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.finish_validation(bigint, uuid, uuid, boolean)
@@ -312,11 +323,18 @@ GRANT SELECT (status) ON public.assessment_submissions
     TO :"gate_owner";
 ```
 
-Provision the first registry record with the same operator-only rotation
-signature, with expected generation zero allowed only for the uninitialized
-singleton. Once initialized, the registry never returns to generation zero.
-Rotation accepts the expected generation, new key fingerprint, and canonical
-origin. It advances the generation under the exclusive lock. The gate
+The operator requests signing rotation through `assessment_gate.rotate_signing`.
+It accepts the expected gate revision, incident, configuration revision and
+signing generation, then the new key fingerprint and canonical origin. It
+acquires and freshly reads the gate under the exclusive maintenance fence
+before calling the private registry routine with the exclusive generation
+lock. It requires the matching closed incident and changing deployment
+revision. During a planned change it also requires a completed drain with
+zero started attempts. Beginning deployment changes already disqualifies
+planned abort. Provision the first registry record through the same entry
+point in the closed installation state and allow generation zero only for
+the uninitialized singleton. The registry never returns to generation
+zero. The gate
 transition takes the expected state, expected revision, incident identifier,
 and requested transition. The core operation is the supported operator entry
 point. The database routine enforces the boundary for every invocation. It
@@ -343,14 +361,13 @@ The operator uses `configure_deployment` with the expected closed transition
 revision, incident, current configuration revision, and requested phase
 transition. Beginning changes advances the revision and invalidates current
 evidence. Completing changes requires the matching changing revision and
-marks it stable. Stale requests leave the record unchanged. During a closed incident, signing rotation must
-participate in this protocol, taking the maintenance fence before the
-registry lock. In any transaction using both fences, take the maintenance
-fence first. Validation completion and opening take the shared registry lock
-in that order and hold it through commit. The installer grants the gate owner
-usage of the registry schema and execution of its fixed lock-and-read routine
-for this check. It grants no direct registry table access or rotation to the
-gate owner. Keep deployment changes serialized through the controller
+marks it stable. Stale requests leave the record unchanged. In any
+transaction using both fences, take the maintenance fence first. Validation
+and release hold the shared registry lock through commit. The gate owner
+has schema usage and execution of the fixed lock-and-read and private
+rotation routines. It has no direct registry table grants. The operator
+has no execution grant on the registry rotation routine, directly or
+through another role. Keep deployment changes serialized through the controller
 until service resumes. An out-of-band or uncertain change requires another
 revision and fresh validation before release.
 
@@ -370,14 +387,28 @@ owner stores that result in the protected gate schema. Only the validator
 can begin or finish validation. Only the operator can transition the gate.
 Neither can directly read or write the validation table.
 
-The opening transaction compares all bindings to the current fenced state,
-including the active signing generation and stable deployment configuration
-revision. It accepts only a successful result for that incident and
-transition revision, less than 60 seconds after the database time recorded
-at probe start. Opening consumes the result in the same transaction.
-Refusal or rollback leaves the gate state unchanged. Use a `VOLATILE`
-routine and keep the fence until the transaction ends. For the planned
-resume and emergency reopening checks,the installer grants the
+Planned resume and emergency reopen first stage a release under the
+exclusive gate fence. Compare the successful validation result with the
+current incident, transition revision, deployment revision, and signing
+generation. Check for started attempts, then check live database time
+against the original probe-start deadline. The transaction records the
+pending release and reserves that result in the same write, while admission
+stays closed. Rollback leaves the gate unchanged.
+
+On a new transaction, the operator calls `confirm_release` with the gate
+revision, incident, and validation run ID. It takes the same fence and
+observes the committed pending release with fresh reads. Only a matching
+release observed strictly before the original 60-second deadline can
+complete. Recheck the configuration phase, revisions and signing
+generation while fenced. Completion consumes the evidence and opens the
+gate atomically. This second transaction records that the first committed
+and was observed within the window. Admission starts only after completion
+commits. Keep ingress and scoring fenced on a pending release, including
+after process restart. If observation is late or bindings have changed,
+invalidate the pending release, leave admission closed, and require fresh
+validation. Duplicate confirmations never reopen a different incident.
+Refusal and rollback cannot open the gate. Use `VOLATILE` routines and hold
+the fence through the transaction. For the zero-started check, the installer grants the
 gate owner only `USAGE` on `public` and `SELECT (status)` on the assessment submissions
 table. The transition establishes and verifies system scope internally for
 that fixed check and restores the caller's scope when the routine exits.
@@ -445,7 +476,7 @@ the cutover, and the new runtime can perform tenant-scoped operations with
 forced row-level security. Start the normal API and worker process as the new
 runtime. Verify schedule registration and scheduling, and confirm an ordinary
 job queued before cutover completes. Verify the serving login has no effective
-queue deletion privileges.
+queue `DELETE` or `TRUNCATE` privileges.
 Check privilege inheritance, role assumption, and default and existing
 object grants. Try a reconnecting old pool during the final drain and after
 owner login is restored for migrations. Verify its connections fail and no
@@ -464,6 +495,13 @@ completion for the same run. Verify that late completion cannot refresh the
 drain, pause, deploy, validate the new revision, resume, and admit a new
 start. Require zero started attempts and valid deployment evidence before
 planned resume and refuse planned abort after deployment changes begin.
+Verify direct operator execution of the private rotation routine is denied
+and the gate entry point refuses rotation during a stable planned drain.
+Exercise rotation during the matching closed changing revision and verify
+that planned abort remains refused. Independently delay the zero-started
+check and delay commit of the pending release to the evidence deadline.
+Verify both cases leave admission closed, including after a restart, and
+only fresh validation can release the incident.
 Directly abort a
 matching planned drain with an active untimed attempt and confirm its status
 and deadline are preserved. Verify stale or wrong-incident requests cannot
@@ -510,18 +548,14 @@ For either a completed planned upgrade or an emergency recovery, restore and
 validate the serving routes while maintenance mode still controls traffic.
 The validator records the successful result before the deployment operator
 explicitly resumes the matching planned incident or reopens the matching
-emergency incident. The
-database checks the expected closed state, transition revision, incident,
-and current deployment validation record, then checks for remaining started
-attempts across all organizations under the exclusive fence. Use the fixed deployment-only check in transaction-local system scope with
-forced row-level security. If scope cannot be established and verified or the check
-fails, keep the gate closed. Only committed outcomes count toward a completed
-drain or emergency cancellation. A rolled-back
-opening leaves the gate closed. The close command also requires the expected state
-and revision and its incident identifier. A duplicate or stale close or open makes
-no transition. After restart or an uncertain result, read back the durable state
-and incident before lifting maintenance mode. Resume ingress and consumers only
-after the checks pass and the gate reads open. Keep rollback API replicas and
+emergency incident. The database stages the release and verifies the zero-started condition.
+Only committed outcomes count toward a completed drain or emergency
+cancellation. Confirm the committed pending release within the original
+validation window, in a new transaction, before opening admission. After
+restart or an uncertain result, read the durable gate, incident, and
+release status before lifting maintenance mode. Resume ingress and
+consumers only after the matching confirmation committed and the gate
+reads open. Keep rollback API replicas and
 workers paused unless they enforce the current gate contract. Keep the overdue
 monitor and its independent stale-sample alert running throughout maintenance.
 Verify that the alert expires health during database unavailability without another
