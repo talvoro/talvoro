@@ -829,7 +829,10 @@ Protected mode uses the restricted Underway operations for registration,
 enqueue, scheduling, and ordinary processing, including on API and worker
 startup with the runner off. Verify effective privileges for those operations
 and reject any effective direct read or write privilege on protected queue
-data. Single-role mode uses the
+data. Verify the protected deletion schema and privilege matrix below as
+part of the same startup gate, even with the runner off. A failed check
+prevents the API from serving and the worker from claiming work.
+Single-role mode uses the
 existing Underway adapter and verifies the local tenant schema and the
 effective queue access required by that adapter. It requires no protected
 routines. A failed check leaves the service paused. Repeat the
@@ -995,7 +998,14 @@ a restarted dispatcher, and an automatic storage-client retry cannot reuse
 that right. A prior read, an uncommitted admission and a version listing
 confer no dispatch authority.
 
-Under the same fence, an authorized conflicting policy change records a
+Policy writers and admission reconcilers acquire the same conflicting
+policy fence before evaluating any policy change or admission disposition.
+In separate READ COMMITTED statements after acquisition, read the current
+admissions, pending restrictions, and effective policy. Use those committed
+reads for the decision and hold the fence through commit. If fresh visibility
+cannot be established, leave the policy and admission state unchanged and
+return a retryable result without reporting that the restriction took effect.
+Under the fence, an authorized conflicting policy change records a
 durable pending restriction when an earlier admission is unresolved.
 Commit that restriction before returning a retryable result. The policy
 change itself cannot commit or report success while the earlier request
@@ -1024,11 +1034,30 @@ admission, consumption by the bound dispatcher, policy changes by the
 owning domain, and reconciliation by a dedicated identity that can verify
 the disposition. Bind every operation to the authenticated capability,
 organization, and exact work identity. Neither a dispatcher nor an ordinary
-serving login can resolve an uncertain admission. The installer and
-deployment validation check schema ownership, all effective direct and
-inherited privileges, role assumption, and each callable signature in
-both fresh installs and upgrades. Require the same protection before a
-legacy worker can drain destructive calls. A single-role owner deployment
+serving login can resolve an uncertain admission.
+
+Use one deletion privilege matrix for installer grants, deployment validation,
+and protected startup. The protected migration must enumerate the exact
+schema-qualified names and full argument signatures for these capabilities:
+
+| Database login capability | Allowed deletion operations |
+| --- | --- |
+| Authorized deletion dispatcher | Admit an eligible request and consume its own committed dispatch authority |
+| Authorized policy writer for the owning domain | Record a pending restriction or apply or explicitly resolve its authorized policy operation |
+| Dedicated admission reconciler | Read the minimum disposition evidence and resolve a specific admission without changing pending restrictions |
+| Any other login, including deployment validation and release | None |
+
+Grant schema usage only to the dedicated owner and logins with a recorded
+deletion capability. A serving login receives the union for its recorded
+capabilities. Keep the reconciler capability separate from serving logins.
+Deny serving logins all direct relation and column access in the deletion
+schema, object creation, and access to its owner role. Verify required
+privileges and reject extra callable functions, procedures, or overloads
+through direct, inherited, assumable, or PUBLIC grants. Check actual
+deployed identities after fresh install and upgrade and at each protected
+API and worker startup. Validation inspects privileges without receiving
+deletion authority. Require the same protection before a legacy worker
+can drain destructive calls. A single-role owner deployment
 or other legacy fleet that cannot enforce it keeps destructive storage
 access fenced until the protected path takes over.
 
@@ -1141,7 +1170,15 @@ on the same intent. Verify that recovery preserves the due time, attempts
 and backoff and that the restricted intent stays visible without dispatch.
 
 Verify both orders around provider handoff. If the policy change commits
-first, no destructive request can be sent. If admission commits first,
+first, no destructive request can be sent. In a separate contention case,
+hold the fence with an uncommitted admission and observe the policy writer
+waiting on another connection. Commit the admission, then verify the writer
+observes it, commits a pending restriction, and returns a retryable result
+without applying the policy. After authorized reconciliation, restart a
+consumer before the writer retries and verify it sends no destructive
+requests. Separately verify that a waiting reconciler uses the newly
+committed admission and leaves any pending restriction in place.
+If admission commits first,
 terminate the fence-holding database session before handoff and verify the
 policy writer commits a pending restriction before returning a retryable
 result. Keep the policy change itself uncommitted while the request could
@@ -1152,8 +1189,13 @@ requests. Verify that a successful policy retry replaces the pending
 restriction atomically with the committed policy state. Check that ordinary
 serving identities cannot directly mutate or remove any protected admission,
 consumption, or restriction record, including through inherited grants or
-role assumption. Also verify that termination before admission commits gives no
-dispatch authority, and that an ambiguous provider result cannot permit
+role assumption. On fresh install and each upgrade, independently check
+unexpected relation, column, and routine privileges, including inherited
+and assumable grants. After successful validation, restart the API and an
+ordinary worker with the runner off and verify startup rejects each excess
+privilege. Restore the matrix and verify both start without granting deletion
+authority to the validator. Also verify that termination before admission
+commits gives no dispatch authority, and that an ambiguous provider result cannot permit
 an unauthorized retry.
 In each source layout reconcile
 an abandoned in-flight ordinary attempt with retries remaining and one
@@ -1358,7 +1400,9 @@ recorded capabilities. Compare each login's full set, including required
 signatures, against the same matrix at startup and deployment validation. Verify schema usage, deny direct protected
 table access and object creation for those logins, and deny inheritance or
 assumption of privileged roles by runtime identities. An additional callable signature or any other failed check keeps all
-entry points paused. To enable the runner on a single-role installation, first configure
+entry points paused. Apply the separate protected deletion privilege matrix
+above in the same startup and deployment validation. To enable the runner on
+a single-role installation, first configure
 separate runtime, registry owner, and maintenance roles.
 
 ## Connections
