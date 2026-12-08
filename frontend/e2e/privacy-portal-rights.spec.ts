@@ -547,7 +547,7 @@ test.describe("Privacy portal rights", () => {
     await other.tab.close();
   });
 
-  test("a signed-in candidate can request review and erasure when portal storage refuses writes", async ({
+  test("a signed-in candidate can request review and erasure, across reloads, when portal storage refuses writes", async ({
     app,
     page,
     account,
@@ -567,7 +567,8 @@ test.describe("Privacy portal rights", () => {
       );
       const setItem = Storage.prototype.setItem;
       Storage.prototype.setItem = function (key: string, value: string) {
-        if (this === localStorage && key === recordKey) {
+        // Every portal write is refused, so nothing the sign-in wrote to storage survives a reload.
+        if (this === localStorage && key.startsWith("talvoro.portal.")) {
           throw new DOMException("Storage quota exceeded", "QuotaExceededError");
         }
         setItem.call(this, key, value);
@@ -575,8 +576,11 @@ test.describe("Privacy portal rights", () => {
     });
     const { email } = await signInToPortal(app, account);
 
+    // A reload loses this tab's memory; the session's organization must still be known.
     await page.getByTestId("privacy-review-new").click();
+    await page.reload();
     await expect(page.getByTestId("privacy-review-form")).toBeVisible();
+    await expect(page.getByTestId("privacy-review-submit")).toBeEnabled();
     const message = "Please have a person review my application.";
     await page.getByTestId("field-review-message").fill(message);
     const requestsUrl = apiUrl(app, "v1/portal/requests");
@@ -591,6 +595,7 @@ test.describe("Privacy portal rights", () => {
     await page.getByTestId("privacy-request-back").click();
 
     await page.getByTestId("privacy-erase-open").click();
+    await page.reload();
     await page.getByTestId("privacy-erase-start").click();
     await expect(page.getByTestId("privacy-erase-confirm-email")).toHaveText(email);
     const erasureUrl = apiUrl(app, "v1/portal/erasure");
