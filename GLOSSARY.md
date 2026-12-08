@@ -370,7 +370,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 
 - **Import batch**: one uploaded CSV or JSON file and everything done with it, from inspection through mapping, preview, and commit.
 - **Inspection**: the reading of an uploaded file that detects its format, encoding, delimiter, columns, and row count, and suggests a mapping.
-- **Column mapping**: the choice of the Talvoro field each column of a file fills; columns mapped to nothing are never stored.
+- **Column mapping**: the choice of the Talvoro field each column of a file fills.
 - **Value mapping**: the choice of the job, or the stage of a job, that each distinct value of the job or stage column stands for.
 - **Header synonym**: a column header that a Country Pack recognizes as a Talvoro field, used to suggest a column mapping.
 - **Import planner**: the pure function that decides, for each row and against the unit's existing records, whether the row creates, merges, skips, or is refused.
@@ -379,4 +379,4 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Key mismatch (import)**: a row whose keys point to one candidate but disagree with one of that candidate's stored keys; it is refused, never merged.
 - **Commit (import)**: the background run that writes a previewed batch, row by row, through the same core functions as the REST API, deciding each row again.
 - **Changed since preview**: a committed row whose outcome differs from its preview because the unit's records changed in between.
-- **Import purge**: the deletion of a batch's file and row values at most 7 days after it ends; the actions, codes, and IDs stay.
+- **Import purge**: the revocation of access to a batch’s source file, clearing of its stored source and row data, and queuing of permanent file deletion. Non-PII history remains.
