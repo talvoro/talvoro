@@ -116,7 +116,7 @@ impl PortalPrincipal {
             Ok(current) => current,
             Err(err) => {
                 tx.rollback().await?;
-                return Err(unavailable_on_lock_timeout(err));
+                return Err(err);
             }
         };
         if !current {
@@ -138,7 +138,7 @@ impl PortalPrincipal {
 }
 
 /// Bounds how long the rest of the transaction on `conn` waits for a row lock, so a portal
-/// request held up by a candidate write gives up with [`DbError::Unavailable`] (a retryable
+/// request held up by a candidate write gives up with a lock-timeout error (a retryable
 /// `503`) instead of holding its pool connection. Returns the setting it replaced. With one
 /// connection there is no spare slot to keep for unrelated requests, so the bound is 1 ms.
 pub(crate) async fn bound_candidate_lock_wait(
@@ -168,18 +168,6 @@ async fn set_lock_timeout(conn: &mut sqlx::PgConnection, value: &str) -> Result<
 /// Whether `err` is PostgreSQL's `lock_not_available` (`55P03`): a lock wait hit its bound.
 pub(crate) fn is_lock_timeout(err: &sqlx::Error) -> bool {
     err.as_database_error().and_then(|db| db.code()).as_deref() == Some("55P03")
-}
-
-/// A lock wait that hit [`bound_candidate_lock_wait`]'s bound becomes [`DbError::Unavailable`].
-fn unavailable_on_lock_timeout(err: DbError) -> DbError {
-    match err {
-        DbError::Query(source) => match source.downcast::<sqlx::Error>() {
-            Ok(err) if is_lock_timeout(&err) => DbError::Unavailable(*err),
-            Ok(err) => DbError::Query(err),
-            Err(source) => DbError::Query(source),
-        },
-        other => other,
-    }
 }
 
 #[cfg(test)]

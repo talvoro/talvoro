@@ -3,7 +3,7 @@
 //! concurrent holder of a shared lock lets it through and stops only the operation's exclusive
 //! lock. No test sleeps: the holder keeps its lock until the operation has answered.
 //!
-//! - The operation gives up with `Unavailable`, rolls back, and leaves its connection free.
+//! - The operation gives up with `LockTimeout`, rolls back, and leaves its connection free.
 //! - Once the holder commits, the same session opens its transaction again.
 //! - Past the candidate lock, the transaction runs with the role's own lock timeout.
 //! - A single-connection pool gives up the same way.
@@ -114,10 +114,7 @@ async fn a_portal_operation_gives_up_on_a_held_candidate_lock_and_can_retry() {
 
     let holder = share_candidate(&pool, &signed_in).await;
     let refused = begin_within_bound(&pool, &signed_in).await;
-    assert!(
-        matches!(refused, Err(DbError::Unavailable(_))),
-        "{refused:?}"
-    );
+    assert!(matches!(refused, Err(DbError::LockTimeout)), "{refused:?}");
     holder.commit().await.expect("release the candidate");
 
     let mut tx = begin_within_bound(&pool, &signed_in)
@@ -155,10 +152,7 @@ async fn a_single_connection_pool_gives_up_on_a_held_candidate_lock_and_frees_it
 
     let holder = share_candidate(&pool, &signed_in).await;
     let refused = begin_within_bound(&single, &signed_in).await;
-    assert!(
-        matches!(refused, Err(DbError::Unavailable(_))),
-        "{refused:?}"
-    );
+    assert!(matches!(refused, Err(DbError::LockTimeout)), "{refused:?}");
     // The only connection went back to the pool while the candidate is still locked.
     let free: i32 = tokio::time::timeout(
         ANSWER_WITHIN,
