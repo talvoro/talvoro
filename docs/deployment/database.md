@@ -142,9 +142,11 @@ or rolls back with that operation on the original connection.
 
 The S2 installer owns one list of exact schema-qualified queue routine
 signatures, with argument types, operation, and eligible login classes. It
-uses this list for grants and startup and deployment checks. Check both the
-effective signature set, the configured queue-operation pairs, and the
-organization scopes of recovery and enqueue bindings. An API-only
+uses this list for grants and startup and deployment checks. Before accepting
+traffic or claiming work, compare each deployed login's effective signatures,
+queue-operation pairs, and recovery and enqueue organization scopes with the
+committed expected sets. Refuse readiness for any missing, changed, or
+unexpected entry, including when the runner is disabled. An API-only
 producer has only registration and enqueue for its bound queues. An ordinary
 worker has no assessment queue pairs. Maintenance-only cleanup never enters
 a serving login's allowed set.
@@ -1223,8 +1225,11 @@ privileges inherited or assumable through other roles and PUBLIC.
 
 Deny serving logins and the dedicated reconciler all direct relation and column
 access in the deletion schema, object creation in that schema, and the ability
-to assume its owner role. Verify required
-privileges and reject extra callable functions, procedures, or overloads
+to assume its owner role. Across all schemas, deny indirect access to deletion
+state outside the fixed routine allowlist for that login, including effective
+access through views, materialized views, and privileged wrappers. Validate
+these paths through direct, inherited, assumable, and PUBLIC grants at
+deployment and reconciliation startup. Verify required privileges and reject extra callable functions, procedures, or overloads
 through direct, inherited, assumable, or PUBLIC grants. Check actual
 deployed identities after fresh install and upgrade and at each protected
 API and worker startup. Validation inspects privileges without receiving
@@ -1352,6 +1357,9 @@ target changes. Each successor must carry forward those requirements or
 authenticated references that enumerate them. Before reopening, under the
 fence verify the current epoch, an empty verified outstanding set, and that
 the replacement proves continuity through every retained recovery boundary.
+Each replay proof must authenticate that boundary's accepted database lineage,
+timeline, and replay watermark. Reject a proof whose binding differs from the
+expected boundary even when the proof is authentic for another boundary.
 Compare the complete boundary set used for that decision with the set
 independently authenticated by the current authority. Missing, unexpected, or
 unverifiable records keep both paths fenced across restart.
