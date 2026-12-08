@@ -1330,11 +1330,21 @@ against the authority. An older authentic seal cannot substitute for the
 seal of the epoch identified by that chain. An empty recovery epoch does
 not retire obligations inherited from its predecessors. Reconcile every
 obligation against the replacement and the sealed journal's watermarks.
-Retire an obligation only after its verified disposition is durable in the
-authority's recovery record. Reopening requires a fenced check of the
-current epoch and an empty verified outstanding set.
 For a committed operation, verify its marker and effects in the accepted
 database history and establish durability on the new eligible target set.
+The independent authority atomically records the verified disposition and
+retires the outstanding obligation. For a commit recovered after its epoch
+was sealed, that same authority update must retain the authenticated binding
+between the original registration and committed marker, the accepted database
+lineage and timeline, and a durable replay watermark covering the commit.
+Retirement ends reconciliation of the registration. Its evidence remains a
+continuity requirement for every later recovery, including across epoch and
+target changes. Each successor must carry forward those requirements or
+authenticated references that enumerate them. Before reopening, under the
+fence verify the current epoch, an empty verified outstanding set, and that
+the replacement proves continuity through every retained recovery boundary.
+An empty outstanding set cannot authorize reopening when lineage, replay,
+or marker evidence is missing or unverifiable.
 Clear a registration as aborted only with trusted proof that the original
 transaction could not have committed. Apply the committed-but-discarded
 rule above only with its affirmative evidence. A missing marker on the replacement,
