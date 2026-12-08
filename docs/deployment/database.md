@@ -123,6 +123,144 @@ gate before taking cutoff admission or tenant row locks. They hold the fence
 through commit or rollback. The receipt and finalization transactions of a late
 write each follow this order.
 
+#### Provision the protected roles
+
+The production layout adds two non-login schema owners and an operator login
+to the application owner and runtime login above. If the API and worker use
+different logins, apply each runtime grant, revoke, and verification to both.
+Run the one-time bootstrap as the database administrator. Provision the
+operator credential outside this script.
+
+```sql
+BEGIN;
+CREATE ROLE talvoro_assessment_registry_owner NOLOGIN NOINHERIT
+    NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+CREATE ROLE talvoro_assessment_gate_owner NOLOGIN NOINHERIT
+    NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+CREATE ROLE talvoro_assessment_operator LOGIN NOINHERIT
+    NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+
+CREATE SCHEMA assessment_registry AUTHORIZATION talvoro_assessment_registry_owner;
+CREATE SCHEMA assessment_gate AUTHORIZATION talvoro_assessment_gate_owner;
+REVOKE ALL ON SCHEMA assessment_registry, assessment_gate
+    FROM PUBLIC, talvoro_api, talvoro_assessment_operator;
+GRANT USAGE ON SCHEMA assessment_registry, assessment_gate
+    TO talvoro_api, talvoro_assessment_operator;
+
+-- New routines otherwise grant EXECUTE to PUBLIC. Revoke the global defaults
+-- within this database for each actual creator.
+ALTER DEFAULT PRIVILEGES FOR ROLE talvoro_assessment_registry_owner
+    REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES FOR ROLE talvoro_assessment_gate_owner
+    REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
+
+-- The migration login can SET ROLE explicitly during installation.
+GRANT talvoro_assessment_registry_owner, talvoro_assessment_gate_owner
+    TO talvoro_owner WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
+REVOKE talvoro_assessment_registry_owner, talvoro_assessment_gate_owner,
+    talvoro_assessment_operator, talvoro_owner FROM talvoro_api;
+REVOKE talvoro_assessment_registry_owner, talvoro_assessment_gate_owner,
+    talvoro_owner FROM talvoro_assessment_operator;
+COMMIT;
+```
+
+On an existing deployment, reconcile the same ownership, membership, and
+default-privilege state before applying the assessment migration. Remove any
+broad default grants for these creators, both database-wide and in the protected
+schemas. Check effective access through intermediate roles as well. Neither
+runtime nor the operator may assume the migration login or either schema owner.
+The database administrator and the explicitly authorized migration login are the
+provisioning identities. The operator is the only serving login that can rotate
+the registry or transition the gate.
+
+The S2 migration installs the protected objects using `SET LOCAL ROLE` to
+create each object as its schema owner. Use fixed, schema-qualified, narrowly
+scoped `SECURITY DEFINER` routines with `SET search_path = pg_catalog, pg_temp`.
+The routines qualify every application object they reference. They accept
+typed values and do no caller-controlled SQL. Apply the ACLs below inside
+the same migration transaction, while acting as the respective schema owner.
+The routine identities below are the deployment contract for S2.
+
+```sql
+SET LOCAL ROLE talvoro_assessment_registry_owner;
+REVOKE ALL ON ALL TABLES IN SCHEMA assessment_registry
+    FROM PUBLIC, talvoro_api, talvoro_assessment_operator;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA assessment_registry
+    FROM PUBLIC, talvoro_api, talvoro_assessment_operator;
+REVOKE ALL ON ALL ROUTINES IN SCHEMA assessment_registry
+    FROM PUBLIC, talvoro_api, talvoro_assessment_operator;
+GRANT EXECUTE ON FUNCTION assessment_registry.lock_and_read()
+    TO talvoro_api;
+GRANT EXECUTE ON FUNCTION assessment_registry.rotate(bigint, bytea, text)
+    TO talvoro_assessment_operator;
+
+SET LOCAL ROLE talvoro_assessment_gate_owner;
+REVOKE ALL ON ALL TABLES IN SCHEMA assessment_gate
+    FROM PUBLIC, talvoro_api, talvoro_assessment_operator;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA assessment_gate
+    FROM PUBLIC, talvoro_api, talvoro_assessment_operator;
+REVOKE ALL ON ALL ROUTINES IN SCHEMA assessment_gate
+    FROM PUBLIC, talvoro_api, talvoro_assessment_operator;
+GRANT EXECUTE ON FUNCTION assessment_gate.lock_and_read()
+    TO talvoro_api, talvoro_assessment_operator;
+GRANT EXECUTE ON FUNCTION assessment_gate.transition(text, bigint, uuid, text)
+    TO talvoro_assessment_operator;
+SET LOCAL ROLE NONE;
+GRANT USAGE ON SCHEMA public TO talvoro_assessment_gate_owner;
+GRANT SELECT (status) ON public.assessment_submissions
+    TO talvoro_assessment_gate_owner;
+```
+
+Provision the first registry record with the same operator-only rotation
+signature, with expected generation zero allowed only for the uninitialized
+singleton. Once initialized, the registry never returns to generation zero.
+Rotation accepts the expected generation, new key fingerprint, and canonical
+origin. It advances the generation under the exclusive lock. The gate
+transition takes the expected state, expected revision, incident identifier,
+and requested transition. The operator calls it through the fixed core
+operation that establishes and verifies transaction-local system scope. To
+perform the reopening check, the migration grants the gate owner only
+`USAGE` on `public` and `SELECT (status)` on the assessment submissions
+table. The check runs inside the transition in verified system scope with
+forced row-level security and exposes only whether a started attempt exists.
+The operator has no direct privilege on the submissions table.
+
+The migration checks owners, role attributes, protected schema and object
+privileges, and the exact executable signatures before commit when the
+protected roles are provisioned. Partial provisioning fails the migration.
+Check relation and column grants, default privileges, role membership and
+grants reachable through `SET ROLE`, in addition to direct privileges.
+The live startup check uses the same expected layout with the actual
+deployed identities. A failed check leaves the service paused. Repeat the
+revoke and grant sequence in migrations that add or replace protected routines.
+
+#### Single-role development and CI
+
+The application owner, migration login, API login, and worker login can share
+one non-superuser role with no `BYPASSRLS`. Leave the runner disabled and
+leave the two protected owners and the operator unprovisioned in this
+topology. The migration still installs the tenant-scoped assessment schema and
+forced row-level security. It skips protected-object installation only when
+all three protected roles and both protected schemas are absent. To upgrade a single-role installation, first create distinct migration and
+runtime logins using the production layout. Run the bootstrap and the S2
+protected-object installer as an explicit deployment step using the same
+transactional SQL and verification as the fresh installation. Keep this
+installer independently callable so an already recorded tenant-schema
+migration never has to be replayed. Initialize the signing singleton using
+the operator's rotation routine with expected generation zero, the first key
+fingerprint, and origin. Initialize and verify the maintenance gate before
+unpausing the fleet. Restart the API and workers with
+`ASSESSMENT_RUNNER_ENABLED=true` only after signing state and privileges match
+the intended deployment.
+
+Single-role CI verifies forced row-level security, cross-tenant denial, normal
+template behavior, the disabled-runner responses and absence of issuance side
+effects. Run enabled runner, rotation, and maintenance-gate journeys in a
+separate PostgreSQL fixture with the production role split, including the
+non-owner runtime and operator identities. That fixture verifies both a fresh
+install and an upgrade, including privilege inheritance, role assumption,
+and default and existing object grants.
+
 For a planned upgrade, reject new starts across all replicas with the maintenance retry
 response. Close the durable start gate under the exclusive database fence described in
 ATS-011 §7.6 before counting active attempts. The fence waits for previously admitted
