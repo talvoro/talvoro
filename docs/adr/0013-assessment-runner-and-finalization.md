@@ -171,10 +171,11 @@ partial answers from the incident.
 Store the gate in a protected non-public schema, outside runtime bulk grants.
 Runtime identities may execute its fixed shared-lock-and-read routine.
 Only configured invitation delivery worker identities may also execute the
-fixed fleet registration and admission routines. The validator alone can
-activate a pending registration after verifying a durable supervisor binding
-and proof that the bound process owns that committed registration,
-read the closed fleet snapshot, and record drain evidence. Only committed
+fixed fleet registration and admission routines. Registration takes the
+process public key. The validator alone can read the current committed
+pending registration without its admission handle, activate it after
+verifying a durable supervisor binding and proof that the bound process
+owns it, read the closed fleet snapshot, and record drain evidence. Only committed
 activations can admit handoffs. Closure retires pending registrations and
 includes live activated registrations in the snapshot. Runtime, validator, and operator identities have no direct gate
 table access.

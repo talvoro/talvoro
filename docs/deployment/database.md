@@ -14,7 +14,7 @@ records), and decision B5 of the consent and privacy spec (`docs/specs/consent-p
    - an **owner role** (below, `talvoro_owner`) that owns the schema and runs the migrations;
    - an **API role** (below, `talvoro_api`) that the API and the job workers connect as. It
      owns nothing and holds only `SELECT` and `INSERT` on the append-only tables.
-   Deployments that enable the assessment runner also need the registry roles described below.
+   Protected deployments also need the registry and gate roles described below, even while the assessment runner is off.
 3. **The append-only tables accept `INSERT` and `SELECT` only.** They are:
    - `privacy_consents`, the consent ledger;
    - `audit_logs`, the compliance audit trail;
@@ -329,10 +329,12 @@ REVOKE ALL ON ALL ROUTINES IN SCHEMA assessment_gate
 GRANT EXECUTE ON FUNCTION assessment_gate.lock_and_read()
     TO :"runtime_role", :"operator_role";
 -- In this example the runtime login also runs invitation delivery.
-GRANT EXECUTE ON FUNCTION assessment_gate.register_delivery_worker()
+GRANT EXECUTE ON FUNCTION assessment_gate.register_delivery_worker(bytea)
     TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.admit_delivery_worker(uuid)
     TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.read_pending_delivery_worker(uuid)
+    TO :"validator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.activate_delivery_worker(uuid)
     TO :"validator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.read_delivery_drain(bigint, uuid, bigint)
@@ -402,21 +404,27 @@ with matching signing settings.
 
 Before the controller invokes `configure_deployment` to begin changes,
 close admission and establish that the previous serving fleet cannot still
-hand off an invitation. A delivery worker calls `register_delivery_worker()`
+hand off an invitation. A delivery worker calls `register_delivery_worker(public_key bytea)`
 once per process to create and commit a pending registration. Under the shared
 maintenance fence the routine requires open admission and checks that
 `session_user` is a recorded delivery worker role. It creates a unique
 database-issued registration ID and an independent unguessable handle
 bound to that login. The registering process supplies the public key of
-a fresh process-local signing key and keeps the private key in its memory.
+a fresh process-local Ed25519 signing key and keeps the private key in memory.
+The routine rejects malformed or invalid public keys before creating a row.
 Store the public key immutably with the registration, its current gate and
 deployment revisions, and its top-level transaction ID. The worker
 keeps the handle in process memory and
 never shares or logs it. The protected inventory and the validator's
 snapshot expose the registration ID without the handle.
 
-The supervisor reads the public key from the committed registration through
-the validator. Over an authenticated process-instance channel, it verifies
+The validator alone can call `read_pending_delivery_worker(registration_id uuid)`.
+Under the shared maintenance fence it freshly checks open admission and returns
+only the matching pending registration ID, public key, bound login, and gate
+and deployment revisions. The registration must belong to the current revisions
+and be visible from an earlier committed transaction. The result contains no
+admission handle. The supervisor reads that committed binding through the
+validator. Over an authenticated process-instance channel, it verifies
 the signature over a fresh single-use challenge bound to the registration
 ID, process identity, login, and deployment generation. Verify that the
 authenticated process identity matches the signed identity. The supervisor
@@ -582,10 +590,14 @@ The installer creates the immutable ID at provisioning. A missing, unreadable,
 partial, or mismatched binding or protected schema prevents startup.
 Single-role mode requires the runner off, a readable tenant schema, and
 verified absence of the local binding and protected schemas. A check error
-prevents startup in either mode. Never select a layout by a failed lookup. In this layout registration and ordinary jobs use the
-protected queue operations. Run the same startup layout and effective
-queue privilege checks when the assessment runner is disabled. A failed
-check leaves the service paused. Repeat the
+prevents startup in either mode. Never select a layout by a failed lookup.
+Protected mode uses the restricted Underway operations for registration,
+enqueue, scheduling, and ordinary processing, including on API and worker
+startup with the runner off. Verify effective privileges for those operations
+and reject any direct queue write privilege. Single-role mode uses the
+existing Underway adapter and verifies the local tenant schema and the
+effective queue access required by that adapter. It requires no protected
+routines. A failed check leaves the service paused. Repeat the
 revoke and grant sequence in migrations that add or replace protected routines.
 
 #### Single-role development and CI
@@ -597,10 +609,18 @@ topology. Run the normal tenant-schema migration for this database. It installs
 the assessment tables and forced row-level security. Do not run the protected
 installer. A tenant-schema-only fixture verifies that the local binding and
 protected schemas are absent. Role names created for other databases do not select a layout.
-To upgrade a single-role installation, stop new legacy claims and scheduling.
-Let active attempts finish, then stop legacy workers. As the database
-administrator, set the shared owner role to `NOLOGIN` and commit. Allow
-future owner connections only from the migration environment using a
+
+#### Cut over from the legacy queue
+
+Apply this procedure to every legacy-to-protected upgrade, from either a
+single-role database or an existing split owner/runtime deployment. Stop
+new legacy claims, enqueue, and scheduler writes across every producer,
+scheduler, and worker, including ordinary automation workers. Let active
+attempts finish or stop their workers with uncommitted work rolled back.
+Keep legacy processes and their connection pools stopped throughout cutover.
+
+For a single-role source, as the database administrator set the shared owner
+role to `NOLOGIN` and commit. Allow future owner connections only from the migration environment using a
 database authentication rule or equivalent managed access control. Drain or
 terminate all sessions authenticated as that owner and verify that none
 remains. Rotate the owner credential and keep it outside the serving fleet. Restore owner login only after the migration-only restriction
@@ -616,16 +636,24 @@ login with separate credentials. Apply the production tenant and queue
 grants and the tenant default privileges. Verify that the runtime cannot
 assume the migration login or any protected owner.
 
-Before enabling the protected queue, reconcile any remaining running tasks
-with the migration identity while legacy workers remain fenced. Under
+For a split-role source, retain the migration login and verify the ownership
+checks above. Fence or disable the old serving credentials, drain the old
+sessions, and verify the legacy fleet cannot reconnect using them. Retain a
+serving role only after old credentials are fenced, its direct queue write
+privileges are revoked, and it can connect only from the replacement fleet.
+
+For either source layout, verify that no legacy process or session can
+write to the queue. Reconcile any remaining running tasks with the
+migration identity while legacy workers remain fenced. Under
 task-before-attempt locks, use the legacy heartbeat and attempt history to
 identify abandoned attempts. If heartbeat authority has not yet expired,
 wait for it to expire. Close each abandoned attempt once without resetting
 its budget. Make the task pending at the later of its original due time and
 the time permitted by the ordinary failure retry policy when another attempt
 is allowed. Apply the queue's terminal failure outcome when the budget is
-exhausted. Leave existing pending and delayed tasks intact. Start the
-protected queue only after verifying that no legacy running task remains.
+exhausted. Leave existing pending and delayed tasks intact. Start the protected consumers
+only after verifying that no legacy running task remains and the old fleet
+still cannot write.
 
 Run the same bootstrap, `ats-api migrate`, and
 `ats-api provision-assessment` command used for a fresh protected installation,
@@ -642,16 +670,20 @@ Single-role CI verifies forced row-level security, cross-tenant denial, normal
 template behavior, the disabled-runner responses and absence of issuance side
 effects. Run enabled runner, rotation, and maintenance-gate journeys in a
 separate PostgreSQL fixture with the production role split, including the
-non-owner runtime, operator, and validator identities. That fixture verifies both a fresh
-install and an upgrade starting from an already-migrated single-role database
-with tenant rows. Verify that the retained owner can run migrations and grant
+non-owner runtime, operator, and validator identities. That fixture verifies a fresh
+install and upgrades from both already-migrated source layouts with tenant
+rows. With the runner off, start the API and a worker on each configured
+layout and verify registration, scheduling, and ordinary job processing. For
+each upgrade, verify that the retained owner can run migrations and grant
 the required column privilege, the migration ledger and tenant rows survive
-the cutover, and the new runtime can perform tenant-scoped operations with
-forced row-level security. Start the normal API and worker process as the new
-runtime. Verify schedule registration and scheduling, and confirm an ordinary
-job queued before cutover completes. Verify the serving login has no
-effective direct queue writes, including column-specific grants and role
-assumption. Verify that an existing task's input and retention stay fixed
+cutover, and the replacement runtime can perform tenant-scoped operations
+with forced row-level security. Confirm that an ordinary job queued before
+each cutover completes. In each source layout reconcile
+an abandoned in-flight ordinary attempt with retries remaining and one
+with its budget exhausted. Verify their history and retry times or terminal
+outcomes, and that the fenced legacy worker and scheduler cannot write.
+Verify the protected serving login has no effective direct queue writes,
+including column-specific grants and role assumption. Verify that an existing task's input and retention stay fixed
 through the queue routines. Verify that completion, renewal, failure, and
 deferral with an invalid, expired, or superseded lease leave the current
 task and its attempt unchanged, and that the current holder can complete
@@ -685,7 +717,10 @@ Commit the changing revision, rotate in a separate transaction, and verify
 that planned abort remains refused. Verify first-install rotation succeeds
 only after the closed installation state commits. Verify that release
 confirmation in the staging transaction is refused. Commit staging at or
-after expiry and verify that admission stays closed after restart.
+after expiry and verify that admission stays closed after restart. Commit
+staging while fresh, then hold the maintenance fence on another connection.
+Begin confirmation before expiry, release the fence at the deadline or
+later, and verify that the fresh fenced read leaves admission closed.
 In a separate case, observe valid staging before expiry and delay the confirmation
 commit across expiry. Verify that admission stays closed until commit and that
 rollback keeps it closed. Verify that a successful delayed commit opens only the
