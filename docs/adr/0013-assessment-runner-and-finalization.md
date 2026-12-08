@@ -50,8 +50,10 @@ delivery claim, charging an attempt, or scheduling ordinary failure retries.
 Check signing admission before making those changes. Preserve any earlier
 claim and its normal fenced recovery, including its original attempt charge.
 When no capable worker exists, hold just assessment work until one becomes
-available. Other stage automations keep their own consumers and retry behavior.
-Re-enabled workers resume through the normal guarded claim and run checks.
+available. Other stage automations keep their own consumers and retry behavior. Apply
+the ordinary and assessment dispatch rules in ADR 0008 §2 to existing
+transition-wide jobs as well as newly queued work. Re-enabled workers resume
+through the normal guarded claim and run checks using the original run ID.
 
 Use a derived HMAC-SHA256 credential as in spec §7.5. Encode the submission UUID as 16 bytes and the link version and signing generation as fixed-width, big-endian integers. Authenticate all three fields in the `assessment-link` domain and encode the payload and MAC with unpadded base64url. The API and invitation worker require the same 32-byte `ASSESSMENT_LINK_KEY` and its generation. The token stays out of persisted records, queue payloads, logs, and exports.
 

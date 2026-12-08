@@ -41,6 +41,23 @@ This ADR decides how stages are ordered and serialized (A1), how a move enqueues
 - **The sweeper.** A crash, a timeout that Underway counts, or an exhausted job can still leave a `pending` run. A sweep, started like the retention sweeper of ADR 0004 §7 and scoped to one tenant at a time, finds transitions that have a deliverable run (`pending`, or `sending` with an expired claim) older than 15 minutes and no live `pipeline.stage_entry` task, and enqueues the job again for each. The check and the enqueue are **not atomic, and need not be**: two overlapping sweeps can enqueue two tasks for one transition, and the claim makes the second delivery a no-op (above). The retry above covers a failing send. The sweep covers a lost job. The tests are: two failing runs and a job that ends before the second one reaches 5 attempts; **two concurrent deliveries of one transition with the first send held, which assert exactly one email** (the fake sender counts them); a fake sender that accepts the message while the step 3 write fails every time, which asserts at most 5 emails and then a `failed` run; and a delivery whose claim expires before its send, which asserts that it sends nothing and that a later delivery with a new token is not overwritten by its late write.
 - **No email under a lock.** The send happens after the guard transaction has committed. The idempotency key is the run's ID. This is the shape of ADR 0007: guard, claim, release, send, write.
 
+**Assessment capability (added by ATS-011 S3).** Ordinary
+`pipeline.stage_entry` work processes ordinary automation runs, including
+when an older transition-wide task is delivered after upgrade. A pending
+`send_assessment` run is excluded from that task's completion and retry
+decision and from ordinary sweeper eligibility. Ordinary live tasks cannot
+cover it. In the move transaction, queue assessment dispatch separately
+when enabled and preserve its run row when dispatch is disabled. This work
+is keyed by organization, transition, and the original run ID and is
+consumed only by capable workers (ADR 0013 A1). An assessment recovery
+sweep selects eligible pending runs for capable workers using the normal
+recovery schedule, considering only live assessment dispatch for that run.
+It resumes work from before disablement or upgrade without creating another
+run row. The assessment guard fences duplicate dispatch and preserves
+normal eligibility checks. While no capable worker is available, assessment
+dispatch is parked without charging an attempt or refreshing ordinary jobs.
+
+
 ### 3. Lock order for moves, bulk moves, intake and stage changes (A3)
 
 One order of explicit locks, outermost first: **candidate row, application row, job row, stage row, scorecard row.** Rows of the same kind are locked in ascending ID order. No statement takes an explicit lock that is earlier in this order after it holds a later one. **Nothing may lock a candidate or an application while it holds the job row.** Intake and the stage writers take the job row before the stage row, as the table shows. A move or a submission never takes the job row explicitly. It holds only the **implicit `FOR KEY SHARE`** that every insert of an application, a transition, a run or a scorecard row takes on the job row through its foreign key, after its stage lock. That lock conflicts with nothing but `FOR UPDATE` on the job row, and the only statement that takes it is the job workflow, which takes nothing else (last row of the table). So the implicit lock can make a move wait, and never closes a cycle.

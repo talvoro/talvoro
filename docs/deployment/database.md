@@ -127,13 +127,14 @@ write each follow this order.
 
 The production layout adds two non-login schema owners and an operator login
 to the application owner and runtime login above.
-Select the assessment layout explicitly for the target database in the
-deployment's migration configuration. Record the selected layout and expected
-roles in a database-local installation record that only the provisioning
-identity can change and runtime identities can read. The supported layouts are
-tenant schema only and protected roles. This choice is independent of
-`ASSESSMENT_RUNNER_ENABLED`, so disabling a provisioned deployment keeps the
-protected layout and its privilege checks.
+Select the layout in the deployment procedure. For a tenant-schema-only
+installation, run `ats-api migrate` without provisioning protected roles.
+For a protected installation, bootstrap the target database, run
+`ats-api migrate` to install the shared tenant schema, then run the S2
+installer `ats-api provision-assessment` with the same migration connection.
+The bootstrap records the protected layout and exact role bindings in the
+target database. The installer and enabled startup read this record. The layout
+does not depend on `ASSESSMENT_RUNNER_ENABLED`.
 
 PostgreSQL role names are cluster-wide. Use distinct role names for every
 independently administered installation sharing a cluster, including the
@@ -142,8 +143,8 @@ within each database. Run the one-time bootstrap as the database administrator
 connected to the target database. Set the following `psql` variables to that
 installation's role names using `--set=name=value` and run the bootstrap with
 `--set=ON_ERROR_STOP=1`. The SQL interpolates the role names as quoted identifiers.
-For a deployment with distinct API and worker logins, repeat the runtime grants,
-revokes, and checks for each login. Provision the operator credential outside
+For distinct API and worker logins, repeat the runtime grants and revokes for
+each login and include each in the recorded runtime role array. Provision the operator credential outside
 this script.
 
 ```text
@@ -188,6 +189,28 @@ REVOKE :"registry_owner", :"gate_owner",
     :"operator_role", :"migration_role" FROM :"runtime_role";
 REVOKE :"registry_owner", :"gate_owner",
     :"migration_role" FROM :"operator_role";
+
+CREATE SCHEMA assessment_installation AUTHORIZATION :"migration_role";
+SET LOCAL ROLE :"migration_role";
+CREATE TABLE assessment_installation.binding (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    layout text NOT NULL CHECK (layout = 'protected_roles'),
+    migration_role name NOT NULL,
+    registry_owner name NOT NULL,
+    gate_owner name NOT NULL,
+    operator_role name NOT NULL,
+    runtime_roles name[] NOT NULL CHECK (cardinality(runtime_roles) > 0)
+);
+INSERT INTO assessment_installation.binding
+VALUES (true, 'protected_roles', :'migration_role', :'registry_owner',
+        :'gate_owner', :'operator_role', ARRAY[:'runtime_role'::name]);
+REVOKE ALL ON SCHEMA assessment_installation
+    FROM PUBLIC, :"runtime_role", :"operator_role";
+REVOKE ALL ON TABLE assessment_installation.binding
+    FROM PUBLIC, :"runtime_role", :"operator_role";
+GRANT USAGE ON SCHEMA assessment_installation TO :"runtime_role";
+GRANT SELECT ON TABLE assessment_installation.binding TO :"runtime_role";
+SET LOCAL ROLE NONE;
 COMMIT;
 ```
 
@@ -200,12 +223,27 @@ The database administrator and the explicitly authorized migration login are the
 provisioning identities. The operator is the only serving login that can rotate
 the registry or transition the gate.
 
-The S2 migration installs the protected objects using `SET LOCAL ROLE` to
-create each object as its schema owner. Use fixed, schema-qualified, narrowly
+Run `ats-api provision-assessment` as the recorded migration login, with
+`DATABASE_URL` pointing at the bootstrapped database. The installer takes a
+database-local transaction lock, reads the singleton from the fixed
+`assessment_installation.binding` table, and verifies the table and schema
+ownership and effective privileges. It verifies that each recorded role
+exists, the roles are distinct, the migration identity matches
+`session_user`, and the schema owners match the record. Missing or
+inconsistent bindings fail before it changes any protected objects. Use
+fixed SQL for object names and PostgreSQL `format('%I', role_name)` for
+validated role identifiers in DDL that needs them. Embedded SQLx
+migrations do not expand `psql` variables. The following SQL illustrates
+the grants the installer applies using the recorded bindings. It is
+not a separate operator step. Run all protected object creation, ACL
+reconciliation, and validation in the installer transaction, using
+`SET LOCAL ROLE` to create each object as its schema owner. Repeat this
+step for upgrades while the fleet is paused. The installer reconciles
+the existing layout without resetting the signing registry or the gate. Use fixed, schema-qualified, narrowly
 scoped `SECURITY DEFINER` routines with `SET search_path = pg_catalog, pg_temp`.
 The routines qualify every application object they reference. They accept
 typed values and do no caller-controlled SQL. Apply the ACLs below inside
-the same migration transaction, while acting as the respective schema owner.
+the same installer transaction, while acting as the respective schema owner.
 The routine identities below are the deployment contract for S2.
 
 ```sql
@@ -247,9 +285,12 @@ transition takes the expected state, expected revision, incident identifier,
 and requested transition. The core operation is the supported operator entry
 point. The database routine enforces the boundary for every invocation. It
 rejects isolation other than READ COMMITTED, acquires the exclusive fence in
-a separate statement before reading current state, then uses a fresh statement
-for the reopening check. Use a `VOLATILE` routine and keep the fence until the
-transaction ends. To perform the reopening check, the migration grants the
+a separate statement before reading current state, then checks the expected state, revision, and incident under the fence.
+A matching planned abort may reopen start admission with active attempts.
+It rejects an emergency incident. Emergency reopen requires the matching
+emergency state and a fresh cross-organization check that there are no
+started attempts. Use a `VOLATILE` routine and keep the fence until the
+transaction ends. To perform the emergency reopening check, the installer grants the
 gate owner only `USAGE` on `public` and `SELECT (status)` on the assessment submissions
 table. The transition establishes and verifies system scope internally for
 that fixed check and restores the caller's scope when the routine exits.
@@ -258,9 +299,9 @@ started attempt exists. The operator has no direct privilege on the
 submissions table. A direct call that cannot establish the required isolation,
 scope, or visibility leaves the gate state, incident, and revision unchanged.
 
-The migration checks owners, role attributes, protected schema and object
+The installer checks owners, role attributes, protected schema and object
 privileges, and the exact executable signatures before commit in
-protected-roles mode. Missing or inconsistent provisioning fails the migration.
+protected-roles mode. Missing or inconsistent provisioning fails the installer.
 Check relation and column grants, default privileges, role membership and
 grants reachable through `SET ROLE`, in addition to direct privileges.
 The live startup check uses the same expected layout with the actual
@@ -272,15 +313,14 @@ revoke and grant sequence in migrations that add or replace protected routines.
 The application owner, migration login, API login, and worker login can share
 one non-superuser role with no `BYPASSRLS`. Leave the runner disabled and
 leave the two protected owners and the operator unprovisioned in this
-topology. Select tenant-schema-only mode for this database. The migration
-still installs the tenant-scoped assessment schema and forced row-level
-security. It skips protected-object installation in this mode and refuses an
-unexpected protected schema or a conflicting layout recorded in the current
-database. Role names created for other databases do not select a layout.
+topology. Run the normal tenant-schema migration for this database. It installs
+the assessment tables and forced row-level security. Do not run the protected
+installer. A tenant-schema-only fixture verifies that the local binding and
+protected schemas are absent. Role names created for other databases do not select a layout.
 To upgrade a single-role installation, first create distinct migration and
-runtime logins using the production layout. Run the bootstrap and the S2
-protected-object installer as an explicit deployment step using the same
-transactional SQL and verification as the fresh installation. Keep this
+runtime logins using the production layout. While the fleet is paused, run the same bootstrap, tenant-schema migration,
+and `ats-api provision-assessment` command used for a fresh protected
+installation. Keep this
 installer independently callable so an already recorded tenant-schema
 migration never has to be replayed. Initialize the signing singleton using
 the operator's rotation routine with expected generation zero, the first key
@@ -299,10 +339,14 @@ and default and existing object grants. Exercise direct operator calls at
 REPEATABLE READ and SERIALIZABLE and verify that neither changes the gate.
 Under READ COMMITTED, verify that a caller waiting on the fence observes a
 committed started submission in a different organization, cannot reopen with
-it present, and can reopen after cancellation commits. Check that the routine
-restores the caller's original scope. On one PostgreSQL cluster, provision an
+it present, and can reopen after cancellation commits. Directly abort a
+matching planned drain with an active untimed attempt and confirm its status
+and deadline are preserved. Verify stale or wrong-incident requests cannot
+change either gate. Check that the routine restores the caller's original scope. On one PostgreSQL cluster, provision an
 enabled installation, migrate a separate tenant-schema-only database, and
-provision another enabled database with distinct roles. Verify that the two
+provision another enabled database with distinct roles. Use the documented
+bootstrap, `ats-api migrate`, and `ats-api provision-assessment` entry points
+in each protected database, then verify that the two
 protected layouts use their own roles, that neither installation's roles
 have privileges on the other's protected objects, and that enabled startup
 refuses missing or partial local provisioning.
