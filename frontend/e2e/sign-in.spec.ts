@@ -342,7 +342,13 @@ test.describe("Sign-in and sign-out", () => {
     const checksBefore = sessionChecks();
     // The guard revalidates the cached session in the background. The first candidates page
     // request can already be in flight, and the API rejects it with 401 too.
-    const listErrors = () => monitor.errorResponses.filter(({ url, status }) => url === listUrl && status === 401);
+    const expiredListResponses: Response[] = [];
+    const recordListResponse = (response: Response) => {
+      if (/\/v1\/business-units\/[^/]+\/candidates\/?$/.test(new URL(response.url()).pathname)) {
+        expiredListResponses.push(response);
+      }
+    };
+    page.on("response", recordListResponse);
     monitor.expectErrorResponse({ url: listUrl, status: 401 });
     const expiredSession = page.waitForResponse(isSessionCheck);
     await page.getByTestId("nav-candidates").click();
@@ -353,8 +359,15 @@ test.describe("Sign-in and sign-out", () => {
     // Once, without a loop: one session check got the `401`; the sign-in page asks nothing more.
     await monitor.idle();
     expect(sessionChecks() - checksBefore).toBe(1);
-    const expiredListErrors = listErrors();
-    expect(expiredListErrors.length).toBeLessThanOrEqual(1);
+    page.off("response", recordListResponse);
+    expect(expiredListResponses.length).toBeLessThanOrEqual(1);
+    for (const response of expiredListResponses) {
+      expect(response.request().method()).toBe("GET");
+      expect(response.url()).toBe(listUrl);
+      expect(response.status()).toBe(401);
+      expect(await response.headerValue("content-type")).toBe("application/problem+json");
+      expect(await response.json()).toMatchObject({ type: "urn:talvoro:problem:unauthenticated" });
+    }
     expect(signInLocation(page)).toEqual({ pathname: "/auth/sign-in", redirect: "/candidates" });
 
     // Signing in again returns to that page and the same list request succeeds.
@@ -369,7 +382,8 @@ test.describe("Sign-in and sign-out", () => {
     await app.expectGlobalCriteria("nav.candidates", {
       apiRequests: [monitor.signInUrl(), ...jobsListRequests(monitor), ...candidatesListRequests(monitor)],
     });
-    expect(listErrors()).toEqual(expiredListErrors);
+    const listErrors = monitor.errorResponses.filter(({ url, status }) => url === listUrl && status === 401);
+    expect(listErrors).toHaveLength(expiredListResponses.length);
   });
 
   test("when the API cannot answer the session check, an app page shows a retry, never its content", async ({
