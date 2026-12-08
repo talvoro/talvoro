@@ -383,3 +383,4 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Import purge**: clearing stored source and row data and queuing permanent file deletion after access has been revoked. Non-PII history remains.
 
 - **Source reconciliation (import)**: the source custodian verifies that an exact export reflects completed erasures before an authorized user approves it for upload. An approval binds the file to the unit and its current erasure checkpoint.
+- **Replay evidence (import)**: eligible, retained source and row-outcome evidence that preserves specified refusals when the same unit imports the same bytes with the same effective mapping. Its eligibility ends at routine expiry or revocation.
