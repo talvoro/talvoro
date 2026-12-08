@@ -87,7 +87,7 @@ GRANT SELECT, INSERT ON privacy_consents, audit_logs, ai_scoring_audit_logs TO t
 The migration login owns the Underway schema, tables, migration ledger, and
 queue routines. In the protected layout, the installer provisions fixed queue
 operations for registration, enqueue, scheduling, claim, lease renewal,
-completion, failure, and deferral. Grant each serving identity execution only
+completion, failure, deferral, and recovery eligibility. Grant each serving identity execution only
 for the operations it uses. A separate producer gets only its registration
 and enqueue operations. Worker identities get the operations they use to
 schedule and process jobs. A combined process gets the union. Keep the
@@ -138,13 +138,21 @@ fewer recorded attempts than the task policy permits. Reclaim checks the
 same queue, due time, and attempt budget, and requires a running task with
 a current active attempt whose lease has expired at the post-lock database
 time. It closes that attempt and installs the replacement lease atomically.
-The recovery sweep uses these same state, due-time and budget rules to
-distinguish a scheduled future dispatch from one eligible now. An exhausted
-expired dispatch does not count as live. Keep SQL fixed, qualify objects,
+The recovery sweep uses a fixed queue routine that takes the expected queue,
+organization, and typed work identity. It checks the login's eligibility-read
+binding and matches the authorized queue and scoped work identity in its query.
+It returns only whether the matching dispatch is live, scheduled for later,
+or eligible for recovery under the same state, due-time, and budget rules.
+An exhausted expired dispatch does not count as live. Give this operation
+only to recovery sweep identities for their bound queues. An assessment
+sweep also requires assessment capability. The routine returns no payload,
+attempt details, or result data. Keep SQL fixed, qualify objects,
 and use a fixed trusted search path in any owner-executed routine. Install
 routines and restrictive grants in the same transaction. Serving identities
-have no direct queue-table write privileges, including through alternate roles
-or column grants. Grant routine execution explicitly and keep task cleanup
+have no direct read or write privileges on protected queue data. Reconcile
+relation and column grants, including grants on views or other readable
+projections, through direct, inherited, assumable, and PUBLIC access.
+Remove legacy access before serving traffic. Grant routine execution explicitly and keep task cleanup
 and schedule removal with a separate maintenance identity. Recheck effective
 privileges, including inherited and default grants, whenever the queue schema
 or runtime role bindings change.
@@ -182,8 +190,10 @@ for the read. Only runtime identities recorded as delivery workers also receive
 the two fixed fleet admission routines below. Require equivalent post-acquisition visibility for any other locking
 design. Apply the same visibility rule to operator transitions under the exclusive
 fence. If a fresh read cannot be established, keep the operation paused. Runtime
-identities have no direct access to gate tables or transition routines. Grant transition execution only to the deployment
-maintenance role. Install gate routines and their restrictive grants together.
+identities have no direct access to gate tables or transition routines.
+Grant the operator the transition, configuration, rotation, and recovery
+routines below. Grant confirmation only to the isolated release service.
+Install gate routines and their restrictive grants together.
 Runner writes and scoring transactions acquire the maintenance fence and read the
 gate before taking cutoff admission or tenant row locks. They hold the fence
 through commit or rollback. The receipt and finalization transactions of a late
@@ -192,7 +202,7 @@ write each follow this order.
 #### Provision the protected roles
 
 The production layout adds two non-login schema owners, an operator login,
-and a separate validator login to the application owner and runtime login above.
+a separate validator login, and a dedicated release login to the application owner and runtime login above.
 Select the layout in the deployment procedure. For a tenant-schema-only
 installation, run `ats-api migrate` without provisioning protected roles.
 For a protected installation, bootstrap the target database, run
@@ -212,14 +222,18 @@ installation's role names using `--set=name=value` and run the bootstrap with
 For distinct API and worker logins, repeat the runtime grants and revokes for
 each login and include each in the recorded runtime role array. Record the
 subset that runs invitation delivery as delivery worker roles. This example
-uses one combined API and worker login. Provision the operator and validator credentials separately outside this
-script. Give only the deployment validator service the validator credential.
+uses one combined API and worker login. Provision the operator, validator, and release credentials separately
+outside this script. Give the validator and release credentials only to
+their respective services. Restrict database authentication for the release
+login to the release service identity and network path. Installers must
+verify this boundary before the protected deployment is eligible for release.
 
 ```text
 registry_owner   talvoro_assessment_registry_owner
 gate_owner       talvoro_assessment_gate_owner
 operator_role    talvoro_assessment_operator
 validator_role   talvoro_assessment_validator
+release_role     talvoro_assessment_release
 migration_role   talvoro_owner
 runtime_role     talvoro_api
 ```
@@ -240,13 +254,17 @@ CREATE ROLE :"operator_role" LOGIN NOINHERIT
 CREATE ROLE :"validator_role" LOGIN NOINHERIT
     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
 
+CREATE ROLE :"release_role" LOGIN NOINHERIT
+    NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+ALTER ROLE :"release_role" IN DATABASE :"DBNAME" SET transaction_timeout = '5s';
+
 CREATE SCHEMA assessment_registry AUTHORIZATION :"registry_owner";
 CREATE SCHEMA assessment_gate AUTHORIZATION :"gate_owner";
 REVOKE ALL ON SCHEMA assessment_registry, assessment_gate
-    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role", :"release_role";
 GRANT USAGE ON SCHEMA assessment_registry, assessment_gate
     TO :"runtime_role", :"operator_role";
-GRANT USAGE ON SCHEMA assessment_gate TO :"validator_role";
+GRANT USAGE ON SCHEMA assessment_gate TO :"validator_role", :"release_role";
 GRANT USAGE ON SCHEMA assessment_registry TO :"gate_owner";
 
 -- New routines otherwise grant EXECUTE to PUBLIC. Revoke the global defaults
@@ -265,6 +283,9 @@ REVOKE :"registry_owner", :"gate_owner", :"validator_role",
     :"migration_role" FROM :"operator_role";
 REVOKE :"registry_owner", :"gate_owner", :"operator_role",
     :"migration_role" FROM :"validator_role";
+REVOKE :"release_role" FROM :"runtime_role", :"operator_role", :"validator_role";
+REVOKE :"registry_owner", :"gate_owner", :"operator_role", :"validator_role",
+    :"migration_role", :"runtime_role" FROM :"release_role";
 
 CREATE SCHEMA assessment_installation AUTHORIZATION :"migration_role";
 SET LOCAL ROLE :"migration_role";
@@ -276,18 +297,19 @@ CREATE TABLE assessment_installation.binding (
     gate_owner name NOT NULL,
     operator_role name NOT NULL,
     validator_role name NOT NULL,
+    release_role name NOT NULL,
     runtime_roles name[] NOT NULL CHECK (cardinality(runtime_roles) > 0),
     delivery_worker_roles name[] NOT NULL
         CHECK (delivery_worker_roles <@ runtime_roles)
 );
 INSERT INTO assessment_installation.binding
 VALUES (true, 'protected_roles', :'migration_role', :'registry_owner',
-        :'gate_owner', :'operator_role', :'validator_role',
+        :'gate_owner', :'operator_role', :'validator_role', :'release_role',
         ARRAY[:'runtime_role'::name], ARRAY[:'runtime_role'::name]);
 REVOKE ALL ON SCHEMA assessment_installation
-    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role", :"release_role";
 REVOKE ALL ON TABLE assessment_installation.binding
-    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role", :"release_role";
 GRANT USAGE ON SCHEMA assessment_installation TO :"runtime_role";
 GRANT SELECT ON TABLE assessment_installation.binding TO :"runtime_role";
 SET LOCAL ROLE NONE;
@@ -298,10 +320,13 @@ On an existing deployment, reconcile the same ownership, membership, and
 default-privilege state before applying the assessment migration. Remove any
 broad default grants for these creators, both database-wide and in the protected
 schemas. Check effective access through intermediate roles as well. Runtime, operator, and validator may not assume the migration login or
-either schema owner. Verify that neither deployment login can assume the
-other, including through intermediate roles.
+either schema owner. Verify the operator, validator, and release identities cannot inherit or
+assume one another, including through intermediate roles. Verify that the
+release login has no alternate path to additional protected privileges and
+that serving identities cannot inherit or assume it.
 The database administrator and the explicitly authorized migration login are the
-provisioning identities. The operator alone can request signing rotation or a gate transition.
+provisioning identities. The operator alone can request signing rotation or stage a gate release.
+The release service can confirm only an eligible staged release.
 
 Run `ats-api provision-assessment` as the recorded migration login, with
 `DATABASE_URL` pointing at the bootstrapped database. The installer takes a
@@ -331,11 +356,11 @@ The routine identities below are the deployment contract for S2.
 ```sql
 SET LOCAL ROLE :"registry_owner";
 REVOKE ALL ON ALL TABLES IN SCHEMA assessment_registry
-    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role", :"release_role";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA assessment_registry
-    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role", :"release_role";
 REVOKE ALL ON ALL ROUTINES IN SCHEMA assessment_registry
-    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role", :"release_role";
 GRANT EXECUTE ON FUNCTION assessment_registry.lock_and_read()
     TO :"runtime_role", :"gate_owner";
 GRANT EXECUTE ON FUNCTION assessment_registry.rotate(bigint, bytea, text)
@@ -343,11 +368,11 @@ GRANT EXECUTE ON FUNCTION assessment_registry.rotate(bigint, bytea, text)
 
 SET LOCAL ROLE :"gate_owner";
 REVOKE ALL ON ALL TABLES IN SCHEMA assessment_gate
-    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role", :"release_role";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA assessment_gate
-    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role", :"release_role";
 REVOKE ALL ON ALL ROUTINES IN SCHEMA assessment_gate
-    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role";
+    FROM PUBLIC, :"runtime_role", :"operator_role", :"validator_role", :"release_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.lock_and_read()
     TO :"runtime_role", :"operator_role";
 -- In this example the runtime login also runs invitation delivery.
@@ -369,8 +394,10 @@ GRANT EXECUTE ON FUNCTION assessment_gate.configure_deployment(bigint, uuid, big
     TO :"operator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.rotate_signing(bigint, uuid, bigint, bigint, bytea, text)
     TO :"operator_role";
-GRANT EXECUTE ON FUNCTION assessment_gate.confirm_release(bigint, uuid, uuid)
+GRANT EXECUTE ON FUNCTION assessment_gate.read_release_state()
     TO :"operator_role";
+GRANT EXECUTE ON FUNCTION assessment_gate.confirm_release(bigint, uuid, uuid)
+    TO :"release_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.begin_validation(bigint, uuid)
     TO :"validator_role";
 GRANT EXECUTE ON FUNCTION assessment_gate.finish_validation(bigint, uuid, uuid, boolean)
@@ -568,8 +595,9 @@ Missing, failed, timed-out, or unverifiable checks cannot produce a successful
 result. Completion holds the same fence, requires unchanged bindings and a
 stable configuration, and records the result at most once per run. The gate
 owner stores that result in the protected gate schema. Only the validator
-can begin or finish validation. Only the operator can transition the gate.
-Neither can directly read or write the validation table.
+can begin or finish validation. Only the operator can stage a release.
+The validator, operator, and release login have no direct access to the
+validation table.
 
 First installation release, planned resume, and emergency reopen first stage
 a release under the exclusive gate fence. Compare the successful validation result with the
@@ -580,32 +608,53 @@ pending release, stamps it with the database's current top-level transaction
 ID, and reserves that result in the same write while admission stays closed.
 Rollback leaves the gate unchanged.
 
-In a fresh connection, the operator runs `confirm_release` as a single
-autocommit statement with the gate revision, incident, and validation run ID.
-Provision [PostgreSQL 17's `transaction_timeout`](https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-TRANSACTION-TIMEOUT) at five seconds for the
-operator login in this database, before the confirmation transaction starts.
-Validate that the connection and the routine observe a nonzero timeout no
-greater than five seconds. Require `max_prepared_transactions = 0` on the protected database server and
-verify that setting at provisioning and startup. Staging, validation, and
-confirmation use separate transactions. The controller never waits on
-external work between confirmation and commit. It takes the same fence and
-freshly reads the pending release. It refuses if the staging transaction ID
+The deployment controller requests confirmation through an authenticated
+release service entry point that accepts only the expected gate revision,
+incident, and validation run ID. That service owns the exclusive database
+credential and opens a fresh, unshared connection for each request. It
+executes only the fixed, parameterized `confirm_release` statement, with
+implicit transaction completion included in that request. The operator and
+other callers cannot pass SQL, change connection settings, manage the
+transaction, or connect with the release credential. The release service
+is part of the privileged deployment boundary and has no public ingress.
+
+Configure [PostgreSQL 17's `transaction_timeout`](https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-TRANSACTION-TIMEOUT)
+at five seconds for that login in the target database before the
+confirmation transaction starts. Verify the effective setting on the
+release connection and require the routine to observe a nonzero limit no
+greater than five seconds. Require `max_prepared_transactions = 0` on the
+protected database server and verify it at provisioning and startup.
+Staging, validation, and confirmation use separate transactions. The
+confirmation routine requires the recorded release login as
+`session_user`, takes the same fence, and freshly reads the pending release. It refuses if the staging transaction ID
 is missing or equals its current top-level ID, including under a savepoint.
 A matching pending row read from another transaction under READ COMMITTED
 establishes that staging committed. Check database time after that read and
 require it to be strictly before the original 60-second deadline. Recheck
 the configuration phase, revisions, and signing generation while fenced.
 Require the specified run to remain the current successful validation and
-to be reserved by this pending release. Completion consumes the evidence and opens the
-gate atomically. This second transaction records that the first committed
+to be reserved by this pending release. Completion consumes the evidence, records the committed release identity
+and its incident, staging and open gate revisions, deployment revision,
+and signing generation, and opens the gate atomically. This second transaction records that the first committed
 and was observed within the window. The deadline bounds that observation.
 A timely observation authorizes only this bounded transaction to open
 admission when it commits. A confirmation that times out before committing
-rolls back, and the controller requires a fresh validation and staging before
-retrying. For uncertain commit outcomes, keep ingress and consumers paused
-until the controller reads back the committed outcome and verifies the deployed
-fleet and bindings still match. A changed or unverifiable deployment needs a
-new closed revision and fresh validation before traffic resumes. Configuration
+rolls back. The controller dispatches confirmation once per staging.
+After restart, timeout, or any uncertain outcome, keep ingress and consumers
+paused while the operator reads `read_release_state()`. This fixed read-only
+routine takes the shared gate fence and reads fresh committed state. It
+returns the gate state, incident and transition revision, configuration phase
+and revision, the current signing generation, and the pending or last
+committed release identity and its bindings. Read the registry under its
+shared lock after the gate fence. Return no tenant rows, credentials, or
+probe details. Resume only when the current open revision matches the exact
+committed release and the deployed fleet and bindings still match. If the
+gate is closed, begin fresh validation before staging again, even if the
+previous staging still appears fresh. Starting validation under the exclusive
+fence invalidates the old pending release. If a confirmation wins the fence
+and commits first, reconcile that committed release before proceeding. An
+open state with a changed or unverifiable deployment requires a new closed
+revision and fresh validation before traffic resumes. Configuration
 cannot change under the exclusive fence during confirmation. Admission starts
 only after completion commits. Keep ingress and scoring fenced on a pending release, including
 after process restart. If observation is late or bindings have changed,
@@ -617,8 +666,8 @@ gate owner only `USAGE` on `public` and `SELECT (status)` on the assessment subm
 table. The transition establishes and verifies system scope internally for
 that fixed check and restores the caller's scope when the routine exits.
 The check runs with forced row-level security and exposes only whether a
-started attempt exists. Neither deployment login has direct privilege on the
-submissions table. A direct call that cannot establish the required isolation,
+started attempt exists. The operator, validator, and release logins have no direct privilege on
+the submissions table. A direct call that cannot establish the required isolation,
 scope, or visibility leaves the gate state, incident, and revision unchanged.
 
 The installer checks owners, role attributes, protected schema and object
@@ -638,7 +687,8 @@ prevents startup in either mode. Never select a layout by a failed lookup.
 Protected mode uses the restricted Underway operations for registration,
 enqueue, scheduling, and ordinary processing, including on API and worker
 startup with the runner off. Verify effective privileges for those operations
-and reject any direct queue write privilege. Single-role mode uses the
+and reject any effective direct read or write privilege on protected queue
+data. Single-role mode uses the
 existing Underway adapter and verifies the local tenant schema and the
 effective queue access required by that adapter. It requires no protected
 routines. A failed check leaves the service paused. Repeat the
@@ -648,7 +698,7 @@ revoke and grant sequence in migrations that add or replace protected routines.
 
 The application owner, migration login, API login, and worker login can share
 one non-superuser role with no `BYPASSRLS`. Leave the runner disabled and
-leave the two protected owners and both deployment logins unprovisioned in this
+leave the protected owners and deployment logins unprovisioned in this
 topology. Run the normal tenant-schema migration for this database. It installs
 the assessment tables and forced row-level security. Do not run the protected
 installer. A tenant-schema-only fixture verifies that the local binding and
@@ -683,8 +733,8 @@ assume the migration login or any protected owner.
 For a split-role source, retain the migration login and verify the ownership
 checks above. Fence or disable the old serving credentials, drain the old
 sessions, and verify the legacy fleet cannot reconnect using them. Retain a
-serving role only after old credentials are fenced, its direct queue write
-privileges are revoked, and it can connect only from the replacement fleet.
+serving role only after old credentials are fenced, its direct queue read
+and write privileges are revoked, and it can connect only from the replacement fleet.
 
 For either source layout, verify that no legacy process or session can
 write to the queue. Reconcile any remaining running tasks with the
@@ -712,10 +762,11 @@ the fleet is paused. It preserves the existing incident and signing state.
 Rotate from generation zero only if signing is still uninitialized. Otherwise
 verify the committed fingerprint and origin against the intended configuration.
 Read the phase and revision before marking the installation stable or
-retrying validation and staging. Reuse a pending release only when its
-committed bindings and current validation still match and are fresh. If
-confirmation already committed, verify that exact release and the current
-deployment before lifting maintenance. Enable public runner traffic and
+retrying validation and staging. Recover first release using
+`read_release_state()` and the same rules as a planned resume or emergency
+reopen. A pending release left across restart requires fresh validation
+and staging. If confirmation already committed, verify that exact release
+and the current deployment before lifting maintenance. Enable public runner traffic and
 scoring only after this first protected release has committed.
 
 Single-role CI verifies forced row-level security, cross-tenant denial, normal
@@ -734,8 +785,11 @@ each cutover completes. In each source layout reconcile
 an abandoned in-flight ordinary attempt with retries remaining and one
 with its budget exhausted. Verify their history and retry times or terminal
 outcomes, and that the fenced legacy worker and scheduler cannot write.
-Verify the protected serving login has no effective direct queue writes,
-including column-specific grants and role assumption. Verify that an existing task's input and retention stay fixed
+Verify the protected serving login has no effective direct queue reads or
+writes, including column-specific grants and role assumption. Verify startup
+and deployment validation reject a surviving legacy read grant. Verify a
+bound recovery sweep receives only eligibility for its queue and work
+identity, and a login without that binding is denied. Verify that an existing task's input and retention stay fixed
 through the queue routines. Verify that completion, renewal, failure, and
 deferral with an invalid, expired, or superseded lease leave the current
 task and its attempt unchanged, and that the current holder can complete
@@ -774,11 +828,17 @@ staging while fresh, then hold the maintenance fence on another connection.
 Begin confirmation before expiry, release the fence at the deadline or
 later, and verify that the fresh fenced read leaves admission closed.
 Verify confirmation admits only the same fenced revision after commit and
-that rollback keeps it closed. In a direct database fixture, hold a confirmation
-open after a timely observation through the five-second transaction timeout.
-Verify the session terminates, no open transition commits, and a fresh
-validation and staging are required. Verify the protected deployment rejects
-a missing or excessive timeout and enabled prepared transactions. Interrupt
+that rollback keeps it closed. With the production grants and release
+entry point, verify direct operator confirmation is denied and callers
+cannot control the release session or transaction. In the database fixture,
+hold the release statement after a timely observation through the five-second
+timeout. Verify termination and rollback. Restart the controller before it
+records the outcome and check through the operator recovery routine that
+fresh validation and staging are required even while the old pending row
+is fresh. Separately drop the response after confirmation commits. Verify
+the operator reads the exact committed release and its bindings and can
+resume only the matching deployment. Verify the protected deployment
+rejects a missing or excessive timeout and enabled prepared transactions. Interrupt
 cutover after bootstrap and after provisioning in each legacy layout. Verify
 that recovery preserves the binding, incident, queue history, and committed
 signing generation and leaves admission closed through first release staging.
@@ -851,10 +911,10 @@ single matrix for provisioning and effective-privilege checks. A separate
 API or ordinary worker gets both runtime lock-and-read signatures. A bound
 delivery worker gets those and the two marked delivery-worker signatures.
 The validator gets pending-registration lookup and activation, drain lookup
-and recording, and validation begin and finish. The operator gets the gate
-lock-and-read and its four transition, configuration, rotation and confirmation
-signatures. Only the gate owner gets the registry rotation signature through
-the grant shown above. A runtime login combines permissions only for its
+and recording, and validation begin and finish. The operator gets the gate lock-and-read, transition, configuration,
+rotation, and release recovery signatures. The release login gets only
+the confirmation signature in the protected schemas. Only the gate owner
+gets the registry rotation signature through the grant shown above. A runtime login combines permissions only for its
 recorded capabilities. Compare each login's full set, including required
 signatures, against the same matrix at startup and deployment validation. Verify schema usage, deny direct protected
 table access and object creation for those logins, and deny inheritance or

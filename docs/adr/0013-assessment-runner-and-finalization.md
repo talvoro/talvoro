@@ -212,13 +212,15 @@ original deadline for the matching incident, revisions, and signing
 generation. Confirmation requires the reserved validation to remain current
 and successful. Starting a new validation invalidates the earlier pending
 release in the same transaction. The deadline bounds the fenced confirmation
-observation. Run confirmation in one autocommit statement with the operator
-login's verified five-second PostgreSQL transaction limit and prepared
-transactions disabled. No work is admitted before commit. A timeout that
-rolls back requires a new validation and staging. An uncertain outcome or
-changed deployment keeps traffic paused under the recovery rules in the
-database runbook. Expired or invalidated
-pending releases require fresh validation. The separate deployment validator
+observation. Only the isolated release service can execute the fixed
+confirmation statement in its own database session. It uses the configured
+five-second PostgreSQL transaction limit and a server with prepared
+transactions disabled. No work is admitted before commit. The operator
+reads a fenced projection of the exact committed release before resuming
+after restart or an uncertain outcome. If admission remains closed, require
+new validation and staging, even if an earlier pending release is fresh.
+A changed or unverifiable deployment keeps traffic paused under the
+recovery rules in the database runbook. The separate deployment validator
 records the result, bound to the closed incident, transition revision, active
 signing generation, and stable deployment configuration revision checked.
 Each run completes once and expires from probe start. The database runbook

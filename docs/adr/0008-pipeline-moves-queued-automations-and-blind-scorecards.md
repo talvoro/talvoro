@@ -52,7 +52,10 @@ when enabled and preserve its run row when dispatch is disabled. This work
 is keyed by organization, transition, and the original run ID and is
 consumed only by capable workers (ADR 0013 A1). An assessment recovery
 sweep selects eligible pending runs for capable workers using the normal
-recovery schedule, considering only live assessment dispatch for that run.
+recovery schedule, considering only live assessment dispatch for that run. In the protected
+layout, each sweep uses the database guide's fixed eligibility operation for
+its own queue and scoped work identity. Serving logins have no direct read
+access to protected queue data.
 It resumes work from before disablement or upgrade without creating another
 run row. The assessment guard fences duplicate dispatch and preserves
 normal eligibility checks. While no capable worker is available, assessment
