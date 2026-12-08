@@ -12,10 +12,13 @@ use std::sync::Arc;
 use ats_core::ai::{Clock, PgUsageStore, SystemClock};
 use ats_core::privacy::erasure::Erasure;
 use ats_core::privacy::jobs::{
-    self as privacy_jobs, DEFAULT_RETENTION_SWEEP_SCHEDULE, DELETE_OBJECTS_JOB, DeleteObjectsJob,
+    self as privacy_jobs, DEFAULT_RETENTION_SWEEP_SCHEDULE, DELETE_DUE_OBJECTS_JOB,
+    DELETE_OBJECTS_JOB, DeleteDueObjectsJob, DeleteObjectsJob, ENQUEUE_DUE_DELETIONS_JOB,
+    ENQUEUE_DUE_DELETIONS_SCHEDULE, EnqueueDueDeletions, EnqueueDueDeletionsJob,
     RETENTION_SWEEP_JOB, RetentionSweep, RetentionSweepJob, SWEEP_ORGANIZATION_JOB,
     SweepOrganizationJob,
 };
+use ats_core::repo::object_deletions::DueClock;
 use ats_core::storage::ObjectStore;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -147,9 +150,11 @@ pub struct WorkerSettings {
     /// Decides what has expired, and when consent expiry, scheduled erasures, and retention are
     /// due.
     pub clock: Arc<dyn Clock>,
-    /// Where erased candidates' stored objects are deleted. `None` when storage is not
-    /// configured: then a queued deletion fails and is retried until it is.
+    /// Where erased candidates' and other queued stored objects are deleted. `None` when
+    /// storage is not configured: then a due deletion fails and is retried until it is.
     pub storage: Option<Arc<dyn ObjectStore>>,
+    /// Decides which scheduled object deletions are due: the database clock, except in tests.
+    pub deletions_due: DueClock,
     /// When [`RETENTION_SWEEP_JOB`] runs.
     pub retention_sweep: ZonedSchedule,
 }
@@ -159,16 +164,19 @@ impl std::fmt::Debug for WorkerSettings {
         f.debug_struct("WorkerSettings")
             .field("storage", &self.storage.is_some())
             .field("retention_sweep", &self.retention_sweep)
+            .field("deletions_due", &self.deletions_due)
             .finish_non_exhaustive()
     }
 }
 
 impl WorkerSettings {
-    /// The system clock, no object storage, and the default retention sweep schedule.
+    /// The system clock, no object storage, the default retention sweep schedule, and due
+    /// deletions on the database clock.
     pub fn new() -> Self {
         Self {
             clock: Arc::new(SystemClock),
             storage: None,
+            deletions_due: DueClock::Database,
             retention_sweep: retention_sweep_schedule(DEFAULT_RETENTION_SWEEP_SCHEDULE)
                 .expect("the default retention sweep schedule parses"),
         }
@@ -182,8 +190,8 @@ impl Default for WorkerSettings {
 }
 
 /// The connections the started jobs hold while idle: two notification listeners per job's
-/// worker (5 jobs), and an advisory lock and a listener per scheduler of a scheduled job (2).
-pub const IDLE_CONNECTIONS: u32 = 2 * 5 + 2 * 2;
+/// worker (7 jobs), and an advisory lock and a listener per scheduler of a scheduled job (3).
+pub const IDLE_CONNECTIONS: u32 = 2 * 7 + 2 * 3;
 
 /// The size of the workers' own pool: the idle connections, and as many again as the API's
 /// default pool for the tasks that run.
@@ -198,6 +206,8 @@ pub struct Workers {
     delete_objects: DeleteObjectsJob,
     sweep_organization: SweepOrganizationJob,
     retention_sweep: RetentionSweepJob,
+    delete_due_objects: DeleteDueObjectsJob,
+    enqueue_due_deletions: EnqueueDueDeletionsJob,
     handles: Vec<JobHandle>,
 }
 
@@ -212,6 +222,8 @@ impl std::fmt::Debug for Workers {
                     DELETE_OBJECTS_JOB,
                     SWEEP_ORGANIZATION_JOB,
                     RETENTION_SWEEP_JOB,
+                    DELETE_DUE_OBJECTS_JOB,
+                    ENQUEUE_DUE_DELETIONS_JOB,
                 ],
             )
             .field("running", &self.handles.len())
@@ -260,7 +272,25 @@ impl Workers {
             .schedule(&schedule, &PurgeRateWindows {})
             .await?;
         let delete_objects =
-            privacy_jobs::delete_objects_job(pool.clone(), settings.storage).await?;
+            privacy_jobs::delete_objects_job(pool.clone(), settings.storage.clone()).await?;
+        let delete_due_objects = privacy_jobs::delete_due_objects_job(
+            pool.clone(),
+            settings.storage,
+            settings.deletions_due.clone(),
+        )
+        .await?;
+        let enqueue_due_deletions = privacy_jobs::enqueue_due_deletions_job(
+            pool.clone(),
+            delete_due_objects.clone(),
+            settings.deletions_due,
+        )
+        .await?;
+        let every_five_minutes: ZonedSchedule = ENQUEUE_DUE_DELETIONS_SCHEDULE
+            .parse()
+            .map_err(|_| WorkerError::Schedule)?;
+        enqueue_due_deletions
+            .schedule(&every_five_minutes, &EnqueueDueDeletions {})
+            .await?;
         let sweep_organization = privacy_jobs::sweep_organization_job(
             Erasure::new(pool.clone()),
             settings.clock.clone(),
@@ -278,6 +308,8 @@ impl Workers {
             delete_objects.start(),
             sweep_organization.start(),
             retention_sweep.start(),
+            delete_due_objects.start(),
+            enqueue_due_deletions.start(),
         ];
         Ok(Self {
             pool: workers_pool,
@@ -286,6 +318,8 @@ impl Workers {
             delete_objects,
             sweep_organization,
             retention_sweep,
+            delete_due_objects,
+            enqueue_due_deletions,
             handles,
         })
     }
@@ -313,6 +347,16 @@ impl Workers {
     /// The [`RETENTION_SWEEP_JOB`] job, for enqueueing a run outside its schedule.
     pub fn retention_sweep(&self) -> &RetentionSweepJob {
         &self.retention_sweep
+    }
+
+    /// The [`DELETE_DUE_OBJECTS_JOB`] job.
+    pub fn delete_due_objects(&self) -> &DeleteDueObjectsJob {
+        &self.delete_due_objects
+    }
+
+    /// The [`ENQUEUE_DUE_DELETIONS_JOB`] job, for enqueueing a run outside its schedule.
+    pub fn enqueue_due_deletions(&self) -> &EnqueueDueDeletionsJob {
+        &self.enqueue_due_deletions
     }
 
     /// Stops every worker. Each one finishes the tasks it is running (up to the task timeout),
