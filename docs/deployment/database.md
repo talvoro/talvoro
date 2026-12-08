@@ -112,7 +112,13 @@ logins and reconcile them in the same transaction as routine grants.
 For tenant work, enqueue checks organization authority before inserting a
 task. Resolve the organization from the authoritative business row named by
 the typed work identity and persist it with the task. Reject a missing row
-or an organization mismatch. A scoped producer or recovery login needs an
+or an organization mismatch. The routine constructs typed worker input from
+the same canonical organization and work identity it authorizes and
+persists. The producer provides no independently writable worker input.
+Any other supported arguments are typed and validated for that queue. The
+handler derives its tenant scope and business operation from canonical
+input. A task with inconsistent stored identity or input cannot dispatch.
+A scoped producer or recovery login needs an
 explicit enqueue binding for that organization and queue. Fleet-wide
 recovery requires a fleet binding for enqueue on that queue. When a
 producer serves several organizations, require proof of the authorized
@@ -792,9 +798,23 @@ wait for it to expire. Close each abandoned attempt once without resetting
 its budget. Make the task pending at the later of its original due time and
 the time permitted by the ordinary failure retry policy when another attempt
 is allowed. Apply the queue's terminal failure outcome when the budget is
-exhausted. Leave existing pending and delayed tasks intact. Start the protected consumers
-only after verifying that no legacy running task remains and the old fleet
-still cannot write.
+exhausted. Preserve existing pending and delayed tasks. Before enabling
+protected producers, consumers, or recovery sweeps, reconcile the
+identity of every legacy task that can still dispatch while legacy writers
+remain fenced. Decode the supported legacy input with the registered
+queue's typed decoder. Verify tenant identity against authoritative
+business data, or against the organization itself for organization-wide
+work. Under the task lock, persist the validated identity and derive
+the matching worker input. Preserve task IDs, schedules, retention,
+attempt history, and remaining budgets. Registered non-tenant queues use
+their own typed contract. Unknown queues, invalid input, and missing,
+ambiguous, or mismatched identities keep protected serving paused until
+the migration operator resolves the row and verification succeeds. An
+unresolved task cannot be claimed or treated as absent for recovery.
+After interruption, recheck committed reconciliations and continue under
+the legacy write fence. Release the protected fleet only after verifying
+all dispatchable tasks meet their queue contract, no legacy running task
+remains, and the old fleet still cannot write.
 
 Use the same bootstrap, `ats-api migrate`, and `ats-api provision-assessment`
 command as for a fresh protected installation. To resume after interruption,
@@ -828,7 +848,13 @@ each upgrade, verify that the retained owner can run migrations and grant
 the required column privilege, the migration ledger and tenant rows survive
 cutover, and the replacement runtime can perform tenant-scoped operations
 with forced row-level security. Confirm that an ordinary job queued before
-each cutover completes. In each source layout reconcile
+each cutover completes. In each source layout carry delayed tasks for
+two organizations in one tenant queue across cutover. Verify authorized
+eligibility recognizes each original delayed task and recovery creates
+no duplicate. At the due time claim those same tasks and verify that
+each runs only the authorized work in its own organization. Verify a
+legacy task with unresolved identity keeps protected serving paused.
+In each source layout reconcile
 an abandoned in-flight ordinary attempt with retries remaining and one
 with its budget exhausted. Verify their history and retry times or terminal
 outcomes, and that the fenced legacy worker and scheduler cannot write.
@@ -847,7 +873,10 @@ producer, verify that a trusted tenant operation commits business and queue
 state together, rolls both back together, and cannot enqueue for the other
 organization. Reject proof missing or bound to a different producer,
 organization, queue, work identity, or transaction. Verify each denial leaves
-both organizations' business and queue state unchanged. Verify that an
+both organizations' business and queue state unchanged. Verify independently
+supplied worker scope or work identity is rejected. Verify permitted enqueue
+and claim deliver exactly the authorized organization and typed work identity
+to the handler, and inconsistent stored input cannot dispatch. Verify that an
 existing task's input and retention stay fixed
 through the queue routines. Verify that completion, renewal, failure, and
 deferral with an invalid, expired, or superseded lease leave the current
@@ -907,8 +936,12 @@ the operator reads the exact committed release and its bindings and can
 resume only the matching deployment. Once the reservation commits, keep the
 original service request live while restarting the controller. Use barriers
 to force both exclusive-fence orders between confirmation and replacement
-validation. If confirmation commits first, recovery reconciles that exact
-release and keeps traffic paused until its bindings are verified. If
+validation. For confirmation first, pause the restarted controller after
+its fenced read returns closed and it chooses replacement validation for
+that revision. Let confirmation commit, then attempt replacement using
+the earlier revision. Verify refusal with the gate, release, and validation
+state unchanged. Require the controller to read and verify the exact
+winning release and its bindings before unpausing. If
 replacement validation commits first, the original request cannot open
 admission or modify the replacement state. Verify the protected deployment
 rejects a missing or excessive timeout and enabled prepared transactions. Interrupt
