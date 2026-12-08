@@ -440,11 +440,24 @@ reservation or capability mapping, or use the existing direct bootstrap
 writes in the protected layout. The single-role layout retains its
 existing bootstrap path.
 
-After a separate transaction can read the committed bootstrap and exact
-approved capability tuples and verify effective grants, activate the
-organization through a fixed administrator operation under the same fence.
-Activation rechecks that the validated scope and installed tuples still
-match before committing the active state. The protected API and workers
+After the bootstrap commits, the database administrator runs the
+installation grant reconciler for the approved reservation. Reconcile the
+schema usage and exact routine signatures from the deletion privilege
+matrix, using the union of active tuples and approved staged tuples for
+each affected login. Commit the grant changes atomically. A login
+receiving its first capability acquires the required grants at this step.
+Keep existing tenants' grants in place. A staged tuple may contribute to
+routine access, but the routines require an active tenant and a matching
+active tuple before doing tenant work.
+
+In a separate transaction, verify the committed bootstrap, exact staged
+tuples, and effective grants with the same privilege matrix. Activate the
+organization through the fixed administrator operation under the same
+tenant fence. Serialize grant reconciliation, capability changes, and
+activation on the installation's protected provisioning state. Activation
+rechecks the verified scope, installed tuples, and effective grants before
+committing the active state. A missing or mismatched grant keeps that
+tenant inactive. The protected API and workers
 admit traffic and claim work for that tenant only after activation
 commits. The deletion operations also require active state and the
 matching capability tuple. A failed or interrupted stage can be retried
@@ -1228,21 +1241,33 @@ release. Rollback of a policy bundle uses the same transition and a new
 revision.
 
 A successful deletion handoff also requires a durable admission and
-consumption on every database node eligible for failover. For deployments
-with failover targets, record an operation ID in a durable journal
-independent of the served database **before** a deletion-control transaction
-can make any changes. Cover admission, consumption, reconciliation,
-pending restrictions, eligibility writes, policy revision transitions, and
-onboarding writes that affect deletion authority. Bind the record to the
-installation, the active primary's writer epoch and timeline, the eligible
-target set, and the affected policy scope. Only the trusted transaction
-authority can register operations, and every guarded write must verify
-its matching registration. Keep the eligible target set fixed within a
-writer epoch. Change that set while both paths are fenced, after reconciling
-the old epoch and verifying continuity on the new targets. Write a protected
-marker with that operation ID
-in the same database transaction as its changes. Without definite journal
-registration or when its writer epoch is stale, refuse the transaction.
+consumption on every database node eligible for failover. Every protected
+installation, including a standalone database, uses a durable journal
+independent of the served database and its backup and restore lifecycle.
+Before any guarded writes, the trusted transaction authority obtains the
+database-assigned top-level transaction ID and registers the operation in
+the journal. Cover admission, consumption, reconciliation, pending
+restrictions, eligibility writes, policy revision transitions, and
+onboarding writes that affect deletion authority.
+
+The authenticated registration binds one operation ID to the installation,
+writer epoch, timeline, eligible target set, top-level transaction ID,
+authorized writer, policy scope, and digest of the canonical operation.
+For a fixed domain operation with multiple guarded writes, the digest covers
+the whole authorized operation and its scope. Each guarded path verifies
+the matching registration against its actual transaction and operation at
+the database boundary, before mutation. Compare the transaction ID against
+PostgreSQL's top-level ID even inside savepoints. Refuse missing, stale,
+mismatched, or reused registrations. A retry in a new transaction gets a
+new registration and must respect the disposition of the previous attempt.
+
+Write the protected marker with the operation ID and transaction binding
+in the same transaction as its effects. Enforce uniqueness on the operation
+ID and on the installation, writer epoch, timeline, and top-level transaction
+ID. No two independent operations may share a marker or a journal outcome.
+Keep the eligible target set fixed within a writer epoch. Change that set
+while both paths are fenced, after reconciling the old epoch and verifying
+continuity on the new targets.
 
 After commit, establish the outcome with the committed marker and record
 a WAL watermark at or after that commit. Before reporting a policy outcome
@@ -1251,8 +1276,10 @@ failover target has durably replayed that watermark and record the
 verified outcome in the journal. A rollback can retire a registration
 only with affirmative evidence of noncommit and that the transaction
 cannot later commit. Losing a response leaves the registration open until
-the outcome is verified. A standalone deployment uses local durable
-commits and has no automatic promotion target. See PostgreSQL 17's
+the outcome is verified. A standalone deployment records the same
+outcomes and local durable WAL watermarks in the independent journal.
+It has no replica replay requirement. See PostgreSQL 17's
+[transaction ID functions](https://www.postgresql.org/docs/17/functions-info.html#FUNCTIONS-PG-SNAPSHOT),
 [WAL configuration](https://www.postgresql.org/docs/17/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT)
 and [synchronous replication](https://www.postgresql.org/docs/17/warm-standby.html#SYNCHRONOUS-REPLICATION).
 
@@ -1273,6 +1300,19 @@ promotion or restore behind a verified watermark also keeps both paths
 fenced. Reconcile outstanding provider handoffs before resuming. Never
 treat a missing admission as permission to dispatch or relax a conflict,
 and never replay a consumed dispatch after failover.
+
+Apply the same closed recovery procedure before serving from a standalone
+restore. Before exposing the restored database, fence destructive storage
+access, queued provider sends, and conflicting policy writes outside the
+restored state. Start a new writer epoch with both paths closed. Compare
+the restored timeline and replay position with the independent journal.
+Prove the committed markers and their effects survived, using retained
+WAL and trusted history to recover any missing committed state. Reconcile
+every unresolved registration and provider handoff before reopening. A
+backup that predates any required state, missing journal or WAL, or an
+unprovable outcome keeps both paths closed across restart until independent
+evidence establishes continuity. Do not use the restored database's own
+health or a missing marker as proof that an operation never committed.
 
 A committed restriction that precedes admission prevents that request.
 A restriction pending behind one dispatch must be applied or reevaluated
