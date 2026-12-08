@@ -878,12 +878,21 @@ serving role only after old credentials are fenced, its direct queue read
 and write privileges are revoked, and it can connect only from the replacement fleet.
 
 For either source layout, fence legacy producers, schedulers, and new
-worker claims before allowing a drain. Only work already admitted before
-the fence may settle. If the installation cannot fence new claims separately,
-stop the legacy workers and reconcile any unfinished attempts under the
-migration identity. Verify the old fleet cannot claim, run, or retry pending
-work after the fence, and that no legacy process or session can write to
-the queue before reconciliation starts. Reconcile any remaining running tasks with the
+worker claims before allowing a drain. A pre-fence claim alone does not
+authorize a new provider call. Before any new deletion handoff during
+drain, require independent authority for the original dispatch and a
+current deletion decision for the same tenant and object. Where the
+legacy worker cannot enforce that boundary, fence its storage handoffs
+and stop it before permitting a drain. A claim fence or loss of database
+access alone does not stop a worker that already read its work. Require
+positive evidence that stopped workers cannot start another call, and
+reconcile calls already handed to the provider before resolving the
+affected obligations. Keep an uncertain provider outcome unresolved
+until authoritative reconciliation. If claims cannot be fenced separately,
+stop the legacy workers and reconcile unfinished attempts under the
+migration identity. Verify the old fleet cannot claim, run, or retry
+pending work after the fence, and that no legacy process or session can
+write to the queue before reconciliation starts. Reconcile any remaining running tasks with the
 migration identity while legacy workers remain fenced. Under
 task-before-attempt locks, verify the running task's dispatch authority and
 its heartbeat and attempt state against independent records before recovering
@@ -936,13 +945,29 @@ policy permits. If policy or authorization cannot be established, record
 the disposition without replacement and keep unresolved deletion obligations
 visible for domain recovery. Carry that disposition forward per
 organization, erasure request, and deletion obligation. In the protected
-layout, the scheduled recovery sweep must verify a committed, completed
-erasure request for the same organization and a matching pending obligation
-created by the authorized erasure. It must also enforce current deletion
-policy and any unresolved cutover restriction for that obligation. The
-consumer rechecks the same conditions before permanent deletion. Missing or
-ambiguous authority, or a policy restriction, leaves the obligation visible
-without dispatch or a storage call. Only a fresh authorized domain operation
+layout, the scheduled recovery sweep and consumer must verify independent
+authority for each pending intent. An erasure-linked intent requires a
+committed, completed erasure request for the same organization and a
+matching obligation created by that authorized erasure. An intent without
+a request requires the matching committed domain disposition that
+authorizes deletion of that tenant's exact object for the registered
+reason. The optional request link does not itself grant authority. Both
+paths enforce current deletion policy and unresolved cutover restrictions.
+
+The consumer must serialize its final eligibility decision and storage
+handoff with policy and domain changes that can revoke that authority.
+Use the same tenant-scoped serialization boundary for those changes and
+for the consumer's fresh authorization check through dispatch to the
+provider. Coordinate with the shared per-object deletion claim of ADR
+0004 §7 so both deletion paths apply the final check. A worker cannot
+release the boundary with a provider call still queued locally. A
+restriction committed first prevents dispatch. A restriction
+ordered after an already-dispatched call governs any subsequent attempt
+and cannot recall the call in progress. Use a bounded provider operation
+and keep an ambiguous result for reconciliation. Every retry requires a
+new authorization decision and a new handoff under the same boundary.
+Missing or ambiguous authority, or a policy restriction, leaves the
+obligation visible without dispatch or a storage call. Only a fresh authorized domain operation
 may clear an unresolved restriction as part of recording its new decision.
 Due time and backoff apply only after eligibility is established. A due
 deletion alone does not recreate an old dispatch or reset its retry budget.
@@ -1024,15 +1049,21 @@ dispatch, and verify that a separate currently authorized domain operation
 is the only path to a replacement. Cover both eligible and ineligible
 replacement, preserve the underlying deletion obligations, and verify that
 interruption and restart cannot duplicate replacement work or leave protected
-startup enabled before cutover commits. At the drain boundary, leave an
-unverified due dispatch pending while an independently authorized, already
-admitted attempt settles. Verify no new legacy claim and no provider call
-for the pending dispatch. After cutover, run the ordinary scheduled deletion
-sweep and consumer against a still-due ineligible obligation and an eligible
-obligation in the same organization. Verify the ineligible obligation
-remains visible without a storage call and the eligible one proceeds. Also
-exercise the consumer with an authorized dispatch whose obligation becomes
-ineligible before it runs.
+startup enabled before cutover commits. In each source layout, test the
+drain with an unverified dispatch both pending and already claimed but
+awaiting storage handoff. Verify the fence prevents new claims and the
+worker cannot begin a storage call for either dispatch. Exercise
+reconciliation of a call already handed off and of an uncertain result
+before resolving the affected obligations. After cutover, run the ordinary
+scheduled deletion sweep and consumer for an eligible erasure-linked
+intent, an eligible request-less domain intent carried across the upgrade,
+and a still-due ineligible intent in the same organization. Verify the two
+eligible intents complete and the ineligible one remains visible without a
+storage call. Verify a policy restriction before execution and a concurrent
+restriction that wins after the initial eligibility read but before the
+serialized handoff each prevent provider dispatch. Verify a policy change
+ordered after dispatch prevents a retry when the intent is no longer
+eligible, including after an ambiguous provider result.
 In each source layout reconcile
 an abandoned in-flight ordinary attempt with retries remaining and one
 with its budget exhausted. Verify their history and retry times or terminal
