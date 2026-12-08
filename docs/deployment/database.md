@@ -178,7 +178,7 @@ separate runtime, registry owner, and maintenance roles.
 
 ## Portal credential migration cutover
 
-When upgrading across [`20261214000000_portal_credential_email.sql`](../../migrations/20261214000000_portal_credential_email.sql),
+When upgrading across [`20261215000000_portal_credential_email.sql`](../../migrations/20261215000000_portal_credential_email.sql),
 schedule an API maintenance window. The migration invalidates all existing candidate portal
 links and sessions. Candidates must request a new magic link after the upgrade.
 

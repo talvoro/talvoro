@@ -108,7 +108,7 @@ async fn legacy_portal_writer(
         migrations: Cow::Owned(
             db::MIGRATOR
                 .iter()
-                .filter(|migration| migration.version < 20261214000000)
+                .filter(|migration| migration.version < 20261215000000)
                 .cloned()
                 .collect(),
         ),
