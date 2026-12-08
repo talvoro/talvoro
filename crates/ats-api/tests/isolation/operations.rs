@@ -468,6 +468,33 @@ fn plans(
             "/v1/auth/password-reset/confirm",
             Some(json!({ "token": UNKNOWN_TOKEN, "new_password": "a long new password" })),
         )],
+        ("get", "/v1/api-keys") => vec![Plan::own("GET", "/v1/api-keys", None)],
+        ("post", "/v1/api-keys") => {
+            let grant = |unit| {
+                json!({
+                    "name": "Isolation request",
+                    "grant": { "role": "recruiter", "business_unit_id": unit },
+                })
+            };
+            let mut plans = vec![Plan::own(
+                "POST",
+                "/v1/api-keys",
+                Some(json!({
+                    "name": "Isolation request", "grant": { "role": "admin" },
+                })),
+            )];
+            plans.extend(
+                target
+                    .units
+                    .iter()
+                    .map(|unit| Plan::foreign("POST", "/v1/api-keys", Some(grant(unit.id)))),
+            );
+            plans
+        }
+        ("delete", "/v1/api-keys/{api_key_id}") => vec![
+            Plan::own("DELETE", format!("/v1/api-keys/{}", own.api_key), None),
+            Plan::foreign("DELETE", format!("/v1/api-keys/{}", target.api_key), None),
+        ],
         ("get", "/v1/invitations") => vec![Plan::own("GET", "/v1/invitations", None)],
         ("post", "/v1/invitations") => {
             let mut plans: Vec<Plan> = foreign_memberships()
@@ -929,14 +956,14 @@ async fn run_case(
             // A password reset request finishes in the background.
             app.background.idle().await;
             let after = digest.read(&app.pool).await;
+            let diagnostic = if path == "/v1/api-keys" && response.status == 201 {
+                "[creation response redacted]"
+            } else {
+                &response.text
+            };
             let what = format!(
                 "{} {} as {:?} with {:?}: {} {}",
-                plan.method,
-                plan.uri,
-                caller.role,
-                caller.memberships,
-                response.status,
-                response.text
+                plan.method, plan.uri, caller.role, caller.memberships, response.status, diagnostic
             );
 
             // Without object storage configured, the file download answers `503`.
@@ -1246,6 +1273,7 @@ fn check(seed: u64, cases: u32) {
         "ai_audit_chain_heads",
         "ai_audit_payloads",
         "ai_scoring_audit_logs",
+        "api_keys",
         "audit_logs",
         "candidates",
         "invitations",
@@ -1303,6 +1331,7 @@ fn every_documented_operation_has_a_request_builder() {
         }],
         candidates: Vec::new(),
         jobs: Vec::new(),
+        api_key: ats_core::ids::ApiKeyId::new(),
     };
     let (own, target) = (tenant("own"), tenant("target"));
     let missing: Vec<_> = documented_operations()

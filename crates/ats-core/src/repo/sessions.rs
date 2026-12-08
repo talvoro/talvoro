@@ -5,7 +5,7 @@ use jiff::Timestamp;
 
 use crate::db::DbError;
 use crate::ids::{SessionId, UserId};
-use crate::repo::{micros, tenant_sql};
+use crate::repo::{from_micros, micros, tenant_sql};
 use crate::tenancy::TenantTx;
 
 /// A session to store. Only the SHA-256 of its token.
@@ -76,4 +76,100 @@ pub async fn delete_for_user(
         .execute(tx.conn())
         .await?
         .rows_affected())
+}
+
+/// A session's times, read with its row locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionTimes {
+    pub user_id: UserId,
+    pub created_at: Timestamp,
+    pub last_seen_at: Timestamp,
+    pub idle_expires_at: Timestamp,
+    pub absolute_expires_at: Timestamp,
+}
+
+macro_rules! session_times {
+    ($lock:literal) => {
+        concat!(
+            "SELECT user_id,
+       (extract(epoch FROM created_at) * 1000000)::bigint AS created_at,
+       (extract(epoch FROM last_seen_at) * 1000000)::bigint AS last_seen_at,
+       (extract(epoch FROM idle_expires_at) * 1000000)::bigint AS idle_expires_at,
+       (extract(epoch FROM absolute_expires_at) * 1000000)::bigint AS absolute_expires_at
+FROM sessions
+WHERE /*tenant*/organization_id = $1 AND id = $2
+",
+            $lock
+        )
+    };
+}
+
+const LOCK_TIMES: &str = session_times!("FOR NO KEY UPDATE");
+
+const SHARE_TIMES: &str = session_times!("FOR SHARE");
+
+const EXTEND_FORWARD: &str = "\
+UPDATE sessions
+SET last_seen_at = greatest(last_seen_at, to_timestamp($3::float8 / 1000000)),
+    idle_expires_at = greatest(idle_expires_at, to_timestamp($4::float8 / 1000000))
+WHERE /*tenant*/organization_id = $1 AND id = $2";
+
+async fn times(
+    tx: &mut TenantTx,
+    query: &'static str,
+    id: SessionId,
+) -> Result<Option<SessionTimes>, DbError> {
+    let organization_id = tx.organization_id();
+    let row = sqlx::query(&tenant_sql(query))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await?;
+    row.map(|row| {
+        use sqlx::Row;
+        Ok(SessionTimes {
+            user_id: UserId::from_uuid(row.try_get("user_id")?),
+            created_at: from_micros(row.try_get("created_at")?),
+            last_seen_at: from_micros(row.try_get("last_seen_at")?),
+            idle_expires_at: from_micros(row.try_get("idle_expires_at")?),
+            absolute_expires_at: from_micros(row.try_get("absolute_expires_at")?),
+        })
+    })
+    .transpose()
+    .map_err(|err: sqlx::Error| err.into())
+}
+
+/// Locks a session of the transaction's organization `FOR NO KEY UPDATE`, as an update of its
+/// row does, and reads its times. `None` when it does not exist.
+pub async fn lock_times(tx: &mut TenantTx, id: SessionId) -> Result<Option<SessionTimes>, DbError> {
+    times(tx, LOCK_TIMES, id).await
+}
+
+/// Locks a session of the transaction's organization `FOR SHARE` and reads its times: a sign-out,
+/// a password change, or an activity write of that session waits until the transaction ends
+/// (ADR 0007 §1). `None` when it does not exist.
+pub async fn share_times(
+    tx: &mut TenantTx,
+    id: SessionId,
+) -> Result<Option<SessionTimes>, DbError> {
+    times(tx, SHARE_TIMES, id).await
+}
+
+/// Moves a session's `last_seen_at` to `now` and its idle expiry to `idle_expires_at`, each only
+/// forward. Lock the row with [`lock_times`] first.
+pub async fn extend_forward(
+    tx: &mut TenantTx,
+    id: SessionId,
+    now: Timestamp,
+    idle_expires_at: Timestamp,
+) -> Result<(), DbError> {
+    let organization_id = tx.organization_id();
+    sqlx::query(&tenant_sql(EXTEND_FORWARD))
+        .bind(organization_id.as_uuid())
+        .bind(id.as_uuid())
+        .bind(micros(now))
+        .bind(micros(idle_expires_at))
+        .execute(tx.conn())
+        .await?;
+    Ok(())
 }
