@@ -416,7 +416,41 @@ set against the approved deployment, and validates role existence,
 ownership, and effective membership. A missing capability grants no
 authority. A fresh database without authorized organizations starts with
 an empty mapping and cannot dispatch or change protected policy for an
-organization until its approved entries are installed and validated. Use a
+organization until its approved entries are installed and validated.
+
+Use protected onboarding for each new organization, including the first
+organization on an empty installation. The database administrator records
+an approved, single-use reservation with the organization UUID, initial
+business-unit country, and the exact approved capability tuples. The
+organization UUID is chosen and committed in the reservation before the
+bootstrap operation uses it. Stage only that organization's tuples in the
+administrator-owned installation mapping and keep the organization inactive.
+The reservation and staged tuples confer no serving authority.
+
+The administrator invokes a fixed protected bootstrap operation bound to
+that reservation. Under the organization's policy fence, the operation
+uses the reserved UUID and creates the organization, its first business
+unit and policy inputs, and its owner in one transaction. It records
+completion in the same transaction. Keep the existing bootstrap input
+validation and slug uniqueness. A conflicting slug or a failed bootstrap
+leaves the tenant inactive. Retries reconcile the committed outcome by
+reservation and cannot create a second tenant, owner, or business unit.
+Ordinary serving identities cannot invoke this operation, write the
+reservation or capability mapping, or use the existing direct bootstrap
+writes in the protected layout. The single-role layout retains its
+existing bootstrap path.
+
+After a separate transaction can read the committed bootstrap and exact
+approved capability tuples and verify effective grants, activate the
+organization through a fixed administrator operation under the same fence.
+Activation rechecks that the validated scope and installed tuples still
+match before committing the active state. The protected API and workers
+admit traffic and claim work for that tenant only after activation
+commits. The deletion operations also require active state and the
+matching capability tuple. A failed or interrupted stage can be retried
+without granting authority, and already-active organizations remain
+available. Follow the failover rules below for the onboarding writes that
+affect deletion authority. Use a
 fixed self-check for serving startup and a fixed privilege projection for
 the validator. Neither path grants direct access to the binding tables.
 
@@ -1194,32 +1228,51 @@ release. Rollback of a policy bundle uses the same transition and a new
 revision.
 
 A successful deletion handoff also requires a durable admission and
-consumption on every database node eligible for failover. For a deployment
-with failover targets, before releasing a provider request verify that
-every eligible target has durably replayed an externally recorded WAL
-watermark taken from the active primary after the acknowledged
-consumption commit. Bind the evidence to the primary timeline and the
-configured target set. Keep the target set fixed while this evidence is
-in use. A local commit acknowledgment alone is insufficient for provider
-dispatch in this layout. Preserve acknowledged restrictions, policy writes,
-and policy revision transitions on eligible targets before reporting their
-outcome as committed. A standalone deployment uses local durable commits
-and has no automatic promotion target. See PostgreSQL 17's
+consumption on every database node eligible for failover. For deployments
+with failover targets, record an operation ID in a durable journal
+independent of the served database **before** a deletion-control transaction
+can make any changes. Cover admission, consumption, reconciliation,
+pending restrictions, eligibility writes, policy revision transitions, and
+onboarding writes that affect deletion authority. Bind the record to the
+installation, the active primary's writer epoch and timeline, the eligible
+target set, and the affected policy scope. Only the trusted transaction
+authority can register operations, and every guarded write must verify
+its matching registration. Keep the eligible target set fixed within a
+writer epoch. Change that set while both paths are fenced, after reconciling
+the old epoch and verifying continuity on the new targets. Write a protected
+marker with that operation ID
+in the same database transaction as its changes. Without definite journal
+registration or when its writer epoch is stale, refuse the transaction.
+
+After commit, establish the outcome with the committed marker and record
+a WAL watermark at or after that commit. Before reporting a policy outcome
+as committed or releasing a provider request, verify every eligible
+failover target has durably replayed that watermark and record the
+verified outcome in the journal. A rollback can retire a registration
+only with affirmative evidence of noncommit and that the transaction
+cannot later commit. Losing a response leaves the registration open until
+the outcome is verified. A standalone deployment uses local durable
+commits and has no automatic promotion target. See PostgreSQL 17's
 [WAL configuration](https://www.postgresql.org/docs/17/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT)
 and [synchronous replication](https://www.postgresql.org/docs/17/warm-standby.html#SYNCHRONOUS-REPLICATION).
 
-The failover controller must keep destructive storage traffic and
-conflicting policy writes fenced independently of the served database
-through a primary change. Fence the previous primary and dispatchers,
-including queued provider sends, before permitting either operation on
-the replacement. Verify the replacement contains the recorded deletion
-and policy history and reconcile unresolved handoffs before resuming.
-A lost, ambiguous or unverified history, including promotion or restore
-behind a recorded watermark or loss of the evidence store, leaves both
-paths fenced until trusted records establish the required state. Never
-treat a missing admission on the replacement as permission to dispatch
-or to relax a conflict. A failover during an ambiguous commit also
-requires reconciliation and cannot authorize replay.
+The failover controller must fence the old writer epoch, the previous
+primary, and dispatchers, including queued provider sends, before the
+replacement can serve destructive storage traffic or conflicting policy
+writes. Verify the replacement against the journal's recorded watermarks
+and reconcile **every** outstanding registration from the fenced epoch.
+For a committed operation, verify its marker and effects in the accepted
+database history and establish durability on the new eligible target set.
+Clear a registration as aborted only with trusted proof that the original
+transaction could not have committed. A missing marker on the replacement,
+even if it satisfies every previously recorded watermark, is insufficient:
+the original primary may have committed before the journal outcome was
+recorded. If the outcome cannot be proved, keep both paths fenced across
+restart until trusted recovery establishes it. Loss of the journal or
+promotion or restore behind a verified watermark also keeps both paths
+fenced. Reconcile outstanding provider handoffs before resuming. Never
+treat a missing admission as permission to dispatch or relax a conflict,
+and never replay a consumed dispatch after failover.
 
 A committed restriction that precedes admission prevents that request.
 A restriction pending behind one dispatch must be applied or reevaluated
