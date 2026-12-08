@@ -10,6 +10,7 @@
  */
 import type { Locator, Page, Response } from "@playwright/test";
 
+import type { Me } from "../src/lib/session";
 import { type AppDriver, expect, test } from "./support/app-test";
 import { candidatesListRequests } from "./support/candidates";
 import { jobsListRequests } from "./support/jobs-list";
@@ -321,8 +322,16 @@ test.describe("Sign-in and sign-out", () => {
     page,
     monitor,
   }) => {
-    await app.open("/jobs");
+    const isSessionCheck = (response: Response) =>
+      response.url() === monitor.sessionUrl() && response.request().method() === "GET";
+    const [initialSession] = await Promise.all([page.waitForResponse(isSessionCheck), app.open("/jobs")]);
     await expect(page.getByTestId("page-jobs")).toBeVisible();
+    const me = (await initialSession.json()) as Me;
+    // This fresh browser uses the first available unit.
+    const unitId = me.business_units.find((unit) => !unit.archived)?.id;
+    expect(unitId, "the signed-in account has an active business unit").toBeDefined();
+    const listUrl = new URL(`v1/business-units/${unitId}/candidates?limit=100`, monitor.apiBase).href;
+    await monitor.idle();
 
     // The session ends in the API (an expiry, or a sign-out on another tab).
     await endSessionThroughApi(page, monitor.appOrigin);
@@ -331,23 +340,36 @@ test.describe("Sign-in and sign-out", () => {
     // AC 6: the next call that gets `401` sends the user to sign-in with the page they opened.
     const sessionChecks = () => monitor.apiRequests().filter((url) => url === monitor.sessionUrl()).length;
     const checksBefore = sessionChecks();
+    // The guard revalidates the cached session in the background. The first candidates page
+    // request can already be in flight, and the API rejects it with 401 too.
+    const listErrors = () => monitor.errorResponses.filter(({ url, status }) => url === listUrl && status === 401);
+    monitor.expectErrorResponse({ url: listUrl, status: 401 });
+    const expiredSession = page.waitForResponse(isSessionCheck);
     await page.getByTestId("nav-candidates").click();
+    expect((await expiredSession).status()).toBe(401);
     await expect.poll(() => signInLocation(page)).toEqual({ pathname: "/auth/sign-in", redirect: "/candidates" });
     await expectSignInPage(app);
 
     // Once, without a loop: one session check got the `401`; the sign-in page asks nothing more.
     await monitor.idle();
     expect(sessionChecks() - checksBefore).toBe(1);
+    const expiredListErrors = listErrors();
+    expect(expiredListErrors.length).toBeLessThanOrEqual(1);
     expect(signInLocation(page)).toEqual({ pathname: "/auth/sign-in", redirect: "/candidates" });
 
-    // Signing in again returns to that page.
+    // Signing in again returns to that page and the same list request succeeds.
+    const candidateList = page.waitForResponse(
+      (response) => response.url() === listUrl && response.request().method() === "GET",
+    );
     expect((await submitSignIn(app, { password: app.account.password })).status()).toBe(200);
     app.signedIn();
     await expect(page).toHaveURL("/candidates");
     await expect(page.getByTestId("page-candidates")).toBeVisible();
+    expect((await candidateList).status()).toBe(200);
     await app.expectGlobalCriteria("nav.candidates", {
       apiRequests: [monitor.signInUrl(), ...jobsListRequests(monitor), ...candidatesListRequests(monitor)],
     });
+    expect(listErrors()).toEqual(expiredListErrors);
   });
 
   test("when the API cannot answer the session check, an app page shows a retry, never its content", async ({
