@@ -452,6 +452,8 @@ The direct portal export (§7.5), every `kind` of `POST /v1/portal/requests` (hu
 
 ### 7.5 Export and review requests (CE, S6)
 
+ATS-015 S1 amends the staff mailbox export and staff identity-check contracts. For an ordinary staff mailbox export, record mailbox control for the intended recipient on an export request and provide that request ID before any provider runs. See [Offers and onboarding §7.13](offers-and-onboarding.md#713-candidate-data-ce-s1s2-for-offers-s3-for-onboarding) for the request fields, verification and refusal behavior.
+
 | Operation | Who | Request | Success | Errors |
 | :--- | :--- | :--- | :--- | :--- |
 | `GET /v1/portal/export` | portal session | Required `Talvoro-Portal-Session-Reference` header | `200 application/json`, `Content-Disposition: attachment` | `401`, `403 csrf-rejected`, `403 identity-check-required` (phone session, I3), `409 portal-session-changed`, `422 validation-failed` |

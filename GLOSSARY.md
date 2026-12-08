@@ -346,6 +346,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Onboarding checklist**: the documents and questions a new hire completes for the job's Country Pack and contract type (Enterprise).
 - **Onboarding item**: one document of a checklist, with its status from `missing` to `accepted`.
 - **Onboarding room**: the new hire's private page to answer the checklist's questions, declare a tax ID, and upload documents.
+- **Signer mailbox verification**: a staff member's recorded check that the person who signed the offer controls the current mailbox. It authorizes an onboarding email resend after the first room link was shared by staff.
 - **Legal minimum**: the items a Country Pack's vectors say the law requires for a contract type, against which the checklist completeness test checks the checklist.
 - **Declared tax ID**: the person tax ID a new hire gives in the onboarding room, stored only as a keyed digest and compared with the tax IDs found on documents.
 - **Document check**: the automatic reading of an upload for readability, document type, and the declared tax ID; it alerts, never rejects.
