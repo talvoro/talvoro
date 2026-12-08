@@ -380,6 +380,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Key mismatch (import)**: a row whose keys point to one candidate but disagree with one of that candidate's stored keys; it is refused, never merged.
 - **Commit (import)**: the background run that writes a previewed batch, row by row, through the same core functions as the REST API, deciding each row again.
 - **Changed since preview**: a processed row whose outcome differs from its preview, including a row withheld because its subject or write effects changed.
+- **Unchanged replay (import)**: re-importing the same bytes in the same business unit with the same effective parsing and mapping. While its original evidence remains eligible, it skips previously applied rows and preserves specified identity refusals.
 - **Import purge**: clearing stored source and row data and queuing permanent file deletion after access has been revoked. Non-PII history remains.
 
 - **Source reconciliation (import)**: the source custodian verifies that an exact export reflects completed erasures before an authorized user approves it for upload. An approval binds the file to the unit and its current erasure checkpoint.
