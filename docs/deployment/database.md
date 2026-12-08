@@ -848,11 +848,17 @@ protected schemas are absent. Role names created for other databases do not sele
 #### Cut over from the legacy queue
 
 Apply this procedure to every legacy-to-protected upgrade, from either a
-single-role database or an existing split owner/runtime deployment. Stop
-new legacy claims, enqueue, and scheduler writes across every producer,
-scheduler, and worker, including ordinary automation workers. Let active
-attempts finish or stop their workers with uncommitted work rolled back.
-Keep legacy processes and their connection pools stopped throughout cutover.
+single-role database or an existing split owner/runtime deployment. Before
+allowing any active attempt to drain, stop new legacy claims, enqueue, and
+scheduler writes across every producer, scheduler, and worker, including
+ordinary automation workers. Establish and verify the storage handoff fence
+for both legacy deletion consumers before draining either one. The deployment
+must prevent further destructive provider requests from consumers that lack the
+shared claim and per-request policy checks below, including workers with an
+already committed read. Stop those workers and verify the fence before
+allowing any remaining attempts to finish. Reconcile their unfinished
+attempts separately. After permitted attempts finish, keep legacy processes
+and connection pools stopped throughout the remainder of cutover.
 
 For a single-role source, as the database administrator set the shared owner
 role to `NOLOGIN` and commit. Allow future owner connections only from the migration environment using a
@@ -979,8 +985,11 @@ time, including any separate delayed intent for the same object.
 
 Both deletion paths use the same per-object claim. For every destructive
 provider request, acquire the tenant-scoped policy fence used by changes
-that can revoke authority. Recheck the claim and current eligibility
-while holding the fence through dispatch of that request. Release it
+that can revoke authority. After acquiring the fence, read the claim and current eligibility from a
+fresh committed snapshot while holding the fence through dispatch of that
+request. In PostgreSQL, separate lock acquisition from the policy read and
+use READ COMMITTED so the read sees a policy change committed by the previous
+fence holder. If the worker cannot establish that freshness, withhold the request. Release it
 before considering the next request, which needs a new fenced decision.
 For versioned storage, a version listing grants no deletion authority
 and each version or delete-marker request needs its own check. A worker
