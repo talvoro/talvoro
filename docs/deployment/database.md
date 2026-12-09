@@ -1285,9 +1285,13 @@ continue to report the scheduled request or database anonymization milestone.
 Include `storage_status` (`pending` or `complete`) and a nullable
 `storage_completed_at` as separate facts. Show the candidate the distinction
 in the existing receipt without including object identifiers or storage
-errors. The receipt is a snapshot of the milestones committed when it is
-issued. A receipt issued with pending storage remains a record of that
-point in time. Database anonymization still revokes portal sessions. The
+errors. Persist the receipt snapshot for the database anonymization milestone
+in the same transaction as anonymization. If the authorized request is repeated
+after anonymization, return the stored receipt for that milestone, including its
+original storage fields. Later storage reconciliation updates the operator
+projection and audit without rewriting the receipt. While the request remains
+scheduled, the existing rules for reevaluating its due date still apply.
+Database anonymization still revokes portal sessions. The
 receipt grants no access to the portal or to later status, and final
 storage completion does not restore access. The authorized operator
 projection reports the current request-level status and marks unresolved failures
