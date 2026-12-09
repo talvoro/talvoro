@@ -1100,13 +1100,18 @@ Depends on: S1, ATS-004 S1, ATS-004 S2, ATS-001 S8a1, ATS-002 I1 (§11.4). Waits
     receipt while the operator projection and audit record completion.
     In a separate case for each source layout, let the sweeper anonymize a
     request still scheduled at cutover while storage remains outstanding.
-    Before any staff receipt read or storage reconciliation, verify from a
-    separate database transaction that the receipt snapshot committed with
-    anonymization. Finish verified storage reconciliation before the first
-    authorized staff retry. Verify that retry returns the original request ID,
-    completed status, persisted anonymization time, `storage_status: pending`,
-    and null `storage_completed_at`. Verify the operator projection and audit
-    record storage completion.
+    Use a deterministic test barrier at the first commit that makes
+    anonymization visible. Hold the sweeper at that boundary before it can
+    perform any further writes, with other receipt writers and storage
+    reconciliation paused. From a fresh transaction, verify that both
+    anonymization and the receipt snapshot are already visible, and capture
+    the snapshot in its staff API representation. Verify that it contains the
+    original request ID, completed status, persisted anonymization time,
+    `storage_status: pending`, and null `storage_completed_at`. Release the
+    barrier, complete verified storage reconciliation, and compare every
+    serialized receipt field on the first authorized staff retry with the
+    captured snapshot. Verify the operator projection and audit record storage
+    completion.
     Across partial success,
     terminal failure and reconciler restart, inspect the authorized operator
     status and audit for the same distinction. Only the verified final
