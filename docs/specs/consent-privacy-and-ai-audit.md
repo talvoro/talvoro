@@ -373,7 +373,7 @@ The portal is public, at `/privacy/{organization_slug}`, outside the app shell. 
 | `POST /v1/portal/codes/recover` (I3) | `{ handle, code }` | `200 PortalMe`, `Set-Cookie: __Host-talvoro_portal` (always one candidate, never a unit list) | `403 csrf-rejected`, `422 code.invalid`, `429 rate-limited` (per IP) |
 | `POST /v1/portal/sessions` | `{ token }` | `200 PortalMe`, `Set-Cookie: __Host-talvoro_portal` | `400 invalid-token`, `403 csrf-rejected`, `410 candidate-anonymized` |
 | `DELETE /v1/portal/sessions/current` | — | `204`, cookie cleared | `403 csrf-rejected` |
-| `GET /v1/portal/me` | — | `200 PortalMe` | `401 unauthenticated` |
+| `GET /v1/portal/me` | — | `200 PortalMe` | `401 unauthenticated`, retryable `503 screening-audio-recovery-unverified` when the applicable screening audit outcome cannot be verified (ATS-008 §7.14) |
 
 - **Links.** For each non-anonymized candidate with that email in that organization (every business unit), one email in the candidate's locale, naming the organization and the unit's display name, with a link to `/privacy/{organization_slug}/open#token=…`. A link is single-use and valid for 24 hours. At most 3 emails per (organization, email) per hour and 20 requests per IP per hour (the password reset limits, multi-tenant spec P9). Sending uses the shared `EmailSender` with an idempotency key per link.
 - **No candidate enumeration (decision B1).** The response does not show whether the organization exists, whether a candidate with that email exists, how many candidates have it, or whether they are anonymized. Throttling alone is not enough:
