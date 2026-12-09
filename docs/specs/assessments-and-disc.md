@@ -1098,6 +1098,15 @@ Depends on: S1, ATS-004 S1, ATS-004 S2, ATS-001 S8a1, ATS-002 I1 (§11.4). Waits
     pending storage status, and null storage completion time. After verified
     storage completion, verify a further authorized retry returns the same
     receipt while the operator projection and audit record completion.
+    In a separate case for each source layout, let the sweeper anonymize a
+    request still scheduled at cutover while storage remains outstanding.
+    Before any staff receipt read or storage reconciliation, verify from a
+    separate database transaction that the receipt snapshot committed with
+    anonymization. Finish verified storage reconciliation before the first
+    authorized staff retry. Verify that retry returns the original request ID,
+    completed status, persisted anonymization time, `storage_status: pending`,
+    and null `storage_completed_at`. Verify the operator projection and audit
+    record storage completion.
     Across partial success,
     terminal failure and reconciler restart, inspect the authorized operator
     status and audit for the same distinction. Only the verified final
