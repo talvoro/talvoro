@@ -60,7 +60,7 @@ This ADR owns the architecture contracts of identity and tenancy: isolation, ses
 | `invalid-credentials` | 401 | Sign-in failed. One body for every cause (section 2). |
 | `not-found` | 404 | The resource does not exist **or belongs to another organization**. Row-level security produces this naturally, and it reveals nothing about other tenants. |
 | `forbidden` | 403 | Inside the caller's organization: a missing permission or an ungranted business unit. |
-| `csrf-rejected` | 403 | An unsafe request with missing or wrong `Origin`, except when its accepted principal is a valid API key or its method and matched route are on the closed two-route list in section 3. |
+| `csrf-rejected` | 403 | An unsafe request with missing or wrong `Origin`, except when its accepted principal is a valid API key or its method and matched route are on the closed list in section 3. |
 | `enterprise-feature` | 403 | A Community build receives a request that needs an Enterprise feature (section 5). |
 | `invalid-token` | 400 | An invitation or password reset token that is unknown, expired, used, or revoked. |
 | `rate-limited` | 429 | Sign-in or password reset throttling, with `Retry-After` (section 2). |
