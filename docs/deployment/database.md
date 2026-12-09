@@ -1292,9 +1292,12 @@ original storage fields. This is the protected receipt format.
 
 During the fenced upgrade, record the legacy receipt format for each
 tenant-scoped erasure request already completed by the source release. Use
-the committed request identifier, completed status, and original completion
-timestamp for its receipt. Return the source response shape and values on an
-authorized retry: `request_id`, `status: completed`, and `erased_at`. Omit
+the committed request identifier, completed status, and persisted completion
+timestamp. The compatibility baseline is the source release's authorized retry
+response from that committed row: `request_id`, `status: completed`, and
+`erased_at`. The first immediate response can contain sub-microsecond
+precision that the source release does not persist. Return the timestamp at
+the precision and in the format of the source retry. Omit
 `execute_after`, `storage_status`, and `storage_completed_at`, as the source
 release did for completed erasures. The omitted storage fields carry no
 claim of completion. A missing protected receipt snapshot does not select

@@ -1082,16 +1082,22 @@ Depends on: S1, ATS-004 S1, ATS-004 S2, ATS-001 S8a1, ATS-002 I1 (§11.4). Waits
     status and null storage completion time. Verify that the separate
     operator projection reports completion and that the revoked session
     cannot regain portal access or fetch later status with the receipt.
-    In each supported source layout, complete an erasure through the real
-    source staff API and capture its serialized receipt. After the protected
-    upgrade, repeat the authorized staff request before and after verified
-    storage completion. Compare the original and both retry responses for
-    identical fields and values, including the original anonymization time
-    and the absence of the scheduling and storage fields. Verify that only
-    the operator projection and audit advance, and that the revoked portal
-    session remains refused. For a source request still scheduled at upgrade,
-    verify it receives the protected snapshot when anonymization commits
-    under the existing scheduling rules.
+    In each supported source layout, complete an immediate erasure through
+    the real source staff API with a controlled sub-microsecond completion
+    time. Capture the first response and an authorized source retry. Verify
+    the source retry uses the persisted completion timestamp and retains the
+    other receipt fields. After protected upgrade, repeat the authorized
+    staff request before and after verified storage completion. Compare both
+    responses to the source retry, including its serialized timestamp and
+    the absence of scheduling and storage fields. Verify that only the
+    operator projection and audit advance and the revoked session stays refused.
+    In each source layout, also upgrade a request that is still scheduled.
+    Complete anonymization under the existing scheduling rules with storage
+    outstanding, then read the protected receipt through an authorized staff
+    retry. Verify its request ID, completed status, anonymization time,
+    pending storage status, and null storage completion time. After verified
+    storage completion, verify a further authorized retry returns the same
+    receipt while the operator projection and audit record completion.
     Across partial success,
     terminal failure and reconciler restart, inspect the authorized operator
     status and audit for the same distinction. Only the verified final
