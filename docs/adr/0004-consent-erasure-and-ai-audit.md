@@ -143,12 +143,13 @@ pub trait CandidateDataProvider: Send + Sync {
     /// Tables this provider owns that have a `candidate_id` column, or whose rows it erases.
     fn tables(&self) -> &'static [&'static str];
     /// This module's section of the candidate's export.
-    fn export<'a>(&'a self, tx: &'a mut TenantTx, candidate: &'a CandidateRef) -> BoxFuture<'a, Result<ExportSection, PrivacyError>>;
+    fn export<'a>(&'a self, tx: &'a mut TenantTx, candidate: &'a CandidateRef, context: &'a ExportContext) -> BoxFuture<'a, Result<ExportSection, PrivacyError>>;
     /// Removes candidate data and returns the storage obligations of this transaction.
     fn erase<'a>(&'a self, tx: &'a mut TenantTx, candidate: &'a CandidateRef) -> BoxFuture<'a, Result<Vec<ErasureStorageObligation>, PrivacyError>>;
 }
 ```
 
+- ATS-008 S3 adds the export context in the trait above. Until that slice, the export method keeps its existing signature without that argument.
 - The registry is a static list in `ats-core`; every module that stores candidate data lives in `ats-core` and registers there. The Enterprise build stores no candidate data.
 - A schema test lists every `public` table with a `candidate_id` column and fails unless a provider claims it or an explicit list in the test keeps it on purpose, with a reason. In this epic that list holds only `privacy_consents`, which stores no PII and is the proof that past processing was lawful. A provider may erase only some columns and keep the row, as the spec's §5.8 requires for candidates and privacy requests.
 
