@@ -107,7 +107,24 @@ Deliberately **not** imported wholesale: taste-skill's shader/3D/hero-moment mac
 5. **Polish pass.** Edge alignment, spacing rhythm, type scale, focus/hover/active details, empty/error/loading states, copy trim (delete any line that adds no information).
 6. **Floor check.** §8 contrast/keyboard/reduced-motion verification in both locales and themes, as part of `/verify`.
 
-## 12. References
+## 12. Pattern references (Mobbin-informed)
+
+[Mobbin](https://mobbin.com) is a library of 600,000+ real shipped screens organized by flow and pattern (onboarding, empty states, settings, search, dashboards). It requires login (free tier exists; agent access via Mobbin MCP on Pro/Team plans). Its value is evidence: how real products handle a screen, with edge cases included. Study patterns there; never copy a brand's identity. Searches worth running per Talvoro surface, and the adoption each should produce:
+
+| Talvoro surface | Mobbin pattern to study | Adoption target |
+|---|---|---|
+| Overview (home) | "dashboard", "inbox", "onboarding checklist" | Replace the static welcome with a needs-attention queue (pending approvals, expiring consents, overdue privacy requests), a first-run setup checklist, and recent activity. Linear-style triage is the bar. |
+| Jobs list | "search filter", "saved views", "bulk actions" | Filter chips + saved views, bulk status actions, hover row actions; keep the dense table and formatted salary ranges Talvoro already has. |
+| Job editor | "form wizard", "setup checklist", "settings" | Sectioned form with sticky save bar and a live Country Pack readiness checklist (contract type, pay transparency, guardrail) instead of errors only at the end. |
+| Candidates list | "table filters", "bulk selection" | Consent-state and date filters, bulk actions (export, anonymize request), saved views. Consent columns stay always visible — that is a Talvoro signature, keep it. |
+| Candidate detail | "profile detail", "activity timeline" | Two-pane record: profile/consent sticky on the left, activity and evidence timeline on the right; clickable citations per §5. |
+| Settings (team, units, roles, AI) | "settings team", "invite flow", "danger zone" | Already strong; add settings search, separated danger zone for archive/deactivate, and invite-by-link states Mobbin flows show. |
+| Privacy portal (candidate) | "magic link", "receipts", "account deletion" | Confirmation and expiry states for the one-time link; consent history as a receipt timeline — the hash-chained ledger visualized is Talvoro's signature moment. |
+| Auth | "sign in", "SSO" | SSO entry when OIDC (ATS-001 S11) ships; keep remembered-organization behavior. |
+
+Reference apps to look at first inside Mobbin: Linear (inbox triage, command palette, keyboard density), Mercury/Ramp (settings and tables), Notion (empty-state and onboarding craft), and recruiting-native surfaces (Ashby, Greenhouse) for pipeline density once ATS-004 lands. Mobbin's own case notes (Cursor, OKX) describe the working method: search the pattern, shortlist three screens, steal the structure, keep your tokens.
+
+## 13. References
 
 - Binding: `docs/design/BRAND_GUIDELINES.md` · `docs/design/FRONTEND_GUIDELINES.md` · `frontend/src/styles/tokens.css` · `.claude/skills/frontend-design/SKILL.md`
 - Anthropic, `frontend-design` skill — https://github.com/anthropics/skills/tree/main/skills/frontend-design
