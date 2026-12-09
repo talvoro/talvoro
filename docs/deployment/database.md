@@ -1288,9 +1288,22 @@ in the existing receipt without including object identifiers or storage
 errors. Persist the receipt snapshot for the database anonymization milestone
 in the same transaction as anonymization. If the authorized request is repeated
 after anonymization, return the stored receipt for that milestone, including its
-original storage fields. Later storage reconciliation updates the operator
-projection and audit without rewriting the receipt. While the request remains
-scheduled, the existing rules for reevaluating its due date still apply.
+original storage fields. This is the protected receipt format.
+
+During the fenced upgrade, record the legacy receipt format for each
+tenant-scoped erasure request already completed by the source release. Use
+the committed request identifier, completed status, and original completion
+timestamp for its receipt. Return the source response shape and values on an
+authorized retry: `request_id`, `status: completed`, and `erased_at`. Omit
+`execute_after`, `storage_status`, and `storage_completed_at`, as the source
+release did for completed erasures. The omitted storage fields carry no
+claim of completion. A missing protected receipt snapshot does not select
+the legacy format. Requests still scheduled at cutover use the protected
+format when anonymization commits, with the existing due-date reevaluation
+rules while they are scheduled.
+
+Later storage reconciliation updates the operator projection and audit
+without rewriting either receipt format.
 Database anonymization still revokes portal sessions. The
 receipt grants no access to the portal or to later status, and final
 storage completion does not restore access. The authorized operator
