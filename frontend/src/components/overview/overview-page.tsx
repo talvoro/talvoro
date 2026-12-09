@@ -242,9 +242,15 @@ export function OverviewPage() {
                 </Button>
               </div>
             ) : attention.length === 0 ? (
-              <p data-testid="overview-attention-empty" className="text-muted-foreground text-sm">
-                {t("overview.attention.empty")}
-              </p>
+              <div
+                data-testid="overview-attention-empty"
+                className="flex flex-col items-center justify-center gap-3 rounded-md border border-dashed px-6 py-8 text-center"
+              >
+                <span className="bg-background text-muted-foreground flex size-10 items-center justify-center rounded-md border">
+                  <Check size={18} strokeWidth={1.75} aria-hidden="true" />
+                </span>
+                <p className="text-muted-foreground max-w-md text-sm">{t("overview.attention.empty")}</p>
+              </div>
             ) : (
               <ul className="flex flex-col divide-y" data-testid="overview-attention-list">
                 {attention.map((item) => {
@@ -409,8 +415,16 @@ function UpcomingDates({
                   aria-hidden="true"
                   className="text-muted-foreground shrink-0"
                 />
-                <span className="text-foreground min-w-0 flex-1 truncate text-sm underline-offset-4 group-hover:underline">
+                <span className="text-foreground min-w-0 flex-1 text-sm underline-offset-4 group-hover:underline">
                   {label(date.kind)}
+                  {date.candidateName ? (
+                    <>
+                      {" — "}
+                      <span data-testid={`overview-upcoming-${date.kind}-candidate-name`} {...USER_CONTENT}>
+                        {date.candidateName}
+                      </span>
+                    </>
+                  ) : null}
                 </span>
                 <span className={MONO_CLASSES} {...USER_CONTENT}>
                   {formatDate(date.at)}

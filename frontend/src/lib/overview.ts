@@ -110,6 +110,8 @@ export type UpcomingDate = {
   /** ISO date-time the event falls on. */
   at: string;
   candidateId?: string;
+  /** The candidate's name as the API sends it (shortened when masked), when known. */
+  candidateName?: string;
   requestId?: string;
 };
 
@@ -118,34 +120,49 @@ export type UpcomingDate = {
  * at most `limit`. Past dates and anonymized candidates are not upcoming.
  */
 export function upcomingDates(sources: {
-  candidates: readonly Pick<Candidate, "id" | "retention_until" | "anonymized_at" | "consents">[];
+  candidates: readonly Pick<Candidate, "id" | "full_name" | "retention_until" | "anonymized_at" | "consents">[];
   privacyRequests: readonly Pick<PrivacyRequest, "id" | "candidate_id" | "due_at" | "status" | "overdue">[];
   now: Date;
   limit?: number;
 }): UpcomingDate[] {
   const now = sources.now.getTime();
   const upcoming: UpcomingDate[] = [];
+  const nameOf = (candidate: Pick<Candidate, "full_name">): string | undefined => candidate.full_name ?? undefined;
+  const namesById = new Map(sources.candidates.map((candidate) => [candidate.id, nameOf(candidate)]));
   for (const candidate of sources.candidates) {
     if (candidate.anonymized_at != null) {
       continue;
     }
+    const candidateName = nameOf(candidate);
     if (new Date(candidate.retention_until).getTime() >= now) {
-      upcoming.push({ kind: "retention", at: candidate.retention_until, candidateId: candidate.id });
+      upcoming.push({
+        kind: "retention",
+        at: candidate.retention_until,
+        candidateId: candidate.id,
+        ...(candidateName ? { candidateName } : {}),
+      });
     }
     for (const purpose of CONSENT_PURPOSES) {
       const state = candidate.consents[purpose];
       if (state.status === "active" && state.expires_at && new Date(state.expires_at).getTime() >= now) {
-        upcoming.push({ kind: "consentExpiry", at: state.expires_at, candidateId: candidate.id });
+        upcoming.push({
+          kind: "consentExpiry",
+          at: state.expires_at,
+          candidateId: candidate.id,
+          ...(candidateName ? { candidateName } : {}),
+        });
       }
     }
   }
   for (const request of sources.privacyRequests) {
     const open = request.status === "open" || request.status === "scheduled";
     if (open && !request.overdue && new Date(request.due_at).getTime() >= now) {
+      const candidateName = namesById.get(request.candidate_id);
       upcoming.push({
         kind: "privacyDue",
         at: request.due_at,
         candidateId: request.candidate_id,
+        ...(candidateName ? { candidateName } : {}),
         requestId: request.id,
       });
     }

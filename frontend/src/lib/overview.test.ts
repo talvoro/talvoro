@@ -180,6 +180,30 @@ describe("upcomingDates", () => {
     expect(dates[0]?.requestId).toBe("req-1");
   });
 
+  it("carries the candidate name so identical dates stay distinguishable", () => {
+    const dates = upcomingDates({
+      candidates: [
+        candidate({ id: "cand-a", full_name: "Ana Souza", retention_until: "2027-06-07T00:00:00Z" }),
+        candidate({ id: "cand-b", full_name: "Bruno Lima", retention_until: "2027-06-07T00:00:00Z" }),
+      ],
+      privacyRequests: [
+        {
+          id: "req-2",
+          candidate_id: "cand-b",
+          due_at: "2026-12-20T00:00:00Z",
+          status: "open",
+          overdue: false,
+        } as never,
+      ],
+      now: NOW,
+    });
+    expect(dates.map((d) => [d.kind, d.candidateName])).toEqual([
+      ["privacyDue", "Bruno Lima"],
+      ["retention", "Ana Souza"],
+      ["retention", "Bruno Lima"],
+    ]);
+  });
+
   it("skips past, overdue, and anonymized entries", () => {
     expect(
       upcomingDates({
