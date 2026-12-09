@@ -1,6 +1,7 @@
 /**
  * List filtering for the Jobs and Candidates pages (Deel "Filtering People" pattern): a search
- * text and multi-select filter groups, held in the URL so a filtered view is shareable and
+ * text and a filter group (multi-select statuses on Jobs, single-choice consent on Candidates),
+ * held in the URL so a filtered view is shareable and
  * survives a reload. The API lists take no search parameter — jobs take a single `status`,
  * candidates take none — so both pages fetch the unit's full list (following cursors) and
  * filter it here; this module is the pure logic they share.
@@ -33,10 +34,14 @@ export function parseStatusList(raw: unknown): JobStatus[] {
   return [...new Set(listValues(raw).filter((value) => valid.has(value)))] as JobStatus[];
 }
 
-/** The valid consent filters named by a search value, in URL order, without repeats. */
-export function parseConsentList(raw: unknown): ConsentFilter[] {
+/**
+ * The single consent filter named by a search value, or `null` for "any" (no filter).
+ * A legacy URL naming both states meant everyone, so it still parses to `null`.
+ */
+export function parseConsent(raw: unknown): ConsentFilter | null {
   const valid = new Set<string>(CONSENT_FILTERS);
-  return [...new Set(listValues(raw).filter((value) => valid.has(value)))] as ConsentFilter[];
+  const named = [...new Set(listValues(raw).filter((value) => valid.has(value)))] as ConsentFilter[];
+  return named.length === 1 ? (named[0] ?? null) : null;
 }
 
 /** The search text of a search value: a trimmed string, or "" for anything else. */
@@ -78,14 +83,14 @@ export function candidateConsentFilter(candidate: Pick<Candidate, "consents" | "
     : "any_not_granted";
 }
 
-export type CandidateFilters = { query: string; consents: readonly ConsentFilter[] };
+export type CandidateFilters = { query: string; consent: ConsentFilter | null };
 
 /** Candidates whose name matches the search and whose consent state is selected (any when none). */
 export function filterCandidates(candidates: readonly Candidate[], filters: CandidateFilters): Candidate[] {
   return candidates.filter((candidate) => {
-    if (filters.consents.length > 0) {
+    if (filters.consent != null) {
       const state = candidateConsentFilter(candidate);
-      if (state == null || !filters.consents.includes(state)) {
+      if (state == null || state !== filters.consent) {
         return false;
       }
     }

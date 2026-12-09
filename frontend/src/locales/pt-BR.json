@@ -688,9 +688,10 @@
       "searchLabel": "Buscar candidatos por nome",
       "searchPlaceholder": "Buscar por nome…",
       "consentLabel": "Consentimento",
-      "consents": {
-        "any_not_granted": "Algum fim não concedido",
-        "all_granted": "Todos os fins concedidos"
+      "consentSegments": {
+        "any": "Qualquer",
+        "allGranted": "Todos concedidos",
+        "notAllGranted": "Nem todos concedidos"
       }
     },
     "emptyFiltered": {

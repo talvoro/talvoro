@@ -13,7 +13,7 @@ import {
   filterJobs,
   hasActiveFilters,
   matchesQuery,
-  parseConsentList,
+  parseConsent,
   parseQuery,
   parseStatusList,
 } from "./list-filters";
@@ -91,15 +91,17 @@ describe("candidateConsentFilter and filterCandidates", () => {
   });
 
   it("filters by name and by consent state together", () => {
-    expect(filterCandidates(CANDIDATES, { query: "", consents: [] })).toHaveLength(3);
-    expect(filterCandidates(CANDIDATES, { query: "joana", consents: [] }).map((c) => c.full_name)).toEqual([
+    expect(filterCandidates(CANDIDATES, { query: "", consent: null })).toHaveLength(3);
+    expect(filterCandidates(CANDIDATES, { query: "joana", consent: null }).map((c) => c.full_name)).toEqual([
       "Joana Silva",
     ]);
-    expect(filterCandidates(CANDIDATES, { query: "", consents: ["any_not_granted"] }).map((c) => c.full_name)).toEqual([
+    expect(filterCandidates(CANDIDATES, { query: "", consent: "any_not_granted" }).map((c) => c.full_name)).toEqual([
       "Bruno Costa",
     ]);
-    expect(filterCandidates(CANDIDATES, { query: "", consents: ["all_granted", "any_not_granted"] })).toHaveLength(2);
-    expect(filterCandidates(CANDIDATES, { query: "bruno", consents: ["all_granted"] })).toEqual([]);
+    expect(filterCandidates(CANDIDATES, { query: "", consent: "all_granted" }).map((c) => c.full_name)).toEqual([
+      "Joana Silva",
+    ]);
+    expect(filterCandidates(CANDIDATES, { query: "bruno", consent: "all_granted" })).toEqual([]);
   });
 });
 
@@ -109,9 +111,12 @@ describe("URL search parsing", () => {
     expect(parseStatusList(["draft", "bogus", "draft"])).toEqual(["draft"]);
     expect(parseStatusList(undefined)).toEqual([]);
     expect(parseStatusList(42)).toEqual([]);
-    expect(parseConsentList("any_not_granted")).toEqual(["any_not_granted"]);
-    expect(parseConsentList(["all_granted,any_not_granted"])).toEqual(["all_granted", "any_not_granted"]);
-    expect(parseConsentList("everything")).toEqual([]);
+    expect(parseConsent("any_not_granted")).toEqual("any_not_granted");
+    expect(parseConsent(["all_granted"])).toEqual("all_granted");
+    expect(parseConsent("all_granted,all_granted")).toEqual("all_granted");
+    expect(parseConsent("all_granted,any_not_granted")).toEqual(null);
+    expect(parseConsent("everything")).toEqual(null);
+    expect(parseConsent(undefined)).toEqual(null);
   });
 
   it("trims the search text and rejects non-strings", () => {
