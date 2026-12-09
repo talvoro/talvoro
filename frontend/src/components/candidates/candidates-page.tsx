@@ -1,3 +1,11 @@
+/**
+ * `/candidates` (consent, privacy, and AI audit spec §9 S9 AC 1): the active unit's candidates,
+ * newest first, with their consent per purpose and the date their data is due for anonymization,
+ * a search and consent-state multi-select kept in the URL (the Deel "Filtering People"
+ * pattern), distinct empty-data and no-matches states, and "Add candidate" for users with
+ * `candidates.manage` in the unit. The API list takes no search or consent parameter, so the
+ * page fetches the unit's candidates and filters them with `list-filters.ts`.
+ */
 import { useState } from "react";
 
 import { useQuery } from "@tanstack/react-query";
@@ -8,6 +16,7 @@ import { useTranslation } from "react-i18next";
 
 import { MONO_CLASSES, USER_CONTENT, useFormatDate } from "@/components/privacy/portal-format";
 import { EmptyState } from "@/components/shell/empty-state";
+import { ListFilterBar } from "@/components/shell/list-filter-bar";
 import { PageHeader } from "@/components/shell/page-header";
 import { QueryError, QueryLoading } from "@/components/shell/query-status";
 import { Button } from "@/components/ui/button";
@@ -15,17 +24,20 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { hasUnitPermission, useMe } from "@/lib/access";
 import { useActiveBusinessUnit } from "@/lib/active-business-unit";
 import { type Candidate, candidatesQueryOptions } from "@/lib/candidates";
+import { CONSENT_FILTERS, type ConsentFilter, filterCandidates, hasActiveFilters } from "@/lib/list-filters";
 
 import { CandidateContact, CandidateName } from "./candidate-name";
 import { ConsentSummary } from "./consent-summary";
 import { CreateCandidateDialog } from "./create-candidate-dialog";
 
-/**
- * `/candidates` (consent, privacy, and AI audit spec §9 S9 AC 1): the active unit's candidates,
- * newest first, with their consent per purpose and the date their data is due for anonymization,
- * and "Add candidate" for users with `candidates.manage` in the unit.
- */
-export function CandidatesPage() {
+export type CandidatesFilters = { query: string; consents: ConsentFilter[] };
+
+export type CandidatesPageProps = {
+  filters: CandidatesFilters;
+  onFiltersChange: (filters: CandidatesFilters) => void;
+};
+
+export function CandidatesPage({ filters, onFiltersChange }: CandidatesPageProps) {
   const { t } = useTranslation();
   const me = useMe();
   const { unit } = useActiveBusinessUnit();
@@ -47,7 +59,9 @@ export function CandidatesPage() {
         }
       />
       {/* One list per unit: switching units never shows the previous unit's candidates. */}
-      {unit ? <CandidatesList key={unit.id} businessUnitId={unit.id} /> : null}
+      {unit ? (
+        <CandidatesList key={unit.id} businessUnitId={unit.id} filters={filters} onFiltersChange={onFiltersChange} />
+      ) : null}
       {unit && canManage ? (
         <CreateCandidateDialog businessUnitId={unit.id} open={creating} onOpenChange={setCreating} />
       ) : null}
@@ -55,47 +69,82 @@ export function CandidatesPage() {
   );
 }
 
-function CandidatesList({ businessUnitId }: { businessUnitId: string }) {
+function CandidatesList({
+  businessUnitId,
+  filters,
+  onFiltersChange,
+}: CandidatesPageProps & { businessUnitId: string }) {
   const { t } = useTranslation();
   const candidates = useQuery(candidatesQueryOptions(businessUnitId));
+  const all = candidates.data?.items ?? [];
+  const visible = filterCandidates(all, filters);
+  const active = hasActiveFilters({ query: filters.query, selected: filters.consents });
+  const clear = () => onFiltersChange({ query: "", consents: [] });
 
-  if (candidates.isPending) {
-    return <QueryLoading testId="candidates-loading" label={t("candidates.loading")} />;
-  }
-  if (candidates.isError) {
-    return (
-      <QueryError
-        error={candidates.error}
-        testId="candidates-error"
-        message={t("candidates.loadFailed")}
-        retryLabel={t("candidates.retry")}
-        onRetry={() => void candidates.refetch()}
-      />
-    );
-  }
-  if (candidates.data.items.length === 0) {
-    return (
-      <EmptyState icon={Users} title={t("candidates.empty.title")} description={t("candidates.empty.description")} />
-    );
-  }
   return (
-    <div className="bg-card overflow-x-auto rounded-md border">
-      <Table data-testid="candidates-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead scope="col">{t("candidates.columns.name")}</TableHead>
-            <TableHead scope="col">{t("candidates.columns.email")}</TableHead>
-            <TableHead scope="col">{t("candidates.columns.consent")}</TableHead>
-            <TableHead scope="col">{t("candidates.columns.retentionUntil")}</TableHead>
-            <TableHead scope="col">{t("candidates.columns.added")}</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {candidates.data.items.map((candidate) => (
-            <CandidateRow key={candidate.id} candidate={candidate} />
-          ))}
-        </TableBody>
-      </Table>
+    <div className="flex flex-col gap-4">
+      <ListFilterBar
+        testIdPrefix="candidates"
+        query={filters.query}
+        onQueryChange={(query) => onFiltersChange({ ...filters, query })}
+        searchLabel={t("candidates.filters.searchLabel")}
+        searchPlaceholder={t("candidates.filters.searchPlaceholder")}
+        filterLabel={t("candidates.filters.consentLabel")}
+        options={CONSENT_FILTERS.map((consent) => ({
+          value: consent,
+          label: t(`candidates.filters.consents.${consent}`),
+        }))}
+        selected={filters.consents}
+        onSelectedChange={(consents) => onFiltersChange({ ...filters, consents })}
+        resultCount={visible.length}
+        hasFilters={active}
+        onClear={clear}
+      />
+      {candidates.isPending ? <QueryLoading testId="candidates-loading" label={t("candidates.loading")} /> : null}
+      {candidates.isError ? (
+        <QueryError
+          error={candidates.error}
+          testId="candidates-error"
+          message={t("candidates.loadFailed")}
+          retryLabel={t("candidates.retry")}
+          onRetry={() => void candidates.refetch()}
+        />
+      ) : null}
+      {candidates.data && all.length === 0 ? (
+        <EmptyState icon={Users} title={t("candidates.empty.title")} description={t("candidates.empty.description")} />
+      ) : null}
+      {candidates.data && all.length > 0 && visible.length === 0 ? (
+        <EmptyState
+          icon={Users}
+          title={t("candidates.emptyFiltered.title")}
+          description={t("candidates.emptyFiltered.description")}
+          action={
+            <Button variant="outline" size="sm" onClick={clear} data-testid="candidates-empty-clear">
+              {t("common.filters.clear")}
+            </Button>
+          }
+        />
+      ) : null}
+      {candidates.data && visible.length > 0 ? (
+        <div className="bg-card overflow-x-auto rounded-md border">
+          <Table data-testid="candidates-table">
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">{t("candidates.columns.name")}</TableHead>
+                <TableHead scope="col">{t("candidates.columns.email")}</TableHead>
+                <TableHead scope="col">{t("candidates.columns.consent")}</TableHead>
+                <TableHead scope="col">{t("candidates.columns.retentionUntil")}</TableHead>
+                <TableHead scope="col">{t("candidates.columns.added")}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {visible.map((candidate) => (
+                <CandidateRow key={candidate.id} candidate={candidate} />
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      ) : null}
     </div>
   );
 }
