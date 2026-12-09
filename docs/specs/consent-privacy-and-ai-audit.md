@@ -1014,6 +1014,7 @@ Added to `GLOSSARY.md` by S1, in a new "Privacy and AI audit" section.
 - **Privacy profile**: a Country Pack's privacy rules: notices, rights deadlines, retention rule, legal hold, and talent pool validity.
 - **Effective privacy profile**: the combination of the business unit's and the candidate's country's privacy profiles that governs one candidate.
 - **Consent guard**: `require_active_consent`, the check every AI path passes before it uses a candidate's data.
+- **Consent recovery.** In both database layouts, the shared guard and candidate gateway apply ADR 0004 §2 to every feature using an affected candidate-purpose pair. An active row on the restored database alone cannot authorize input reads, provider dispatch or result publication.
 - **Consent proof**: the value the consent guard returns, bound to its transaction, which an AI path must hold to read candidate data for AI and to store an AI result.
 - **Consent ticket**: an owned copy of a consent proof's identity that authorizes one AI gateway call with candidate data, between the read and the commit.
 - **AI audit log (`ai_scoring_audit_logs`)**: the append-only, hash-chained record of every AI operation on a candidate's data, without PII.
