@@ -575,6 +575,8 @@ Depends on: S1a, ATS-004 S1, ATS-004 S2, ATS-002 I3 (§11.4). It also uses the e
 11. Starting a session and each inbound answer update the candidate's activity (test with the injectable clock); `audit_logs` rows of §6.1, §7.5, and §7.8 with IDs only (canary over bodies, addresses, and question text).
 12. **Proptest, zero cross-tenant access:** the harness covers the three new tables and every new operation, with foreign organization, unit, job, application, session, message, and account IDs in the path and the body. The edition parity transcript gains a session started over the fake channel.
 
+   **Address suppression recovery.** In both layouts, restore a target that predates a committed address-only suppression, with no associated session or recording and with the same account and credential generation. Test the production session start and a guarded delivery claim for that digest. Before A4 continuity is verified, assert no new session, send claim, consumed delivery attempt or provider request. After release, the verified suppression continues to refuse ordinary delivery. In S1b establish the suppression with the deterministic channel fixture.
+
 ### S2. WhatsApp Cloud API: adapter, webhooks, the 24-hour window, and the inspector (backend; full gate)
 
 Depends on: S1b. Waits for: the ADR answering A1, A2, and A8. Webhook authentication: its pull request gets the adversarial review.
@@ -600,6 +602,8 @@ Depends on: S1b. Waits for: the ADR answering A1, A2, and A8. Webhook authentica
    **Button credential recovery.** Exercise promotion and restore with a database and serving key that agree on an earlier generation. Verify no button credential can be issued or redeemed while continuity is unverified. Use a barrier before the first provider request write of a signed opening, close recovery admission, and require zero requests. After authority is verified or a fresh rotation completes, verify that a new button works and an earlier payload writes no consent.
 6. The channel inspector (§7.15) with its WhatsApp side: an integration test runs a whole text session through the real adapter, the real webhook route, and the inspector (opening template, choice `2`, two answers, closing) and reads the sent messages back from the inspector. The media download refuses an `http` URL, a host outside `WHATSAPP_MEDIA_HOSTS`, and a redirect, and sends the access token to none of them (tests).
 7. `docs/deployment/messaging.md`: creating the dedicated Meta app, operator provisioning, withdrawal, recovery by rotation of its verified secret and route binding, ownership, account status and signing-authority continuity after failover or restore, the webhook URL and verify token, the template bodies to register per locale (§6.3), the delivery guarantee (§7.8), `SCREENING_REPLY_DAYS`, `SCREENING_TURN_DEBOUNCE_SECONDS`, `SCREENING_PAGE_TOKEN_KEY` and its rotation, `WHATSAPP_GRAPH_BASE_URL`, and `WHATSAPP_MEDIA_HOSTS`.
+
+   Exercise the address suppression recovery case against a signed address-only WhatsApp STOP with the production adapter. Verify suppression can still be recorded on authenticated ingress while the address is closed to ordinary delivery.
 
 ### S3. Audio, transcription, rubric scoring, and the follow-up (backend; full gate)
 
@@ -635,6 +639,8 @@ Depends on: S1b. Waits for: the ADR answering A5. Changes the LLM gateway, candi
 10. An S1b session with `ai_review = granted` (a candidate whose phone is enrolled, ADR 0010 §5) runs end to end with audio over `FakeChannel`: download, store, transcribe, score, follow-up, next question, `completed`, and the idle check of S1b criterion 8.
 11. **Proptest, zero cross-tenant access** covers the new table, the audio operation, and the two handover routes.
 
+   **Screening consent recovery.** In both layouts, restore a target from before a committed consent withdrawal and its screening hook. Keep provider configuration and screening key generation unchanged. Exercise withdrawal of recording consent and AI scoring consent separately. Verify zero provider requests that depend on the withdrawn grant, including scoring repair, and no stale result or success audit when a claimant resumes on the recovered target. Under §7.5 and §7.14, verify that authorized reads cannot expose the transcript or derived outputs that the hook cleared, including after recovery is verified. Exercise the pending-intent case and verify that it does not release the affected scope.
+
 ### S4. SMS and the email answer page (backend and frontend; full gate)
 
 Depends on: S1b, S3. Waits for: the ADR answering A9. Webhook authentication and a public token-authenticated page: its pull request gets the adversarial review.
@@ -653,6 +659,8 @@ Depends on: S1b, S3. Waits for: the ADR answering A9. Webhook authentication and
 5. **Differential test extended:** an SMS text `T` and text `T` typed through the page operations give the same provider inputs and results as S3 criterion 7.
 6. **The answer page** `/screening/open#token=…` (public, outside the app shell, in the candidate's locale): it takes the token from the fragment and removes it from the address bar and history at once; shows the organization, the job, and the three notices; offers the two choices and "Stop"; shows one question at a time with a text area, the follow-up when one comes, a progress count, and a final thank-you; for a WhatsApp or SMS session it shows the notices and tells the candidate to reply in the chat. Deterministic `data-testid`s (REL-07), semantic tokens only, keyboard reachable.
 7. Playwright E2E (`frontend/e2e/screening-email-sms.spec.ts`): a recruiter starts a screening for a US job whose candidate has no phone; the email reaches Mailpit; the candidate opens the link, chooses human review, answers each question, and sees the thank-you; the staff timeline shows the answers; a second candidate with a phone gets an SMS through the inspector after the recruiter ticks the contact attestation, replies through it, and sends `STOP` to a third question; their session is `opted_out`, and a new start for that number is refused with the suppressed reason. In `en-US` and `pt-BR`, Light and Dark.
+
+   Repeat the A4 address suppression recovery case with a signed address-only SMS STOP through the production Twilio route. Verify that restored delivery remains closed while continuity is unknown and suppression still applies after verification.
 
 ### S5. Screening panel and settings pages (frontend)
 
