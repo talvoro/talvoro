@@ -1499,14 +1499,14 @@ and outcome writers, and obtain its authenticated final journal position
 and digest from an independently durable, rollback-protected authority
 outside the recovery domain of both the database and the journal. The
 authority serializes epoch closure with journal appends and seals a
-watermark that covers every registration and outcome accepted before
+watermark that covers every registration, outcome and pending screening STOP accepted before
 closure. Recover the complete journal through that watermark and verify
 the epoch, sequence continuity, and digest against the seal. Refuse an
 older readable copy even if its records agree with the database. A missing,
 stale, or unverifiable seal keeps both paths closed. The independent
 authority is also the source of the current epoch. Each epoch transition
 atomically records its predecessor and the predecessor's seal, and carries
-forward the authenticated outstanding registrations and provider handoffs
+forward the authenticated outstanding registrations, provider handoffs and pending screening STOPs
 or references that provably enumerate them, before publishing the successor.
 If continuity or the outstanding set cannot be established, the transition
 cannot authorize recovery to reopen either path. On restart, read the
@@ -1548,6 +1548,10 @@ unverifiable, or mismatched identity or release evidence keeps the affected
 path closed. Reject an authentic proof from another boundary, target, or
 prior restore or promotion, including one with the same lineage and replay
 position.
+The [screening STOP recovery contract](../adr/0018-asynchronous-screening.md#a4-outbound-claim-and-24-hour-window) permits two narrowly scoped actions before ordinary release. The independent authority authenticates a STOP intake writer and atomically checks its current epoch, the selected serving identity and verified ingress authority before appending the idempotent pending record. The intake path has no serving-database write permission. A recovery writer may settle only an exact pending record on the verified target and under the address guard, after all older operations affecting that scope are reconciled and the target proves their retained replay boundaries. The recovery authority verifies the writer's actual live connection against the same instance, promotion or restore identity and epoch required for ordinary release. It issues no authority for an ordinary eligibility change, content projection or external dispatch. Settlement may only add suppression and apply the guarded effective STOP and cleanup-obligation writes allowed by ADR 0018. It takes one original transaction registration and marker.
+
+Keep the pending record in the outstanding inventory across epoch closure, restart and recovery of an interrupted settlement. Retire it only after verifying the original settlement marker and effects on eligible targets, then carry that outcome across later epochs as an ordinary verified recovery boundary. Serialize pending intake with the independent release decision so a scope opens only with no unresolved pending STOP and no intake that can still commit under the closed fence. Ordinary code paths still require the normal release. Verify append, settlement and release ordering with a pending STOP inherited across a second epoch transition.
+
 Compare the complete boundary set used for that decision with the set
 independently authenticated by the current authority. Missing, unexpected, or
 unverifiable records keep both paths fenced across restart.
