@@ -40,10 +40,10 @@ Every other lock comes after the candidate row. With one order there is no deadl
 
 The type rules make the right path the easy one, but Rust cannot stop feature code from copying text it read for a staff screen into `complete`. Review enforces that rule (a candidate field never reaches `LlmGateway::complete`), and so does the spec's proptest: the fake provider records every input and fails when a candidate's canary arrives without an active consent.
 
-**Two transactions, never one around the AI call.** An AI call takes seconds. Holding a transaction, and the candidate row lock, open that long would block every consent change for that candidate and pin a pooled connection. So an AI operation runs in three steps:
+**Consent checks before and after the AI call.** An AI call takes seconds. Holding a transaction, and the candidate row lock, open that long would block every consent change for that candidate and pin a pooled connection. So an AI operation runs in three steps:
 
 1. **Before the call:** a `TenantTx` runs the guard, reads the inputs with the proof, takes a ticket, and commits.
-2. **The call:** `complete_for_candidate` with the ticket, outside any transaction.
+2. **The call:** for affected pairs, the gateway runs the fresh guarded admission above for each provider dispatch and closes that transaction before provider I/O. The provider call itself always runs outside any transaction.
 3. **The commit:** a new `TenantTx` runs the guard again, which locks the candidate row `FOR SHARE`. If the new proof's `consent_id` equals the ticket's, the result and its audit row are written and committed. Otherwise the result is discarded: nothing is stored, no audit row is written, and `ai.discarded_consent_changed` is written to `audit_logs` (with the purpose and both consent IDs, never the result).
 
 **A withdrawal during the call.** The candidate row lock orders the two commits:
