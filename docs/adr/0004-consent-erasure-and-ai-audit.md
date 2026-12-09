@@ -153,7 +153,7 @@ pub trait CandidateDataProvider: Send + Sync {
 1. lock the candidate row (section 1); if it is already anonymized, return the original receipt and stop;
 2. call each provider's `erase`; the candidate provider sets every PII column to null and sets `anonymized_at`; the request provider removes `message` and `response`; the AI audit provider deletes the payloads (section 5); the portal provider deletes every link and session;
 3. write a `withdrawn` ledger row for every active consent;
-4. insert one `object_deletions` row per returned object key (organization, erasure request, object key, created time), and enqueue the Underway job `privacy.delete_objects` with `enqueue_using` on the same transaction;
+4. insert one `object_deletions` row per ordinary returned object key (organization, erasure request, object key, created time) and the attempt-aware screening rows described below, and enqueue the Underway job `privacy.delete_objects` with `enqueue_using` on the same transaction;
 5. complete the privacy request and write `erasure.completed`;
 6. commit.
 
