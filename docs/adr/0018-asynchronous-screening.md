@@ -24,9 +24,13 @@ Schedule each counted inbound trigger with the configured debounce (10 seconds b
 
 Persist a single transcription attempt per message before dispatch under the same candidate and session guards. The claimant commits the transcript and its audit independently of the turn fence, under the fresh consent and session checks. A competing turn retries through the queue while the attempt is in flight and then reuses its result. Give the attempt a bounded deadline. Recover an expired attempt without a second provider dispatch by marking it failed for evaluation, which leaves the audio for staff review. The worker never holds a lock during the call.
 
-Commit the upload intent and its exclusive attempt owner before I/O under the candidate → application → session → message lock order. At admission, recheck that the candidate is eligible and the session is still open, then persist that this owner may have started the write. Admit it at most once, before the database-clock `media_upload_start_by` (default 60 seconds after the intent), and bound the request to 120 seconds by default. Use one storage write per admission. Competing turns reuse a confirmed result or retry through the queue without uploading while a live attempt owns the key. A replacement may claim the same key only if the previous attempt was never admitted or storage definitively rejected the write with no possibility of a later write. An expired deadline, timeout, or worker death does not prove that. After an ambiguous result, leave the intent pending for reconciliation, mark the audio unavailable for evaluation when the attempt expires, and do not start a second write to the key.
+Commit the upload intent and its exclusive attempt owner before I/O under the candidate → application → session → message lock order. At admission, recheck that the candidate is eligible and the session is still open, then persist that this owner may have started the write. Admit it at most once, before the database-clock `media_upload_start_by` (default 60 seconds after the intent), and bound the request to 120 seconds by default. Recheck the start deadline immediately before dispatch. Use one storage write per admission. Competing turns reuse a confirmed result or retry through the queue without uploading while a live attempt owns the key. A replacement may claim the same key only if the previous attempt was never admitted or storage definitively rejected the write with no possibility of a later write. An expired deadline, timeout, or worker death does not prove that. After an ambiguous result, leave the intent pending for reconciliation, mark the audio unavailable for evaluation when the attempt expires, and do not start a second write to the key.
 
-Serialize confirmation with stop and erasure on the candidate lock and require the current attempt owner. Only a definitive completed write can confirm the key. When stop or erasure has already won, enqueue immediate and scheduled deletion under ADR 0004 §7 instead. The sweep preserves an unresolved intent until the configured reconciliation age (default 30 minutes) and the stored start-plus-request deadline have both elapsed. It then records immediate deletion and a further pass after the reconciliation interval in the same transaction that clears the intent on an ended or erased session. The further pass remains pending independently of the immediate pass. Both delete every version under the key. Use a two-worker storage test with a barrier after admission: a second turn cannot write or confirm while the owner is paused, and stop or erasure followed by owner failure leaves no object version after the deletion passes.
+Serialize confirmation with stop and erasure on the candidate lock and require the current attempt owner. Only a definitive completed write can confirm a key on an eligible session. When stop or erasure wins, make the media inaccessible at once and queue immediate deletion under ADR 0004 §7. In the same guarded transaction, preserve a tenant-scoped cleanup record for every admitted attempt whose write could still land. The attempt owner records a definitive storage result against that record even if the session ended or the message reference was cleared. Retain only the opaque object key, attempt identity, scheduling state, and terminal-write evidence needed for cleanup. Clearing a message's media reference and completing an ordinary deletion pass must leave this record intact.
+
+Delete every version under the key and repeat through the scheduled sweep at the configured reconciliation interval (default 30 minutes), even when a pass finds an empty key. Retire the cleanup record only after the attempt is proven unable to issue or complete another write and a deletion pass started after that proof removes every version. Proof can come from a definitive terminal result for the one admitted write or an enforceable storage-side fence. A client deadline, a lost response, worker disappearance, or an empty key supplies no such proof. For the existing S3 adapter, keep reconciling ambiguous writes without a fixed pass limit and surface aged records through content-free operational telemetry. Unadmitted intents can be retired once admission is closed under the candidate lock. This decision replaces the fixed two-pass retirement condition in spec §7.10 while retaining its immediate and scheduled deletion requirements.
+
+Use deterministic storage barriers to prove that a competing turn cannot write or confirm while the owner is paused. Exercise both stop and erasure with an admitted write outstanding through the immediate and scheduled deletion passes, then allow the write to finish. Assert that cleanup survives those passes, deletes every late version, and only retires after terminal evidence and a final deletion. Cover an ambiguous result with no terminal evidence and assert that even an empty key leaves cleanup scheduled.
 
 ## A4. Outbound claim and 24-hour window
 
@@ -57,10 +61,10 @@ SELECT NOT EXISTS (
     SELECT 1
     FROM underway.task AS task
     WHERE task.state IN ('pending', 'in_progress')
-      AND task.input->>'organization_id' = ($1::uuid)::text
+      AND task.input -> 'step_input' ->> 'organization_id' = ($1::uuid)::text
       AND (
           (task.task_queue_name = 'screening.turn'
-           AND task.input->>'session_id' = ($2::uuid)::text)
+           AND task.input -> 'step_input' ->> 'session_id' = ($2::uuid)::text)
           OR
           (task.task_queue_name = 'messaging.deliver'
            AND EXISTS (
@@ -68,13 +72,13 @@ SELECT NOT EXISTS (
                FROM messaging_messages AS message
                WHERE message.organization_id = $1
                  AND message.session_id = $2
-                 AND message.id::text = task.input->>'message_id'
+                 AND message.id::text = task.input -> 'step_input' ->> 'message_id'
            ))
       )
 ) AS session_queue_idle;
 ```
 
-Underway represents delayed and retry-waiting work as pending. Assert terminal session state and wait for this predicate in the same fixture through its bounded verification assertion. No production staff or candidate route exposes queue rows.
+Underway stores the job identity under `step_input` and represents delayed and retry-waiting work as pending. Enqueue each job type through its production adapter in a controlled fixture and assert that the predicate is false while that job is outstanding, testing each type independently. In the full-loop fixture, assert terminal session state and wait for the same predicate to become true through its bounded verification assertion. No production staff or candidate route exposes queue rows.
 
 ## A8. Test inspector
 
