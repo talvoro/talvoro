@@ -208,6 +208,7 @@ const USER_CONTENT_FILES = [
   "src/components/jobs/job-page.tsx",
   "src/components/jobs/jobs-page.tsx",
   "src/components/jobs/user-content.ts",
+  "src/components/overview/overview-page.tsx",
   "src/components/privacy/consent-card.tsx",
   "src/components/privacy/consent-receipt-page.tsx",
   "src/components/privacy/notice-text.tsx",
