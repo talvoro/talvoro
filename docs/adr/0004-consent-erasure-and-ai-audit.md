@@ -134,19 +134,25 @@ The chained row keeps what the AI Act's record-keeping asks for and holds no per
 **A registry of candidate data.** `ats_core::privacy::registry` holds one `CandidateDataProvider` per module that stores data about candidates:
 
 ```rust
+pub enum ErasureStorageObligation {
+    Object(ObjectKey),
+    ScreeningAttempt(ScreeningCleanupBinding),
+}
+
 pub trait CandidateDataProvider: Send + Sync {
     /// Tables this provider owns that have a `candidate_id` column, or whose rows it erases.
     fn tables(&self) -> &'static [&'static str];
     /// This module's section of the candidate's export.
     fn export<'a>(&'a self, tx: &'a mut TenantTx, candidate: &'a CandidateRef) -> BoxFuture<'a, Result<ExportSection, PrivacyError>>;
-    /// Removes the candidate's personal data from this module's tables and returns the stored
-    /// objects to delete.
-    fn erase<'a>(&'a self, tx: &'a mut TenantTx, candidate: &'a CandidateRef) -> BoxFuture<'a, Result<Vec<ObjectKey>, PrivacyError>>;
+    /// Removes candidate data and returns the storage obligations of this transaction.
+    fn erase<'a>(&'a self, tx: &'a mut TenantTx, candidate: &'a CandidateRef) -> BoxFuture<'a, Result<Vec<ErasureStorageObligation>, PrivacyError>>;
 }
 ```
 
 - The registry is a static list in `ats-core`; every module that stores candidate data lives in `ats-core` and registers there. The Enterprise build stores no candidate data.
 - A schema test lists every `public` table with a `candidate_id` column and fails unless a provider claims it or an explicit list in the test keeps it on purpose, with a reason. In this epic that list holds only `privacy_consents`, which stores no PII and is the proof that past processing was lawful. A provider may erase only some columns and keep the row, as the spec's §5.8 requires for candidates and privacy requests.
+
+Ordinary providers return `Object` and keep the existing key semantics. Only the screening provider creates a `ScreeningCleanupBinding`. It carries the organization ID, exact recorded key and upload attempt ID. The provider discovers these bindings and records their guarded cleanup authorization before scrubbing the candidate associations. The shared transaction consumes the typed results, matches each binding against the authorized cleanup record under the same attempt guard, inserts or finds the matching outbox row, and registers its actual intent ID in the request's expected storage obligations when a request exists. A binding that cannot be matched fails the transaction. A screening key cannot enter the ordinary object-key path. Repeated results for the same attempt are idempotent and distinct attempts at the same key stay separate.
 
 **One transaction, and an outbox for objects.** Erasure runs in one `TenantTx`:
 
