@@ -97,6 +97,8 @@ A new column means a new tag (`…v2`), and verification reads the version from 
 
 **Algorithm:** SHA-256 (`sha2`, already a dependency).
 
+**Screening recovery admission (ATS-008).** Apply ADR 0018 A3 and ATS-002 §7.7 and §7.9 to the authorized snapshot supplying either whole-chain result. Both the standalone verification and the EU AI Act pack use the full organization chain for this check, regardless of the report’s row filters. Hold verified admission through any success audit commit and response admission. Compute the result from the original stored chain.
+
 **Verification** (`POST /v1/ai-audit-logs/verify`) reads the organization's rows in `chain_seq` order, in batches, in a `TenantTx`. It reports the first entry where any of these fails:
 
 - `chain_seq` is not the previous one plus 1 (a removed row is reported at the first row after the gap);
