@@ -348,6 +348,152 @@ fn accents_never_hide_a_match_in_either_direction() {
     );
 }
 
+/// S2c: a look-alike letter from another script cannot hide a `block` phrase, and lawful
+/// text in one script (wholly Cyrillic, or pt-BR with its accents) is not flagged. The
+/// look-alike is only folded for matching: the finding is the phrase rule's own finding,
+/// with the job's own text as its excerpt.
+#[test]
+fn look_alike_letters_do_not_hide_a_block_phrase() {
+    // Cyrillic small letter ie (U+0435) for e in "Men", in an en-US job.
+    let mut content = compliant_job("US", JobLanguage::EnUs);
+    content.title = "M\u{0435}n only".to_owned();
+    let report = JobGuardrail::check(&content);
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .map(|f| (f.rule_id, f.severity, f.pointer.as_str()))
+            .collect::<Vec<_>>(),
+        [("generic.sex.preference", Severity::Block, "/title")]
+    );
+    assert!(report.blocking);
+    assert_eq!(
+        report.findings[0].text.as_ref().unwrap().excerpt,
+        content.title
+    );
+    assert_offsets(&content, &report);
+
+    // Cyrillic o (U+043E) for o in a pt-BR phrase of the same rule, read from the pack data
+    // so no pt-BR text lives in Rust, in a pt-BR job.
+    let phrase = source_phrases()
+        .into_iter()
+        .find(|(_, language, rule_id, phrase)| {
+            *language == JobLanguage::PtBr
+                && *rule_id == "generic.sex.preference"
+                && phrase.contains('o')
+        })
+        .map(|(_, _, _, phrase)| phrase.to_owned())
+        .expect("a pt-BR phrase of generic.sex.preference with an o");
+    let mut content = compliant_job("BR", JobLanguage::PtBr);
+    content.title = phrase.replacen('o', "\u{043E}", 1);
+    let report = JobGuardrail::check(&content);
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .map(|f| (f.rule_id, f.severity))
+            .collect::<Vec<_>>(),
+        [("generic.sex.preference", Severity::Block)]
+    );
+    assert_offsets(&content, &report);
+
+    // The Cyrillic e in a knockout question still blocks, in every pack.
+    for code in ["US", "DE", "BR", "JP"] {
+        let mut content = compliant_job(code, JobLanguage::EnUs);
+        content.knockout_questions = vec![question("Are you pr\u{0435}gnant?")];
+        let report = JobGuardrail::check(&content);
+        assert_eq!(
+            summary(&report),
+            [(
+                "/knockout_questions/0/question",
+                "generic.knockout.pregnancy",
+                Some((0, 16))
+            )],
+            "{code}"
+        );
+        assert_offsets(&content, &report);
+    }
+
+    // Lawful text in one script produces no finding: the wholly Cyrillic and accented
+    // pt-BR sentences are committed vectors (country_packs), run by
+    // `every_pack_passes_its_test_vectors`.
+}
+
+/// The look-alike letters a Latin letter can be hidden behind in a checked text: Cyrillic,
+/// Greek, Armenian, and Cherokee letters whose glyph is the Latin letter's glyph. Written
+/// out here rather than read from the matcher's table, so a missing table entry is a failing
+/// test, not a skipped case.
+fn look_alikes(c: char) -> Vec<char> {
+    match c {
+        'a' => vec!['\u{0430}', '\u{03B1}'],
+        'b' => vec!['\u{03B2}'],
+        'c' => vec!['\u{0441}'],
+        'd' => vec!['\u{03B4}'],
+        'e' => vec!['\u{0435}'],
+        'f' => vec!['\u{03DC}'],
+        'h' => vec!['\u{04BB}'],
+        'i' => vec!['\u{0456}', '\u{03B9}'],
+        'j' => vec!['\u{0458}'],
+        'k' => vec!['\u{043A}', '\u{03BA}'],
+        'l' => vec!['\u{0406}', '\u{04CF}'],
+        'm' => vec!['\u{039C}'],
+        'n' => vec!['\u{03B7}'],
+        'o' => vec!['\u{043E}', '\u{03BF}', '\u{0585}'],
+        'p' => vec!['\u{0440}', '\u{03C1}'],
+        'q' => vec!['\u{051B}'],
+        'r' => vec!['\u{0433}'],
+        's' => vec!['\u{0455}'],
+        't' => vec!['\u{0442}', '\u{03C4}'],
+        'u' => vec!['\u{03C5}'],
+        'v' => vec!['\u{03BD}'],
+        'w' => vec!['\u{0448}'],
+        'x' => vec!['\u{0445}'],
+        'y' => vec!['\u{0443}'],
+        'z' => vec!['\u{0396}'],
+        _ => Vec::new(),
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// S2c: replacing one letter of any rule phrase by a look-alike letter from another
+    /// script changes neither which rules match nor whether the offsets cover the text.
+    #[test]
+    fn look_alike_letters_never_change_which_rule_matches(
+        phrase_choice in any::<prop::sample::Index>(),
+        at_choice in any::<prop::sample::Index>(),
+        variant_choice in any::<prop::sample::Index>(),
+    ) {
+        let phrases = source_phrases();
+        let (pack, language, rule_id, phrase) = *phrase_choice.get(&phrases);
+        let plain = written(phrase);
+        let positions: Vec<usize> = plain
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| !look_alikes(*c).is_empty())
+            .map(|(index, _)| index)
+            .collect();
+        prop_assume!(!positions.is_empty());
+        let at = positions[at_choice.index(positions.len())];
+        let original = plain.chars().nth(at).expect("a chosen position");
+        let variants = look_alikes(original);
+        let look_alike = variants[variant_choice.index(variants.len())];
+        let hidden: String = plain
+            .chars()
+            .enumerate()
+            .map(|(index, c)| if index == at { look_alike } else { c })
+            .collect();
+        let expected = field_rules(pack, language, rule_id, &plain);
+        prop_assert!(expected.contains(&rule_id));
+        prop_assert_eq!(field_rules(pack, language, rule_id, &hidden), expected, "{:?}", hidden);
+    }
+}
+
 /// AC 6: the pay rules of spec §6.2.
 #[test]
 fn pay_rules_give_the_findings_of_the_spec() {

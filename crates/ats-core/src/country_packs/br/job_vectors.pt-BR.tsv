@@ -21,6 +21,10 @@ none	Maiores de 18 anos.
 none	Atendimento a gestantes.
 none	A aparência dos relatórios.
 none	A aparencia dos relatorios.
+# Look-alike letters from another script, written as escapes (S2c): a Cyrillic o hides a block phrase in pt-BR. A wholly Cyrillic text is lawful text in one script and must not flag, and neither is accented pt-BR prose with no phrase in it.
+generic.sex.preference	Somente h\u{043E}mens.
+none	Мы приветствуем всех кандидатов.
+none	A gestão da equipe valoriza a experiência de todos.
 # Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. The pack adds no knockout rule: the baseline's apply, and so do the pack's rules of scope all.
 generic.knockout.disability	Você tem alguma deficiência?	knockout_question
 generic.knockout.nationality	Você é brasileiro?	knockout_question

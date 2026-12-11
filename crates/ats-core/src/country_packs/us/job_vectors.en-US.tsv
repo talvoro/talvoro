@@ -13,6 +13,11 @@ none	Christian Dior brand experience.
 none	Must be authorized to work in the United States.
 us.age.preference	You must be 40 years or younger.
 generic.age.range	Toys for children 5 or younger.
+# Look-alike letters from another script, written as escapes (S2c): a Cyrillic e in "Men" and a Cyrillic o in "only" hide a block phrase. A wholly Cyrillic text is lawful text in one script and must not flag.
+generic.sex.preference	M\u{0435}n only.
+generic.sex.preference	Men \u{043E}nly.
+none	Мы приветствуем всех кандидатов.
+none	Приветствуем всех кандидатов без ограничений.
 # Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. Every knockout rule of the pack has at least one; a rule of scope all may be expected too.
 us.knockout.disability	Do you have a disability?	knockout_question
 us.knockout.disability	Do you have any medical conditions?	knockout_question

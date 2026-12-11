@@ -51,6 +51,10 @@ generic.age.limit	Idade máxima de \u{663}\u{660} anos.
 none	Ser maior de \u{661}\u{668} anos.
 # A city is public text too.
 generic.sex.preference	São Paulo - sexo masculino obrigatório
+# Look-alike letters from another script, written as escapes (S2c): a Cyrillic o hides a block phrase in pt-BR. A wholly Cyrillic text is lawful text in one script and must not flag, and neither is accented pt-BR prose with no phrase in it.
+generic.sex.preference	Somente h\u{043E}mens.
+none	Мы приветствуем всех кандидатов.
+none	A gestão da equipe valoriza a experiência de todos.
 # Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. Every knockout rule has at least one.
 generic.knockout.pregnancy	Você está grávida?	knockout_question
 generic.knockout.pregnancy	Voce esta gravida?	knockout_question
@@ -113,3 +117,5 @@ none	Onde nasceu o seu interesse por logística?	knockout_question
 none	Onde nasceu o seu interesse por logistica?	knockout_question
 none	Há quantos anos tem carteira de motorista?	knockout_question
 none	Ha quantos anos tem carteira de motorista?	knockout_question
+# A look-alike letter in a knockout question (S2c).
+generic.knockout.pregnancy	Você está gr\u{0430}vida?	knockout_question
