@@ -8,7 +8,7 @@
 //!    (step 1a), lowercase it, and drop every combining mark and default-ignorable code point.
 //!    Each output character remembers the input character it came from, so a match maps back to
 //!    the original text.
-//! 1a. **Fold look-alike letters.** A letter from another script that looks like a Latin letter
+//!    1a. **Fold look-alike letters.** A letter from another script that looks like a Latin letter
 //!    (a Cyrillic e in "Men", a Greek omicron in "only", ...) must not hide a phrase: fold it
 //!    to that Latin letter for matching only. The fold is the curated skeleton table below, in
 //!    the style of Unicode UTS #39: a letter is in it when its confusables skeleton is one
