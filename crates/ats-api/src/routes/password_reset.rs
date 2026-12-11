@@ -330,8 +330,10 @@ pub async fn change_password(
     let passwords = state.passwords.clone();
     let current = Secret::new(request.current_password);
     let new_password = Secret::new(request.new_password);
+    let stored_for_verify = stored.clone();
     let (verification, hash) = tokio::task::spawn_blocking(move || {
-        let verification: Verification = passwords.verify(current.expose(), stored.as_deref());
+        let verification: Verification =
+            passwords.verify(current.expose(), stored_for_verify.as_deref());
         let hash = verification
             .matched
             .then(|| passwords.hash(new_password.expose()));
@@ -353,7 +355,29 @@ pub async fn change_password(
     let hash = hash
         .expect("hashed when the current password matched")
         .map_err(ApiError::internal)?;
+    // One guarded write: under the user row lock sign-in takes, re-read the stored hash and
+    // the status, and lock this session and read it too, before the new hash is written. A
+    // reset confirmation in flight holds the same lock, so this waits for it and then sees
+    // its hash; a deactivation or the end of this session committed since the verification
+    // is seen the same way. Any refusal answers as a wrong current password, writes nothing,
+    // and leaves the throttle reservation counted.
     let mut tx = ctx.tenant_tx().await?;
+    let locked = repo::users::lock_for_sign_in(&mut tx, session.user_id).await?;
+    let may_write = repo::users::may_change_password(stored.as_deref(), locked.as_ref())
+        && repo::sessions::lock_times(&mut tx, session.session_id)
+            .await?
+            .is_some();
+    if !may_write {
+        tracing::info!(
+            event = "auth.password.changed",
+            outcome = "failure",
+            organization_id = %session.organization_id(),
+            user_id = %session.user_id,
+            trace_id,
+            "security event"
+        );
+        return Err(ApiError::InvalidCredentials);
+    }
     repo::users::set_password_hash(&mut tx, session.user_id, &hash).await?;
     let sessions_ended =
         repo::sessions::delete_for_user(&mut tx, session.user_id, Some(session.session_id)).await?;
