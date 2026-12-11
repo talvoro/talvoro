@@ -2270,15 +2270,26 @@ export interface components {
             subdivision_code?: string | null;
         };
         /**
-         * @description The signed-in user, their organization, the business units they can read, and their
-         *     permissions.
+         * @description The caller (the signed-in user, or the API key), their organization, the business units
+         *     they can read, and their permissions.
          */
         Me: {
+            /** @description The API key of a request authenticated with one; absent for a signed-in user. */
+            api_key?: components["schemas"]["MeApiKey"];
             business_units: components["schemas"]["MeBusinessUnit"][];
             edition: components["schemas"]["EditionName"];
             organization: components["schemas"]["MeOrganization"];
             permissions: components["schemas"]["MePermissions"];
-            user: components["schemas"]["MeUser"];
+            user?: null | components["schemas"]["MeUser"];
+        };
+        /** @description The API key a request authenticated with. */
+        MeApiKey: {
+            /** @description `tlv_<key_id>`: identifies the key and cannot authenticate. */
+            display_prefix: string;
+            grant: components["schemas"]["ApiKeyGrantBody"];
+            /** Format: uuid */
+            id: string;
+            name: string;
         };
         /** @description A business unit the signed-in user can read. */
         MeBusinessUnit: {
@@ -3658,7 +3669,7 @@ export interface operations {
                     "application/json": components["schemas"]["Me"];
                 };
             };
-            /** @description Invalid Credentials: the organization, email, or password is incorrect, or the user is deactivated. One body for every cause. */
+            /** @description Invalid Credentials: the organization, email, or password is incorrect, or the user is deactivated. One body for every cause. Or Unauthenticated: the request carries an `Authorization` header, so it sets no session. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3724,6 +3735,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Unauthenticated: the request carries an `Authorization` header. A request with an API key never ends or clears a session. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
             };
             /** @description CSRF Rejected: `Origin` is missing or not the public origin. The session is kept. */
             403: {
@@ -5554,6 +5574,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Unauthenticated: the request carries an `Authorization` header, so it signs nothing in. Nothing changes and the invitation still works. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description CSRF Rejected: `Origin` is missing or not the public origin. Nothing changes and the invitation still works. */
             403: {
                 headers: {
@@ -5965,7 +5994,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The signed-in user. */
+            /** @description The signed-in user, or the API key. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5974,7 +6003,7 @@ export interface operations {
                     "application/json": components["schemas"]["Me"];
                 };
             };
-            /** @description Unauthenticated: no session, or it expired or ended. */
+            /** @description Unauthenticated: no session or API key, or it expired, ended, or was revoked. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6023,7 +6052,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description CSRF Rejected: `Origin` is missing or not the public origin. */
+            /** @description Forbidden: the request is authenticated by an API key, which never changes its creator's password; or CSRF Rejected: `Origin` is missing or not the public origin. */
             403: {
                 headers: {
                     [name: string]: unknown;

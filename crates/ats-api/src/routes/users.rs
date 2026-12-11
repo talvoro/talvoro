@@ -23,7 +23,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::app::AppState;
-use crate::auth::{AuthContext, Principal};
+use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiJson, ProblemDetails};
 use crate::request_id::RequestId;
 use crate::routes::auth::{OrgRoleName, trace_id};
@@ -155,9 +155,9 @@ async fn user_body(ctx: &AuthContext, tx: &mut TenantTx, id: UserId) -> Result<U
 }
 
 fn caller_id(ctx: &AuthContext) -> UserId {
-    match ctx.principal {
-        Principal::User { user_id, .. } => user_id,
-    }
+    // A signed-in user, or — unreachable while team writes are closed to keys until
+    // S8a3 — an API key's creator, as audit metadata only.
+    ctx.responsible_user()
 }
 
 /// Loads a user of the caller's organization (`404` otherwise), then checks `users.manage`, and
@@ -257,6 +257,8 @@ pub async fn update_user(
     Path(raw_id): Path<String>,
     ApiJson(request): ApiJson<UpdateUser>,
 ) -> Result<Json<UserBody>, ApiError> {
+    // Team operations stay closed to API keys until S8a3 (S8a2 rule 2).
+    ctx.require_user_session()?;
     let mut tx = ctx.tenant_tx().await?;
     let user = managed_user(&ctx, &mut tx, &raw_id).await?;
     let new_role = request.org_role.map(org_role).unwrap_or(user.org_role);
@@ -332,6 +334,7 @@ pub async fn replace_user_memberships(
     Path(raw_id): Path<String>,
     ApiJson(request): ApiJson<Vec<MembershipBody>>,
 ) -> Result<Json<UserBody>, ApiError> {
+    ctx.require_user_session()?;
     let mut tx = ctx.tenant_tx().await?;
     let id = UserId::from_uuid(path_id(&raw_id)?);
     let user = repo::users::get(&mut tx, id)
@@ -387,6 +390,7 @@ pub async fn deactivate_user(
     ctx: AuthContext,
     Path(raw_id): Path<String>,
 ) -> Result<Json<UserBody>, ApiError> {
+    ctx.require_user_session()?;
     let mut tx = ctx.tenant_tx().await?;
     let user = managed_user(&ctx, &mut tx, &raw_id).await?;
     if user.id == caller_id(&ctx) {
@@ -435,6 +439,7 @@ pub async fn reactivate_user(
     ctx: AuthContext,
     Path(raw_id): Path<String>,
 ) -> Result<Json<UserBody>, ApiError> {
+    ctx.require_user_session()?;
     let mut tx = ctx.tenant_tx().await?;
     let user = managed_user(&ctx, &mut tx, &raw_id).await?;
     repo::users::set_status(&mut tx, user.id, UserStatus::Active).await?;
