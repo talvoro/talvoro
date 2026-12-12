@@ -2003,14 +2003,84 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   "status": "withdrawn"
 < }
 
-## 59. the candidate signs out of the privacy portal
+## 59. the owner corrects the candidate's email address
+
+> PATCH /v1/business-units/<id-9>/candidates/<id-31>
+> cookie: session
+> {
+>   "email": "paula.corrected@candidates.example"
+> }
+< 200 application/json
+< {
+<   "anonymized_at": null,
+<   "business_unit_id": "<id-9>",
+<   "consents": {
+<     "ai_scoring": {
+<       "expires_at": null,
+<       "since": "<timestamp>",
+<       "status": "withdrawn"
+<     },
+<     "interview_recording": {
+<       "expires_at": null,
+<       "since": null,
+<       "status": "none"
+<     },
+<     "talent_pool": {
+<       "expires_at": null,
+<       "since": null,
+<       "status": "none"
+<     }
+<   },
+<   "country_code": null,
+<   "created_at": "<timestamp>",
+<   "email": "paula.corrected@candidates.example",
+<   "full_name": "Paula Portal",
+<   "id": "<id-31>",
+<   "last_activity_at": "<timestamp>",
+<   "locale": "en-US",
+<   "masked_fields": [],
+<   "phone": null,
+<   "retention_until": "<timestamp>"
+< }
+
+## 60. the ended portal session is refused
+
+> GET /v1/portal/me
+> cookie: portal
+< 401 application/problem+json
+< {
+<   "detail": "Sign in to continue. The session is missing, expired, or no longer valid.",
+<   "instance": "/v1/portal/me",
+<   "status": 401,
+<   "title": "Unauthenticated",
+<   "trace_id": "<id-37>",
+<   "type": "urn:talvoro:problem:unauthenticated"
+< }
+
+## 61. the ended portal link is refused
+
+> POST /v1/portal/sessions
+> {
+>   "token": "<portal-token>"
+> }
+< 400 application/problem+json
+< {
+<   "detail": "The link is not valid. It may have expired, been used, or been replaced by a newer one.",
+<   "instance": "/v1/portal/sessions",
+<   "status": 400,
+<   "title": "Invalid Token",
+<   "trace_id": "<id-38>",
+<   "type": "urn:talvoro:problem:invalid-token"
+< }
+
+## 62. the candidate signs out of the privacy portal
 
 > DELETE /v1/portal/sessions/current
 > cookie: portal
 < 204 -
 < set-cookie: __Host-talvoro_portal=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0
 
-## 60. the owner erases the candidate
+## 63. the owner erases the candidate
 
 > POST /v1/business-units/<id-9>/candidates/<id-31>/erasure
 > cookie: session
@@ -2020,11 +2090,11 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 < 200 application/json
 < {
 <   "execute_after": "<timestamp>",
-<   "request_id": "<id-37>",
+<   "request_id": "<id-39>",
 <   "status": "scheduled"
 < }
 
-## 61. erasing the candidate again returns the same receipt
+## 64. erasing the candidate again returns the same receipt
 
 > POST /v1/business-units/<id-9>/candidates/<id-31>/erasure
 > cookie: session
@@ -2034,11 +2104,11 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 < 200 application/json
 < {
 <   "execute_after": "<timestamp>",
-<   "request_id": "<id-37>",
+<   "request_id": "<id-39>",
 <   "status": "scheduled"
 < }
 
-## 62. create an API key
+## 65. create an API key
 
 > POST /v1/api-keys
 > cookie: session
@@ -2060,7 +2130,7 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <       "business_unit_id": "<id-6>",
 <       "role": "recruiter"
 <     },
-<     "id": "<id-38>",
+<     "id": "<id-40>",
 <     "last_used_at": null,
 <     "name": "Edition parity",
 <     "revoked_at": null
