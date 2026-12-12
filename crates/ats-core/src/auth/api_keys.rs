@@ -33,6 +33,7 @@ use argon2::password_hash::rand_core::{OsRng, RngCore};
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
+use subtle::ConstantTimeEq;
 
 use crate::ai::Clock;
 use crate::auth::permissions::{ApiKeyGrant, BusinessUnitRole, OrgPermission, Permissions};
@@ -369,14 +370,10 @@ impl ApiKeyPrincipal {
     }
 }
 
-/// Whether the stored secret hash equals the presented one, compared without an early exit:
-/// every presented byte is folded in, and a stored value of the wrong length never matches.
+/// Whether the stored secret hash equals the presented one, compared in constant time
+/// (ADR 0003 §4): `ct_eq` rejects a length mismatch without an early exit on the bytes.
 fn secret_matches(stored: &[u8], presented: &[u8; 32]) -> bool {
-    let mut diff = (stored.len() ^ presented.len()) as u8;
-    for (index, byte) in presented.iter().enumerate() {
-        diff |= stored.get(index).copied().unwrap_or(0) ^ byte;
-    }
-    diff == 0
+    bool::from(stored.ct_eq(presented.as_slice()))
 }
 
 const FIND: &str = "\
@@ -578,6 +575,21 @@ mod tests {
             assert_eq!(parsed.key_id(), token.key_id());
         }
         assert!(ApiKeyToken::generate().secret_hash() != ApiKeyToken::generate().secret_hash());
+    }
+
+    #[test]
+    fn secret_matches_rejects_a_wrong_length_stored_hash() {
+        let presented = [7u8; 32];
+        assert!(secret_matches(&presented, &presented));
+        // A stored length whose difference from 32 truncates to zero as `u8`
+        // (288 ^ 32 = 256) must not match on its first 32 bytes.
+        let mut stored = vec![7u8; 288];
+        assert!(!secret_matches(&stored, &presented));
+        stored.truncate(31);
+        assert!(!secret_matches(&stored, &presented));
+        let mut other = presented;
+        other[0] = 8;
+        assert!(!secret_matches(&other, &presented));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ats_api::app::{AppState, AuthConfig, LayerConfig};
-use ats_core::ai::Clock;
+use ats_core::ai::{Clock, ManualClock};
 use ats_core::auth::OrgRole;
 use ats_core::auth::api_keys::ApiKeyToken;
 use ats_core::auth::permissions::{ApiKeyGrant, BusinessUnitRole};
@@ -74,6 +74,34 @@ async fn created(app: &AuthApp, token: &str, grant: Value) -> (String, String) {
         body["api_key"]["id"].as_str().unwrap().to_owned(),
         body["key"].as_str().unwrap().to_owned(),
     )
+}
+
+/// Creates a key that expires one second after the test start; advancing the clock past
+/// that instant ([`expire_keys`]) makes it a non-authenticating key of item 9 (i).
+async fn expiring(app: &AuthApp, token: &str) -> (String, String) {
+    let response = call(
+        &app.router,
+        "POST",
+        "/v1/api-keys",
+        token,
+        Some(json!({
+            "name": format!("Expiring {}", uuid::Uuid::new_v4().simple()),
+            "grant": { "role": "admin" },
+            "expires_at": "2026-11-30T10:00:01Z",
+        })),
+    )
+    .await;
+    assert_eq!(response.status, 201, "{}", response.text);
+    let body = response.json();
+    (
+        body["api_key"]["id"].as_str().unwrap().to_owned(),
+        body["key"].as_str().unwrap().to_owned(),
+    )
+}
+
+fn expire_keys(app: &AuthApp) {
+    app.clock
+        .set(common::start_time() + SignedDuration::from_secs(2));
 }
 
 /// One request with an optional `Authorization` header value, an optional single cookie
@@ -599,6 +627,8 @@ async fn team_operations_are_closed_to_every_key_until_s8a3() {
     let (revoked_id, revoked_key) =
         created(&app, &acme.owner_token, json!({ "role": "admin" })).await;
     revoke(&app, &acme.owner_token, &revoked_id).await;
+    let (_, expired_key) = expiring(&app, &acme.owner_token).await;
+    expire_keys(&app);
 
     // (method, uri, body) of every §7.5 operation that needs `users.manage`, on member
     // targets (S8a2 rule 4).
@@ -657,11 +687,14 @@ async fn team_operations_are_closed_to_every_key_until_s8a3() {
     .await;
     assert_problem(&listed, 403, "forbidden");
 
-    // A non-authenticating key and mixed credentials: `401` with the correct `Origin`,
-    // `403 csrf-rejected` with a missing or foreign one (steps 2 then 3).
+    // Each non-authenticating key of item 9 (i) and mixed credentials: `401` with the
+    // correct `Origin`, `403 csrf-rejected` with a missing or foreign one (steps 2 then 3).
     for (method, uri, body) in &unsafe_ops {
         for (authorization, cookie) in [
             (Some(bearer(&revoked_key)), None),
+            (Some(bearer(&unknown_key())), None),
+            (Some(bearer(&wrong_secret(&admin_key))), None),
+            (Some(bearer(&expired_key)), None),
             (
                 Some(bearer(&admin_key)),
                 Some(session_cookie(&acme.owner_token)),
@@ -702,9 +735,16 @@ async fn team_operations_are_closed_to_every_key_until_s8a3() {
     // credentials get `401`.
     for (authorization, cookie) in [
         (Some(bearer(&revoked_key)), None),
+        (Some(bearer(&unknown_key())), None),
+        (Some(bearer(&wrong_secret(&admin_key))), None),
+        (Some(bearer(&expired_key)), None),
         (
             Some(bearer(&admin_key)),
             Some(session_cookie(&acme.owner_token)),
+        ),
+        (
+            Some(bearer(&admin_key)),
+            Some("__Host-talvoro_portal=anything".to_owned()),
         ),
     ] {
         let response = key_send(
@@ -753,6 +793,8 @@ async fn session_routes_refuse_any_authorization_header_after_the_origin_check()
     let (revoked_id, revoked_key) =
         created(&app, &acme.owner_token, json!({ "role": "admin" })).await;
     revoke(&app, &acme.owner_token, &revoked_id).await;
+    let (_, expired_key) = expiring(&app, &acme.owner_token).await;
+    expire_keys(&app);
     let sign_in_body = || {
         json!({
             "organization_slug": acme.slug,
@@ -768,10 +810,14 @@ async fn session_routes_refuse_any_authorization_header_after_the_origin_check()
             .unwrap()
     };
 
-    // A foreign `Origin` is `403`, whatever the header holds (item 9 (vi)).
+    // A foreign `Origin` is `403`, whatever the header holds (item 9 (vi)): the valid
+    // key and each non-authenticating key of (i).
     for authorization in [
         bearer(&admin_key),
         bearer(&revoked_key),
+        bearer(&unknown_key()),
+        bearer(&wrong_secret(&admin_key)),
+        bearer(&expired_key),
         "Basic abc".to_owned(),
     ] {
         let before = sessions_of(app.pool.clone(), acme.owner).await;
@@ -795,6 +841,8 @@ async fn session_routes_refuse_any_authorization_header_after_the_origin_check()
         bearer(&admin_key),
         bearer(&revoked_key),
         bearer(&unknown_key()),
+        bearer(&wrong_secret(&admin_key)),
+        bearer(&expired_key),
         "Basic abc".to_owned(),
     ] {
         let before = sessions_of(app.pool.clone(), acme.owner).await;
@@ -835,6 +883,32 @@ async fn session_routes_refuse_any_authorization_header_after_the_origin_check()
         ),
         (bearer(&admin_key), Some(ORIGIN), 401, "unauthenticated"),
         (bearer(&revoked_key), Some(ORIGIN), 401, "unauthenticated"),
+        (bearer(&unknown_key()), Some(ORIGIN), 401, "unauthenticated"),
+        (
+            bearer(&wrong_secret(&admin_key)),
+            Some(ORIGIN),
+            401,
+            "unauthenticated",
+        ),
+        (bearer(&expired_key), Some(ORIGIN), 401, "unauthenticated"),
+        (
+            bearer(&unknown_key()),
+            Some(FOREIGN_ORIGIN),
+            403,
+            "csrf-rejected",
+        ),
+        (
+            bearer(&wrong_secret(&admin_key)),
+            Some(FOREIGN_ORIGIN),
+            403,
+            "csrf-rejected",
+        ),
+        (
+            bearer(&expired_key),
+            Some(FOREIGN_ORIGIN),
+            403,
+            "csrf-rejected",
+        ),
         ("Basic abc".to_owned(), Some(ORIGIN), 401, "unauthenticated"),
     ] {
         let response = key_send(
@@ -879,6 +953,8 @@ async fn invitation_acceptance_refuses_an_authorization_header_after_the_origin_
     let (revoked_id, revoked_key) =
         created(&app, &acme.owner_token, json!({ "role": "admin" })).await;
     revoke(&app, &acme.owner_token, &revoked_id).await;
+    let (_, expired_key) = expiring(&app, &acme.owner_token).await;
+    expire_keys(&app);
     let accept_body = |token: &str| {
         json!({
             "token": token,
@@ -914,12 +990,15 @@ async fn invitation_acceptance_refuses_an_authorization_header_after_the_origin_
     assert_eq!(accepted.status, 200, "{}", accepted.text);
     assert!(accepted.headers.contains_key("set-cookie"));
 
-    // Correct `Origin`: a valid key, a non-authenticating key, and a non-Bearer header
-    // each get `401`, and the token still works afterwards without a header (vii).
+    // Correct `Origin`: a valid key, each non-authenticating key of (i), and a non-Bearer
+    // header each get `401`, and the token still works afterwards without a header (vii).
     for (n, authorization) in [
         (2, bearer(&admin_key)),
         (3, bearer(&revoked_key)),
-        (4, "Basic abc".to_owned()),
+        (4, bearer(&unknown_key())),
+        (5, bearer(&wrong_secret(&admin_key))),
+        (6, bearer(&expired_key)),
+        (7, "Basic abc".to_owned()),
     ] {
         let token = fresh_invitation(&app, &acme, n).await;
         let refused = key_send(
@@ -946,19 +1025,131 @@ async fn invitation_acceptance_refuses_an_authorization_header_after_the_origin_
         .await;
         assert_eq!(accepted.status, 200, "{}", accepted.text);
     }
-    // A valid key on this public route with a foreign `Origin` is `403` (iv).
-    let token = fresh_invitation(&app, &acme, 5).await;
-    let refused = key_send(
-        &app,
-        "POST",
-        "/v1/invitations/accept",
-        Some(&bearer(&admin_key)),
-        None,
-        Some(FOREIGN_ORIGIN),
-        Some(accept_body(&token)),
-    )
-    .await;
-    assert_problem(&refused, 403, "csrf-rejected");
+    // A valid key on this public route, with a foreign `Origin` and with none, is `403`
+    // (iv): no user is created, no `Set-Cookie` is sent, and each token is still accepted
+    // afterwards by a request without the header and with the correct `Origin`.
+    for (n, origin) in [(8, Some(FOREIGN_ORIGIN)), (9, None)] {
+        let email = format!("invitee-{n}@acme-accept.example");
+        let users = |pool: PgPool, email: String, organization: OrganizationId| async move {
+            let mut connection = pool.acquire().await.unwrap();
+            let mut tx = begin_tenant_transaction(organization, &mut connection).await;
+            let count = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM users WHERE organization_id = $1 AND email = $2",
+            )
+            .bind(organization.as_uuid())
+            .bind(email)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            count
+        };
+        let before = users(app.pool.clone(), email.clone(), acme.id).await;
+        let token = fresh_invitation(&app, &acme, n).await;
+        let refused = key_send(
+            &app,
+            "POST",
+            "/v1/invitations/accept",
+            Some(&bearer(&admin_key)),
+            None,
+            origin,
+            Some(accept_body(&token)),
+        )
+        .await;
+        assert_problem(&refused, 403, "csrf-rejected");
+        assert_no_set_cookie(&refused);
+        assert_eq!(users(app.pool.clone(), email, acme.id).await, before);
+        let accepted = key_send(
+            &app,
+            "POST",
+            "/v1/invitations/accept",
+            None,
+            None,
+            Some(ORIGIN),
+            Some(accept_body(&token)),
+        )
+        .await;
+        assert_eq!(accepted.status, 200, "{}", accepted.text);
+    }
+
+    // (iv) on the password reset confirmation, one fresh user per `Origin` case: no
+    // password is changed, no session ends, no `Set-Cookie` is sent, and the token is
+    // still accepted afterwards without the header.
+    for (n, origin) in [(1, Some(FOREIGN_ORIGIN)), (2, None)] {
+        let target = testing::insert_user(
+            &app.pool,
+            acme.id,
+            &format!("reset-target-{n}@acme-accept.example"),
+            OrgRole::Member,
+            None,
+        )
+        .await;
+        let target_token = session_for(&app.pool, acme.id, target).await;
+        let password_hash = |pool: PgPool, user: UserId, organization: OrganizationId| async move {
+            let mut connection = pool.acquire().await.unwrap();
+            let mut tx = begin_tenant_transaction(organization, &mut connection).await;
+            let hash = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT password_hash FROM users WHERE id = $1",
+            )
+            .bind(user.as_uuid())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            hash
+        };
+        let sessions_of = |pool: PgPool, user: UserId| async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions WHERE user_id = $1")
+                .bind(user.as_uuid())
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let reset =
+            testing::insert_password_reset(&app.pool, acme.id, target, common::start_time()).await;
+        let hash_before = password_hash(app.pool.clone(), target, acme.id).await;
+        let sessions_before = sessions_of(app.pool.clone(), target).await;
+        let refused = key_send(
+            &app,
+            "POST",
+            "/v1/auth/password-reset/confirm",
+            Some(&bearer(&admin_key)),
+            None,
+            origin,
+            Some(json!({
+                "token": reset.expose(),
+                "new_password": "a reset new password",
+            })),
+        )
+        .await;
+        assert_problem(&refused, 403, "csrf-rejected");
+        assert_no_set_cookie(&refused);
+        assert_eq!(
+            password_hash(app.pool.clone(), target, acme.id).await,
+            hash_before
+        );
+        assert_eq!(sessions_of(app.pool.clone(), target).await, sessions_before);
+        let me = common::me(&app.router, &target_token).await;
+        assert_eq!(me.status, 200, "{}", me.text);
+        let confirmed = key_send(
+            &app,
+            "POST",
+            "/v1/auth/password-reset/confirm",
+            None,
+            None,
+            Some(ORIGIN),
+            Some(json!({
+                "token": reset.expose(),
+                "new_password": "a reset new password",
+            })),
+        )
+        .await;
+        assert_eq!(confirmed.status, 204, "{}", confirmed.text);
+        assert_ne!(
+            password_hash(app.pool.clone(), target, acme.id).await,
+            hash_before
+        );
+    }
 }
 
 #[tokio::test]
@@ -1278,6 +1469,65 @@ async fn a_business_unit_keys_unit_comes_before_every_permission_check() {
                     None,
                     Some(ORIGIN),
                     body.clone(),
+                )
+                .await;
+                assert_problem(&response, 404, "not-found");
+            }
+            // Candidate and privacy routes under `BusinessUnitScope` (item 15): list,
+            // create, get, update, erasure, export, and the privacy request list and
+            // resolve are `404` for another unit before any permission check.
+            let candidate = uuid::Uuid::new_v4();
+            let privacy_request = uuid::Uuid::new_v4();
+            for (method, uri, body) in [
+                ("GET", format!("/v1/business-units/{unit}/candidates"), None),
+                (
+                    "POST",
+                    format!("/v1/business-units/{unit}/candidates"),
+                    Some(json!({
+                        "full_name": "Taken Over",
+                        "email": "taken@example.com",
+                        "country_code": "BR",
+                    })),
+                ),
+                (
+                    "GET",
+                    format!("/v1/business-units/{unit}/candidates/{candidate}"),
+                    None,
+                ),
+                (
+                    "PATCH",
+                    format!("/v1/business-units/{unit}/candidates/{candidate}"),
+                    Some(json!({ "full_name": "Taken Over" })),
+                ),
+                (
+                    "POST",
+                    format!("/v1/business-units/{unit}/candidates/{candidate}/erasure"),
+                    Some(json!({ "confirm": true })),
+                ),
+                (
+                    "POST",
+                    format!("/v1/business-units/{unit}/candidates/{candidate}/export"),
+                    None,
+                ),
+                (
+                    "GET",
+                    format!("/v1/business-units/{unit}/privacy-requests"),
+                    None,
+                ),
+                (
+                    "POST",
+                    format!("/v1/business-units/{unit}/privacy-requests/{privacy_request}/resolve"),
+                    Some(json!({ "resolution": "confirmed", "response": "Taken over" })),
+                ),
+            ] {
+                let response = key_send(
+                    &app,
+                    method,
+                    &uri,
+                    Some(&authorization),
+                    None,
+                    Some(ORIGIN),
+                    body,
                 )
                 .await;
                 assert_problem(&response, 404, "not-found");
@@ -1687,6 +1937,99 @@ async fn last_used_at_writes_once_a_minute_and_never_before_acceptance() {
     )
     .await;
     assert_eq!(looked.status, 400, "{}", looked.text);
+
+    // No write before acceptance (item 11), one case each: `POST /v1/invitations/accept`
+    // with a foreign `Origin` is `403 csrf-rejected`...
+    let accept_token = fresh_invitation(&app, &acme, 41).await;
+    let refused = key_send(
+        &app,
+        "POST",
+        "/v1/invitations/accept",
+        Some(&bearer(&key)),
+        None,
+        Some(FOREIGN_ORIGIN),
+        Some(json!({
+            "token": accept_token,
+            "display_name": "Nope",
+            "password": "a long new password",
+        })),
+    )
+    .await;
+    assert_problem(&refused, 403, "csrf-rejected");
+    // ...a valid session cookie with a foreign `Origin` on `POST /v1/business-units`...
+    let refused = key_send(
+        &app,
+        "POST",
+        "/v1/business-units",
+        Some(&bearer(&key)),
+        Some(session_cookie(&acme.owner_token)),
+        Some(FOREIGN_ORIGIN),
+        Some(json!({ "name": "Nope", "country_code": "BR" })),
+    )
+    .await;
+    assert_problem(&refused, 403, "csrf-rejected");
+    // ...the portal cookie with the correct `Origin` (item 9 (v), on the §7.6 route)...
+    let refused = key_send(
+        &app,
+        "POST",
+        "/v1/business-units",
+        Some(&bearer(&key)),
+        Some("__Host-talvoro_portal=anything".to_owned()),
+        Some(ORIGIN),
+        Some(json!({ "name": "Nope", "country_code": "BR" })),
+    )
+    .await;
+    assert_problem(&refused, 401, "unauthenticated");
+    // ...and each `401` of items 9 (vii) and (iii) with the correct `Origin`: the session
+    // routes and the acceptance, with a valid key alone and mixed with the session cookie.
+    let sign_in = json!({
+        "organization_slug": "acme-last-used",
+        "email": "owner@acme-last-used.example",
+        "password": "a long new password",
+    });
+    for (index, cookie) in [None, Some(session_cookie(&acme.owner_token))]
+        .into_iter()
+        .enumerate()
+    {
+        let refused = key_send(
+            &app,
+            "POST",
+            "/v1/auth/sessions",
+            Some(&bearer(&key)),
+            cookie.clone(),
+            Some(ORIGIN),
+            Some(sign_in.clone()),
+        )
+        .await;
+        assert_problem(&refused, 401, "unauthenticated");
+        let refused = key_send(
+            &app,
+            "DELETE",
+            "/v1/auth/sessions/current",
+            Some(&bearer(&key)),
+            cookie.clone(),
+            Some(ORIGIN),
+            None,
+        )
+        .await;
+        assert_problem(&refused, 401, "unauthenticated");
+        let token = fresh_invitation(&app, &acme, 42 + index as u32).await;
+        let refused = key_send(
+            &app,
+            "POST",
+            "/v1/invitations/accept",
+            Some(&bearer(&key)),
+            cookie,
+            Some(ORIGIN),
+            Some(json!({
+                "token": token,
+                "display_name": "Nope",
+                "password": "a long new password",
+            })),
+        )
+        .await;
+        assert_problem(&refused, 401, "unauthenticated");
+    }
     assert_eq!(last_used(&app.pool, acme.id, &id).await, stored);
     assert_eq!(uses(id).await, 0);
 }
@@ -1818,10 +2161,12 @@ async fn a_guarded_session_write_held_past_expiry_changes_nothing() {
 
 #[tokio::test]
 async fn guarded_session_writes_never_move_the_times_backwards() {
-    // Item 11 (guarded session activity write, case (ii)): two due writes held, then
-    // released; the stored times are the later request's.
+    // Item 11 (guarded session activity write, case (ii)): two due writes at two
+    // different times are released in the reverse order -- the later request's write is
+    // held behind the row lock and released first, then the earlier request's write runs
+    // -- each reading its own time, so the stored times are the later request's and a
+    // backward write by the earlier one would be visible.
     let app = AuthApp::new().await;
-    let router = router_with_lock_timeout(&app, Duration::from_secs(30));
     let acme = org(&app, "acme-guarded-order").await;
     let start = common::start_time();
     let token = testing::insert_session(&app.pool, acme.id, acme.owner, start).await;
@@ -1831,48 +2176,85 @@ async fn guarded_session_writes_never_move_the_times_backwards() {
         .unwrap();
     let earlier = start + SignedDuration::from_secs(120);
     let later = start + SignedDuration::from_secs(240);
+    let settings = ats_core::auth::SessionSettings::default();
 
-    app.clock.set(earlier);
     let mut blocker = testing::tenant_tx(&app.pool, acme.id).await;
     repo::sessions::lock_times(&mut blocker, session.session_id)
         .await
         .unwrap()
         .unwrap();
     let pid = testing::backend_pid(&mut blocker).await;
-    let spawn_request = |at: Timestamp| {
-        app.clock.set(at);
-        let router = router.clone();
-        let cookie = session_cookie(token.cookie_value());
-        tokio::spawn(async move {
-            send_on(&router, "GET", "/v1/me", None, Some(cookie), None, None).await
-        })
-    };
-    let first = spawn_request(earlier);
+    let later_clock = ManualClock::new(later);
+    let pool = app.pool.clone();
+    let principal = session;
+    let held = tokio::spawn(async move {
+        sessions::extend_guarded(
+            &pool,
+            &principal,
+            &later_clock,
+            &settings,
+            Duration::from_secs(30),
+        )
+        .await
+    });
     tokio::time::timeout(
         Duration::from_secs(10),
         testing::until_someone_waits_on(&app.pool, pid),
     )
     .await
-    .expect("the first deferred write waits on the held row");
-    let second = spawn_request(later);
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        testing::until_waiters_on(&app.pool, pid, 2),
-    )
-    .await
-    .expect("the second deferred write waits behind the first");
+    .expect("the later deferred write waits on the held row");
     blocker.commit().await.unwrap();
-    for handle in [first, second] {
-        let response = tokio::time::timeout(Duration::from_secs(10), handle)
-            .await
-            .expect("both held requests complete after release")
-            .unwrap();
-        assert_eq!(response.status, 200, "{}", response.text);
-    }
+    let extension = tokio::time::timeout(Duration::from_secs(10), held)
+        .await
+        .expect("the later held write completes after release")
+        .unwrap()
+        .unwrap();
+    assert_eq!(extension, sessions::Extension::Extended);
     let times = session_times(&app.pool, acme.id, session.session_id).await;
     assert_eq!(times.last_seen_at, later);
     assert_eq!(
         times.idle_expires_at,
         later + SignedDuration::from_secs(12 * 3600)
+    );
+
+    // The earlier request's write, reading its own earlier time after the later one
+    // landed, is not due against the stored times and writes nothing.
+    let earlier_clock = ManualClock::new(earlier);
+    let extension = sessions::extend_guarded(
+        &app.pool,
+        &session,
+        &earlier_clock,
+        &settings,
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap();
+    assert_eq!(extension, sessions::Extension::NotDue);
+    let times = session_times(&app.pool, acme.id, session.session_id).await;
+    assert_eq!(times.last_seen_at, later);
+    assert_eq!(
+        times.idle_expires_at,
+        later + SignedDuration::from_secs(12 * 3600)
+    );
+
+    // The repository write itself moves each time only forward, whatever the caller
+    // passes: writing the earlier times over the stored ones changes nothing.
+    let mut tx = testing::tenant_tx(&app.pool, acme.id).await;
+    repo::sessions::lock_times(&mut tx, session.session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    repo::sessions::extend_forward(
+        &mut tx,
+        session.session_id,
+        earlier,
+        earlier + SignedDuration::from_secs(12 * 3600),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        session_times(&app.pool, acme.id, session.session_id).await,
+        times
     );
 }
