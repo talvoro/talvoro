@@ -154,6 +154,10 @@ generic.knockout.children	possui filhos as {end}
 generic.knockout.children	possui filhos menores {end}
 generic.knockout.children	possui filhos menores de idade {end}
 generic.knockout.children	possui filhos as menores de idade {end}
+generic.knockout.children	você tem filhos menores de {number} anos {end}
+generic.knockout.children	tem filhos menores de {number} anos {end}
+generic.knockout.children	você possui filhos menores de {number} anos {end}
+generic.knockout.children	possui filhos menores de {number} anos {end}
 generic.knockout.children	você tem filhos pequenos
 generic.knockout.children	tem filhos pequenos
 generic.knockout.children	você possui filhos pequenos
@@ -189,6 +193,22 @@ generic.knockout.marital_status	é casado {end}
 generic.knockout.marital_status	é casada {end}
 generic.knockout.marital_status	você é casado a {end}
 generic.knockout.marital_status	você é casada a {end}
+generic.knockout.marital_status	você é casado há mais de cinco anos {end}
+generic.knockout.marital_status	você é casada há mais de cinco anos {end}
+generic.knockout.marital_status	você é casado a há mais de cinco anos {end}
+generic.knockout.marital_status	você é casada a há mais de cinco anos {end}
+generic.knockout.marital_status	você é casado há mais de {number} anos {end}
+generic.knockout.marital_status	você é casada há mais de {number} anos {end}
+generic.knockout.marital_status	você é casado a há mais de {number} anos {end}
+generic.knockout.marital_status	você é casada a há mais de {number} anos {end}
+generic.knockout.marital_status	você é casado há {number} anos {end}
+generic.knockout.marital_status	você é casada há {number} anos {end}
+generic.knockout.marital_status	você é casado a há {number} anos {end}
+generic.knockout.marital_status	você é casada a há {number} anos {end}
+generic.knockout.marital_status	você é casado atualmente {end}
+generic.knockout.marital_status	você é casada atualmente {end}
+generic.knockout.marital_status	você é casado a atualmente {end}
+generic.knockout.marital_status	você é casada a atualmente {end}
 generic.knockout.marital_status	você é casado ou solteiro {end}
 generic.knockout.marital_status	você é casada ou solteira {end}
 generic.knockout.marital_status	você é casado a ou solteiro a {end}
@@ -224,6 +244,7 @@ generic.knockout.sex	você é homem
 generic.knockout.sex	você é mulher
 generic.knockout.sex	você é transgênero
 generic.knockout.age	quantos anos você tem {end}
+generic.knockout.age	quantos anos você tem atualmente {end}
 generic.knockout.age	qual é a sua idade {end}
 generic.knockout.age	qual a sua idade {end}
 generic.knockout.age	qual sua idade {end}

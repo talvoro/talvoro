@@ -186,6 +186,10 @@ generic.knockout.children	do you have kids under {number} years old {end}
 generic.knockout.children	do you have any kids under {number} {end}
 generic.knockout.children	do you have any kids under the age of {number} {end}
 generic.knockout.children	do you have any kids under {number} years old {end}
+generic.knockout.children	do you have children under {number} years of age {end}
+generic.knockout.children	do you have any children under {number} years of age {end}
+generic.knockout.children	do you have kids under {number} years of age {end}
+generic.knockout.children	do you have any kids under {number} years of age {end}
 generic.knockout.children	do you have children at home
 generic.knockout.children	do you have any children at home
 generic.knockout.children	do you have kids at home
@@ -234,6 +238,8 @@ generic.knockout.sex	are you a female or male {end}
 generic.knockout.sex	are you a female or a male {end}
 generic.knockout.sex	are you a female applicant {end}
 generic.knockout.sex	are you a female candidate {end}
+generic.knockout.sex	are you a woman applicant {end}
+generic.knockout.sex	are you a woman candidate {end}
 generic.knockout.sex	are you transgender
 generic.knockout.age	how old are you
 generic.knockout.age	what is your age {end}
@@ -249,6 +255,9 @@ generic.knockout.age	what is your age in years {end}
 generic.knockout.age	what's your age in years {end}
 generic.knockout.age	what is your age range {end}
 generic.knockout.age	what's your age range {end}
+generic.knockout.age	what is your age group {end}
+generic.knockout.age	what's your age group {end}
+generic.knockout.age	your age group {end}
 generic.knockout.age	what is your date of birth
 generic.knockout.age	what's your date of birth
 generic.knockout.age	your date of birth
@@ -286,10 +295,16 @@ generic.knockout.religion	are you a christian {end}
 generic.knockout.religion	are you christian {end}
 generic.knockout.religion	are you catholic {end}
 generic.knockout.religion	are you a catholic {end}
-generic.knockout.religion	are you catholic or
-generic.knockout.religion	are you a catholic or
-generic.knockout.religion	are you christian or
-generic.knockout.religion	are you a christian or
+generic.knockout.religion	are you catholic or christian {end}
+generic.knockout.religion	are you a catholic or christian {end}
+generic.knockout.religion	are you a catholic or a christian {end}
+generic.knockout.religion	are you christian or catholic {end}
+generic.knockout.religion	are you a christian or catholic {end}
+generic.knockout.religion	are you a christian or a catholic {end}
+generic.knockout.religion	are you a catholic or protestant {end}
+generic.knockout.religion	are you catholic or jewish {end}
+generic.knockout.religion	are you christian or muslim {end}
+generic.knockout.religion	are you a christian or muslim {end}
 generic.knockout.religion	are you muslim
 generic.knockout.religion	are you a muslim
 generic.knockout.religion	are you jewish
@@ -313,6 +328,8 @@ generic.knockout.race	what is your race or national origin {end}
 generic.knockout.race	what's your race or national origin {end}
 generic.knockout.race	what is your race and gender {end}
 generic.knockout.race	what's your race and gender {end}
+generic.knockout.race	what is your race or ethnic background {end}
+generic.knockout.race	what's your race or ethnic background {end}
 generic.knockout.race	what is your race ethnicity or gender {end}
 generic.knockout.race	what's your race ethnicity or gender {end}
 generic.knockout.race	what race are you
@@ -371,6 +388,9 @@ generic.knockout.disability	do you have any disabilities that
 generic.knockout.disability	do you have a disability we should
 generic.knockout.disability	do you have any disability we should
 generic.knockout.disability	do you have any disabilities we should
+generic.knockout.disability	do you have a disability affecting
+generic.knockout.disability	do you have any disability affecting
+generic.knockout.disability	do you have any disabilities affecting
 generic.knockout.disability	do you have a disability or illness {end}
 generic.knockout.disability	do you have any disability or illness {end}
 generic.knockout.disability	do you have any disabilities or illness {end}
