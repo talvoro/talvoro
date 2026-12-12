@@ -8,7 +8,7 @@
  * `support/target.ts`). It signs in only with the right password, and no assertion of it may print
  * the password: a failing one would put it in the run's output.
  */
-import type { Frame, Locator, Page, Request, Response } from "@playwright/test";
+import { type Frame, type Locator, type Page, type Request, type Response, request } from "@playwright/test";
 
 import type { Me } from "../src/lib/session";
 import { type AppDriver, expect, test } from "./support/app-test";
@@ -455,12 +455,18 @@ test.describe("Sign-in and sign-out", () => {
   test("an expired session's Candidates list request completes with 401 unauthenticated", async ({
     app,
     page,
+    context,
     monitor,
   }) => {
     // Separate deterministic contract check, outside the browser journeys above: those let the
     // redirect cancel the Candidates GET during session cleanup, so its response assertions can go
-    // unexercised. Here nothing navigates while the request is in flight, and the awaited `fetch`
-    // must complete against the real API before any assertion runs.
+    // unexercised. Here nothing navigates while a request is in flight, and each awaited `fetch`
+    // must complete against the real API before any assertion runs. The expired phase sends the
+    // session cookie the API just revoked, not no cookie: ending the session through the page's
+    // own request context would clear the page's cookie jar, and its 401 would then only prove
+    // the missing-cookie branch. So the session ends through a separate API context carrying the
+    // captured cookie, and the page's jar keeps holding it for the fetch below. The cookie value
+    // itself is never asserted on or printed: only booleans derived from it are.
     const sessionUrl = monitor.sessionUrl();
     const [initialSession] = await Promise.all([
       page.waitForResponse((response) => response.url() === sessionUrl && response.request().method() === "GET"),
@@ -474,29 +480,66 @@ test.describe("Sign-in and sign-out", () => {
     const listUrl = new URL(`v1/business-units/${unitId}/candidates?limit=100`, monitor.apiBase).href;
     await monitor.idle();
 
-    // The session ends in the API (an expiry, or a sign-out on another tab).
-    await endSessionThroughApi(page, monitor.appOrigin);
+    const listRequestCount = () => monitor.apiRequests().filter((url) => url === listUrl).length;
+    const fetchCandidates = () =>
+      page.evaluate(async (url) => {
+        const response = await fetch(url, {
+          headers: { Accept: "application/json, application/problem+json" },
+        });
+        return {
+          url: response.url,
+          status: response.status,
+          contentType: response.headers.get("content-type"),
+          problem: (await response.json().catch(() => null)) as { type?: unknown; status?: unknown } | null,
+        };
+      }, listUrl);
+
+    // Live phase: the same GET succeeds while the session is live.
+    const liveRequestsBefore = listRequestCount();
+    const live = await fetchCandidates();
+    expect(live.url).toBe(listUrl);
+    expect(live.status).toBe(200);
+    await monitor.idle();
+    expect(listRequestCount() - liveRequestsBefore, "Candidates GETs in the live phase").toBe(1);
+
+    // Capture the session cookie before the session ends. Only booleans derived from it are
+    // asserted on below, so a failure can never print its value.
+    const [sessionCookie] = (await context.cookies()).filter(({ name }) => name === SESSION_COOKIE);
+    const hasSessionCookie = sessionCookie !== undefined && sessionCookie.value.length > 0;
+    expect(hasSessionCookie, "the browser holds a session cookie").toBe(true);
+    if (sessionCookie === undefined) {
+      throw new Error("the browser holds a session cookie");
+    }
+
+    // The session ends in the API (an expiry, or a sign-out on another tab), through a separate
+    // API context carrying the captured cookie, so this page's cookie jar is not cleared.
+    const endingContext = await request.newContext({ baseURL: monitor.appOrigin });
+    try {
+      const ended = await endingContext.delete("/v1/auth/sessions/current", {
+        headers: { Origin: monitor.appOrigin, Cookie: `${SESSION_COOKIE}=${sessionCookie.value}` },
+      });
+      expect(ended.status(), "sign-out through a separate API context").toBe(204);
+    } finally {
+      await endingContext.dispose();
+    }
     app.signedOut();
     monitor.expectErrorResponse({ url: listUrl, status: 401 });
 
-    const expired = await page.evaluate(async (url) => {
-      const response = await fetch(url, {
-        headers: { Accept: "application/json, application/problem+json" },
-      });
-      return {
-        url: response.url,
-        status: response.status,
-        contentType: response.headers.get("content-type"),
-        problem: (await response.json().catch(() => null)) as { type?: unknown; status?: unknown } | null,
-      };
-    }, listUrl);
+    // The page still holds the original cookie, now revoked server-side, so the fetch below
+    // sends it: its 401 can only come from the server-side invalidation, not a missing cookie.
+    const [heldCookie] = (await context.cookies()).filter(({ name }) => name === SESSION_COOKIE);
+    const stillHoldsOriginal = heldCookie?.value === sessionCookie.value;
+    expect(stillHoldsOriginal, "the page still holds the original session cookie").toBe(true);
 
+    // Expired phase: the same GET, carrying the revoked cookie, is refused as unauthenticated.
+    const expiredRequestsBefore = listRequestCount();
+    const expired = await fetchCandidates();
     expect(expired.url).toBe(listUrl);
     expect(expired.status).toBe(401);
     expect(expired.contentType).toBe("application/problem+json");
     expect(expired.problem).toMatchObject({ type: "urn:talvoro:problem:unauthenticated", status: 401 });
     await monitor.idle();
-    expect(monitor.apiRequests().filter((url) => url === listUrl)).toHaveLength(1);
+    expect(listRequestCount() - expiredRequestsBefore, "Candidates GETs in the expired phase").toBe(1);
     expect(monitor.errorResponses.filter(({ url, status }) => url === listUrl && status === 401)).toHaveLength(1);
   });
 
