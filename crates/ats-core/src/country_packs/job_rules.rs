@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 use super::{CountryPack, PackId};
 use crate::jobs::JobLanguage;
-use crate::jobs::guardrail::matcher::{self, MATCHER_VERSION, PhraseToken};
+use crate::jobs::guardrail::matcher::{self, MATCHER_VERSION, MIXED_SCRIPT_WILDCARD, PhraseToken};
 
 /// The text of one committed file of a pack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,8 +228,10 @@ impl PackJobRules {
     }
 
     /// The phrases in `language` whose first token may match `word`: those that start with it,
-    /// and, when `{number}` matches `word` ([`PhraseToken::Number`]), those that start with
-    /// `{number}`. In file order.
+    /// those whose first word agrees with it on every letter but where it holds
+    /// [`MIXED_SCRIPT_WILDCARD`] (the same length, and every other letter equal), and, when
+    /// `{number}` matches `word` ([`PhraseToken::Number`]), those that start with `{number}`.
+    /// In file order.
     pub fn phrases_starting_with<'a>(
         &'a self,
         language: JobLanguage,
@@ -238,10 +240,23 @@ impl PackJobRules {
         let mut indices: Vec<usize> = Vec::new();
         if let Some(l) = self.language(language) {
             indices.extend(l.by_first_word.get(word).into_iter().flatten());
+            if word.contains(MIXED_SCRIPT_WILDCARD) {
+                for (first, candidates) in &l.by_first_word {
+                    if first.chars().count() == word.chars().count()
+                        && first
+                            .chars()
+                            .zip(word.chars())
+                            .all(|(want, got)| want == got || got == MIXED_SCRIPT_WILDCARD)
+                    {
+                        indices.extend(candidates);
+                    }
+                }
+            }
             if PhraseToken::Number.matches(word) {
                 indices.extend(&l.number_first);
             }
             indices.sort_unstable();
+            indices.dedup();
         }
         indices
             .into_iter()
