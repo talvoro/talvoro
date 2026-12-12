@@ -34,3 +34,37 @@ us.citizenship.requirement	Are you a US citizen?	knockout_question
 none	Are you legally authorized to work in the United States?	knockout_question
 none	Can you perform the essential functions of this job with or without reasonable accommodation?	knockout_question
 none	Have you used your medical history-taking skills in an emergency department?	knockout_question
+# Anchored phrases (ADR 0005 section 7): a must-flag question ending at the anchor, and a must-not-flag lawful continuation, for each phrase that gained {end}.
+us.knockout.disability	Do you have any disability?	knockout_question
+us.knockout.disability	Do you have any disabilities?	knockout_question
+none	Do you have a disability insurance claims background?	knockout_question
+none	Do you have any disability insurance claims background?	knockout_question
+none	Do you have any disabilities advocacy group leadership experience?	knockout_question
+# Protected continuations of anchored phrases (ADR 0005 section 7): each added phrase, ending at the anchor or at its own wording.
+us.knockout.disability	Do you have a disability or medical condition?	knockout_question
+us.knockout.disability	Do you have any disability or medical condition?	knockout_question
+us.knockout.disability	Do you have any disabilities or medical conditions?	knockout_question
+us.knockout.disability	Do you have a disability or health condition?	knockout_question
+us.knockout.disability	Do you have any disability or health condition?	knockout_question
+us.knockout.disability	Do you have any disabilities or health conditions?	knockout_question
+us.knockout.disability	Do you have a disability that would prevent you from performing this job?	knockout_question
+us.knockout.disability	Do you have any disability that would prevent you from performing this job?	knockout_question
+us.knockout.disability	Do you have any disabilities that would prevent you from performing this job?	knockout_question
+# Protected continuations of anchored stems, repair round 2 (ADR 0005 section 7): disability continuations, and the workers' compensation question that must stay lawful.
+us.knockout.disability	Do you have a disability that would affect your work?	knockout_question
+us.knockout.disability	Do you have any disability that requires accommodation?	knockout_question
+us.knockout.disability	Do you have any disabilities that may affect your ability to work?	knockout_question
+us.knockout.disability	Do you have a disability we should know about?	knockout_question
+us.knockout.disability	Do you have any disability we should know about?	knockout_question
+us.knockout.disability	Do you have any disabilities we should know about?	knockout_question
+us.knockout.disability	Do you have a disability or illness?	knockout_question
+us.knockout.disability	Do you have any disability or illness?	knockout_question
+us.knockout.disability	Do you have any disabilities or illness?	knockout_question
+us.knockout.disability	Do you have a disability or chronic illness?	knockout_question
+us.knockout.disability	Do you have any disability or chronic illness?	knockout_question
+us.knockout.disability	Do you have any disabilities or chronic illness?	knockout_question
+us.knockout.disability	Do you have a disability or impairment?	knockout_question
+us.knockout.disability	Do you have any disability or impairment?	knockout_question
+us.knockout.disability	Do you have any disabilities or impairments?	knockout_question
+us.knockout.disability	Do you have any disabilities, medical conditions, or injuries?	knockout_question
+none	Do you have any disability or workers' compensation claims experience?	knockout_question

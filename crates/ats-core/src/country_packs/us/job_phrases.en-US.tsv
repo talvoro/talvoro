@@ -31,9 +31,31 @@ us.citizenship.requirement	american citizens
 us.citizenship.requirement	american citizenship
 us.citizenship.requirement	green card holders only
 # Knockout phrases (spec §6.3, S2b): the ADA's ban on disability questions before an offer. Scope knockout_question (ADR 0005 §6).
-us.knockout.disability	do you have a disability
-us.knockout.disability	do you have any disability
-us.knockout.disability	do you have any disabilities
+us.knockout.disability	do you have a disability {end}
+us.knockout.disability	do you have any disability {end}
+us.knockout.disability	do you have any disabilities {end}
+us.knockout.disability	do you have a disability or medical condition {end}
+us.knockout.disability	do you have any disability or medical condition {end}
+us.knockout.disability	do you have any disabilities or medical conditions {end}
+us.knockout.disability	do you have a disability or health condition {end}
+us.knockout.disability	do you have any disability or health condition {end}
+us.knockout.disability	do you have any disabilities or health conditions {end}
+us.knockout.disability	do you have a disability that
+us.knockout.disability	do you have any disability that
+us.knockout.disability	do you have any disabilities that
+us.knockout.disability	do you have a disability we should
+us.knockout.disability	do you have any disability we should
+us.knockout.disability	do you have any disabilities we should
+us.knockout.disability	do you have a disability or illness {end}
+us.knockout.disability	do you have any disability or illness {end}
+us.knockout.disability	do you have any disabilities or illness {end}
+us.knockout.disability	do you have a disability or chronic illness {end}
+us.knockout.disability	do you have any disability or chronic illness {end}
+us.knockout.disability	do you have any disabilities or chronic illness {end}
+us.knockout.disability	do you have a disability or impairment {end}
+us.knockout.disability	do you have any disability or impairment {end}
+us.knockout.disability	do you have any disabilities or impairments {end}
+us.knockout.disability	do you have any disabilities medical conditions
 us.knockout.disability	do you have a handicap
 us.knockout.disability	are you disabled
 us.knockout.disability	are you handicapped
