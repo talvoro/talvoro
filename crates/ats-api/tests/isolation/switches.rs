@@ -19,11 +19,21 @@
 //! - a step that mails a link produced exactly one new message, to the expected recipient and
 //!   naming the caller's organization, whose token matches the stored row;
 //! - no row of another organization changed (the digest of every tenant table).
+//! - on the single-connection pass, after each step the one physical connection, outside any
+//!   transaction, has neutral tenant and system settings, and it is still the backend recorded
+//!   before the pass;
+//! - the candidate export's collections are exactly the candidate's stored rows;
+//! - a scheduled erasure withdraws the candidate's latest AI-scoring consent; a password change
+//!   stores a hash that verifies the new password and no longer verifies the previous one.
 //!
 //! The pass runs twice per case on fresh switch fixtures over the case's organizations: once on
 //! a pool of one physical connection with the owners in reverse order, so a tenant scope left
 //! on a connection surely reaches the next caller, and once on the shared pool in the original
-//! order. The organizations' AI audit chains are seeded to distinct counts and heads before
+//! order. Every fixture and response-subrecord ID the first pass created for the other caller
+//! stays in this caller's foreign-ID set in the second pass, so a shared-pool response cannot
+//! return a peer row of the first pass unnoticed. (The caller's own first-pass rows are its
+//! own organization's and legitimately appear, e.g. its units in `/v1/me`.)
+//! The organizations' AI audit chains are seeded to distinct counts and heads before
 //! either pass, so the verification step can tell the two chains apart.
 //!
 //! A database-free test checks that every documented write is a step or an explicit exclusion
@@ -34,7 +44,9 @@ use std::sync::Arc;
 
 use ats_api::background::BackgroundTasks;
 use ats_core::auth::link_token::LinkToken;
-use ats_core::auth::password::{ITERATIONS, MEMORY_KIB, PARALLELISM, hash_with_params};
+use ats_core::auth::password::{
+    Argon2Passwords, ITERATIONS, MEMORY_KIB, PARALLELISM, PasswordHasher, hash_with_params,
+};
 use ats_core::email::{RecordedEmail, RecordingEmailSender};
 use ats_core::ids::{BusinessUnitId, UserId};
 use ats_core::testing::TenantDigest;
@@ -224,6 +236,54 @@ async fn stored_organizations(
         .collect()
 }
 
+/// The backend PID and the tenant and system settings of the connection `pool` hands out, read
+/// outside any transaction: acquiring a connection begins none, and a bare `SELECT` commits
+/// none, so a scope a request left at session level is still visible here.
+async fn connection_scope(pool: &PgPool) -> (i32, Option<String>, Option<String>) {
+    let mut connection = pool.acquire().await.expect("acquire the pass's connection");
+    sqlx::query_as(
+        "SELECT pg_backend_pid(), \
+                NULLIF(current_setting('talvoro.organization_id', true), ''), \
+                NULLIF(current_setting('talvoro.system_access', true), '')",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .expect("read the connection scope")
+}
+
+/// Asserts the connection `pool` hands out is the backend `expected_pid` and neither setting
+/// is set: a scope left at session level ends no transaction, and the next transaction setting
+/// its own at transaction level would mask it from request outcomes alone.
+async fn assert_connection_scope_neutral(pool: &PgPool, expected_pid: i32, what: &str) {
+    let (pid, organization, system) = connection_scope(pool).await;
+    assert_eq!(
+        pid, expected_pid,
+        "the single-connection pass stayed on one backend: {what}"
+    );
+    assert_eq!(
+        organization, None,
+        "no tenant scope is left on the connection: {what}"
+    );
+    assert_eq!(
+        system, None,
+        "no system scope is left on the connection: {what}"
+    );
+}
+
+/// Asserts `stored` verifies `current` and no longer verifies `previous`: a fresh hash of the
+/// old password (a new salt) differs from the old hash but still verifies the old password.
+fn assert_password_is(stored: &str, current: &str, previous: &str, what: &str) {
+    let passwords = Argon2Passwords::new();
+    assert!(
+        passwords.verify(current, Some(stored)).matched,
+        "the stored hash verifies the new password: {what}"
+    );
+    assert!(
+        !passwords.verify(previous, Some(stored)).matched,
+        "the stored hash no longer verifies the previous password: {what}"
+    );
+}
+
 /// The messages recorded from index `since` on: the ones a step produced, never earlier ones
 /// (candidate creation already mailed the same address and path as a portal link request).
 fn new_messages(email: &RecordingEmailSender, since: usize) -> Vec<RecordedEmail> {
@@ -287,6 +347,9 @@ struct SwitchApp {
     pool: PgPool,
     router: Router,
     background: BackgroundTasks,
+    /// The backend of the pass's one physical connection, recorded when the pool is built;
+    /// `None` on the shared pool, whose connections are not one backend.
+    backend_pid: Option<i32>,
 }
 
 impl SwitchApp {
@@ -295,6 +358,7 @@ impl SwitchApp {
             pool: app.pool.clone(),
             router: app.router.clone(),
             background: app.background.clone(),
+            backend_pid: None,
         }
     }
 
@@ -304,6 +368,10 @@ impl SwitchApp {
             .connect_with(app.test_db.connect_options())
             .await
             .expect("connect on one physical connection");
+        let backend_pid = sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+            .fetch_one(&pool)
+            .await
+            .expect("record the single connection's backend");
         let mut state = ats_api::app::AppState::new(pool.clone())
             .with_clock(app.clock.clone())
             .with_passwords(app.passwords.clone())
@@ -320,6 +388,7 @@ impl SwitchApp {
             pool,
             router,
             background: app.background.clone(),
+            backend_pid: Some(backend_pid),
         }
     }
 }
@@ -496,7 +565,7 @@ pub async fn run_tenant_switches(
     let hash = hash_with_params(PASSWORDS[0], MEMORY_KIB, ITERATIONS, PARALLELISM);
     let seeded = seed_audit_heads(app, tenants, pair, n).await;
     let single = SwitchApp::single_connection(app).await;
-    run_switch_pass(
+    let first_pass = run_switch_pass(
         &single,
         &hash,
         digest,
@@ -505,10 +574,18 @@ pub async fn run_tenant_switches(
         [pair[1], pair[0]],
         n,
         &seeded,
+        &BTreeMap::new(),
         "single-connection pass",
     )
     .await;
     single.pool.close().await;
+    // Every fixture and response-subrecord ID the first pass created for a caller stays
+    // foreign to the other caller in the second pass, by organization index.
+    assert!(
+        first_pass.values().all(|created| !created.is_empty()),
+        "the single-connection pass created IDs to carry over for each caller"
+    );
+    let first_pass_created = first_pass;
     let shared = SwitchApp::from_auth(app);
     run_switch_pass(
         &shared,
@@ -519,13 +596,17 @@ pub async fn run_tenant_switches(
         pair,
         n.wrapping_add(1_000_003),
         &seeded,
+        &first_pass_created,
         "shared-pool pass",
     )
     .await;
 }
 
 /// One tenant-switch pass: the owners of `pair`, in that order, take every step in turn on
-/// `app`, on fresh switch fixtures. `seeded` holds the audit-seed IDs by organization index.
+/// `app`, on fresh switch fixtures. `seeded` holds the audit-seed IDs by organization index,
+/// and `carried` holds the IDs an earlier pass created, by organization index: a caller's
+/// peer's carried IDs are foreign to every step of this pass.
+/// Returns every caller's created IDs by its organization index, for the next pass to carry.
 #[allow(clippy::too_many_arguments)]
 async fn run_switch_pass(
     app: &SwitchApp,
@@ -536,8 +617,9 @@ async fn run_switch_pass(
     pair: [usize; 2],
     n: u32,
     seeded: &BTreeMap<usize, BTreeSet<String>>,
+    carried: &BTreeMap<usize, BTreeSet<String>>,
     label: &str,
-) {
+) -> BTreeMap<usize, BTreeSet<String>> {
     let mut callers = Vec::new();
     for (position, index) in pair.iter().enumerate() {
         let index = *index;
@@ -586,16 +668,27 @@ async fn run_switch_pass(
     // The names the main pass left (it renames the caller's organization).
     let mut names = stored_names(&app.pool).await;
     let mut before = digest.read(&app.pool).await;
+    if let Some(backend_pid) = app.backend_pid {
+        assert_connection_scope_neutral(
+            &app.pool,
+            backend_pid,
+            &format!("{label} before the pass"),
+        )
+        .await;
+    }
     let mut switches = 0;
     for (step, &(method, path)) in SWITCH_STEPS.iter().enumerate() {
         for turn in 0..callers.len() {
             let (own_callers, other_callers) = callers.split_at_mut(turn);
             let (caller, rest) = other_callers.split_first_mut().unwrap();
-            let other_created: BTreeSet<String> = own_callers
+            let mut other_created: BTreeSet<String> = own_callers
                 .iter()
                 .chain(rest.iter())
                 .flat_map(|other| other.created.iter().cloned())
                 .collect();
+            if let Some(peer_carried) = carried.get(&caller.peer_index) {
+                other_created.extend(peer_carried.iter().cloned());
+            }
             let after = switch(
                 app,
                 email,
@@ -621,6 +714,14 @@ async fn run_switch_pass(
         }
     }
     assert_eq!(switches, 2 * SWITCH_STEPS.len(), "{label}");
+    if let Some(backend_pid) = app.backend_pid {
+        assert_connection_scope_neutral(&app.pool, backend_pid, &format!("{label} after the pass"))
+            .await;
+    }
+    callers
+        .iter()
+        .map(|caller| (caller.index, caller.created.clone()))
+        .collect()
 }
 
 /// One step of one owner: sends its request, checks the answer and the stored rows, and
@@ -818,9 +919,10 @@ async fn switch(
             200,
         ),
         ("post", "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/erasure") => {
-            // Seed another candidate so the staff request creates its own erasure receipt.
+            // Seed another candidate, with a granted AI-scoring consent, so the staff request
+            // creates its own erasure receipt and scheduling withdraws that grant.
             let unit = BusinessUnitId::from_uuid(caller.unit().parse().expect("a unit UUID"));
-            let candidate = ats_core::testing::insert_candidate(
+            let seeded_candidate = ats_core::testing::insert_candidate(
                 &app.pool,
                 own.id,
                 unit,
@@ -829,9 +931,25 @@ async fn switch(
                 &format!("switch-staff-erasure-{n}-{}@example.com", caller.index),
                 common::start_time(),
             )
-            .await
-            .to_string();
+            .await;
+            let candidate = seeded_candidate.to_string();
             caller.created.insert(candidate.clone());
+            let granted_at = common::start_time()
+                .checked_sub(jiff::SignedDuration::from_hours(1))
+                .unwrap();
+            let grant = ats_core::testing::ai_feature::append_consent(
+                &app.pool,
+                own.id,
+                unit,
+                seeded_candidate,
+                ats_core::country_packs::Purpose::AiScoring,
+                ats_core::privacy::consents::ConsentAction::Granted,
+                1,
+                None,
+                granted_at,
+            )
+            .await;
+            caller.created.insert(grant.id.to_string());
             caller.candidate = Some(candidate);
             (Auth::Staff, Some(json!({ "confirm": true })), 200)
         }
@@ -919,6 +1037,16 @@ async fn switch(
     let response = common::send(&app.router, common::from_peer(request, &peer)).await;
     // Link, reset and invitation messages finish in the background.
     app.background.idle().await;
+    // On the single-connection pass, before this step's own stored-row reads: the one
+    // connection outside any transaction still has neutral scope, on the same backend.
+    if let Some(backend_pid) = app.backend_pid {
+        assert_connection_scope_neutral(
+            &app.pool,
+            backend_pid,
+            &format!("{label} switch step {step}: {method_name} {uri}"),
+        )
+        .await;
+    }
     let new_msgs = if matches!(
         path,
         "/v1/business-units/{business_unit_id}/candidates"
@@ -1012,6 +1140,13 @@ async fn switch(
                 caller.candidate_email.as_str(),
                 "{what}"
             );
+            for collection in ["consents", "ai_evaluations", "requests"] {
+                for entry in json[collection].as_array().expect("an export collection") {
+                    caller
+                        .created
+                        .insert(entry["id"].as_str().expect("an export entry ID").to_owned());
+                }
+            }
             stored = Some(("candidates", "id", candidate));
         }
         ("post", "/v1/business-units/{business_unit_id}/jobs") => {
@@ -1146,6 +1281,12 @@ async fn switch(
             let (version, sha256) = caller.notice.clone().expect("an ai_scoring notice");
             assert_eq!(receipt["notice"]["version"], version, "{what}");
             assert_eq!(receipt["notice"]["sha256"], sha256.as_str(), "{what}");
+            caller.created.insert(
+                receipt["consent_id"]
+                    .as_str()
+                    .expect("a consent ID")
+                    .to_owned(),
+            );
             stored = Some((
                 "privacy_consents",
                 "id",
@@ -1258,11 +1399,18 @@ async fn switch(
                 &Caller::id(&caller.candidate, "candidate"),
             )
             .await;
+            let linked = links
+                .iter()
+                .find(|row| stores_token(row, "token_sha256", &token, &what));
             assert!(
-                links
-                    .iter()
-                    .any(|row| stores_token(row, "token_sha256", &token, &what)),
+                linked.is_some(),
                 "the privacy notice token is stored for the caller: {what}"
+            );
+            caller.created.insert(
+                linked.unwrap()["id"]
+                    .as_str()
+                    .expect("a portal link ID")
+                    .to_owned(),
             );
         }
         ("patch", "/v1/business-units/{business_unit_id}/candidates/{candidate_id}") => {
@@ -1275,6 +1423,67 @@ async fn switch(
             )
             .await;
             assert_eq!(row["full_name"], "Switched Candidate", "{what}");
+        }
+        ("post", "/v1/business-units/{business_unit_id}/candidates/{candidate_id}/export") => {
+            let candidate = Caller::id(&caller.candidate, "candidate");
+            // Each collection is exactly the candidate's stored rows, no more and no fewer:
+            // a collection built from another candidate's rows (this pass's peer, or either
+            // caller's candidate of the earlier pass) carries IDs that are not the candidate's.
+            for (collection, table) in [
+                ("consents", "privacy_consents"),
+                ("ai_evaluations", "ai_scoring_audit_logs"),
+                ("requests", "privacy_requests"),
+            ] {
+                let stored_ids: BTreeSet<String> =
+                    rows_where(&app.pool, table, "candidate_id", &candidate)
+                        .await
+                        .into_iter()
+                        .map(|row| row["id"].as_str().unwrap().to_owned())
+                        .collect();
+                let exported_ids: BTreeSet<String> = json[collection]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("an export {collection} collection: {what}"))
+                    .iter()
+                    .map(|entry| {
+                        entry["id"]
+                            .as_str()
+                            .unwrap_or_else(|| panic!("an export {collection} entry ID: {what}"))
+                            .to_owned()
+                    })
+                    .collect();
+                assert_eq!(
+                    exported_ids, stored_ids,
+                    "the export {collection} collection is exactly the candidate's stored rows: {what}"
+                );
+            }
+            // A fresh switch candidate has no consents or evaluations yet, no files, and the
+            // one request this export itself recorded, completed.
+            assert!(
+                json["consents"]
+                    .as_array()
+                    .is_some_and(|entries| entries.is_empty()),
+                "a fresh candidate has no exported consents: {what}"
+            );
+            assert!(
+                json["ai_evaluations"]
+                    .as_array()
+                    .is_some_and(|entries| entries.is_empty()),
+                "a fresh candidate has no exported evaluations: {what}"
+            );
+            assert!(
+                json["files"]
+                    .as_array()
+                    .is_some_and(|entries| entries.is_empty()),
+                "a fresh candidate has no exported files: {what}"
+            );
+            let requests = json["requests"].as_array().expect("export requests");
+            assert_eq!(
+                requests.len(),
+                1,
+                "exactly the export's own request: {what}"
+            );
+            assert_eq!(requests[0]["kind"], "export", "{what}");
+            assert_eq!(requests[0]["status"], "completed", "{what}");
         }
         ("patch", "/v1/business-units/{business_unit_id}/jobs/{job_id}") => {
             let row = one_row(
@@ -1303,6 +1512,19 @@ async fn switch(
                 .collect();
             assert_eq!(stored_ids, response_ids, "{what}");
             assert_eq!(stored_ids.len(), 2, "{what}");
+            // The request named the job's opening: it survives, and exactly one ID is new.
+            let original = Caller::id(&caller.opening, "opening");
+            assert!(
+                stored_ids.contains(&original),
+                "the original opening survives the PUT: {what}"
+            );
+            assert!(
+                response_ids.contains(&original),
+                "the original opening is in the response: {what}"
+            );
+            let new_ids: BTreeSet<&String> =
+                stored_ids.iter().filter(|id| *id != &original).collect();
+            assert_eq!(new_ids.len(), 1, "exactly one opening ID is new: {what}");
         }
         ("patch", "/v1/users/{user_id}") => {
             let row = one_row(
@@ -1552,6 +1774,12 @@ async fn switch(
                 new_msgs[0].message_id.as_str(),
                 "{what}"
             );
+            caller.created.insert(
+                fresh[0]["id"]
+                    .as_str()
+                    .expect("a portal link ID")
+                    .to_owned(),
+            );
             caller.link_token = Some(token);
         }
         ("put", "/v1/portal/consents/{purpose}") => {
@@ -1627,6 +1855,35 @@ async fn switch(
                 "{what}"
             );
             assert_eq!(row["business_unit_id"], caller.unit().as_str(), "{what}");
+            // Scheduling withdraws every active consent at once: the candidate's latest
+            // AI-scoring ledger entry, by `occurred_at`, is now a withdrawal after its grant.
+            let candidate = Caller::id(&caller.candidate, "candidate");
+            let ledger =
+                rows_where(&app.pool, "privacy_consents", "candidate_id", &candidate).await;
+            let ai_scoring: Vec<&Value> = ledger
+                .iter()
+                .filter(|entry| entry["purpose"] == "ai_scoring")
+                .collect();
+            assert!(
+                ai_scoring.iter().any(|entry| entry["action"] == "granted"),
+                "the candidate had granted ai_scoring before scheduling: {what}"
+            );
+            let latest = ai_scoring
+                .iter()
+                .max_by_key(|entry| entry["occurred_at"].as_str().unwrap_or_default())
+                .expect("an ai_scoring ledger entry");
+            assert_eq!(
+                latest["action"], "withdrawn",
+                "the latest ai_scoring consent entry is a withdrawal right after scheduling: {what}"
+            );
+            assert_eq!(latest["organization_id"], own_id.as_str(), "{what}");
+            assert_eq!(latest["business_unit_id"], caller.unit().as_str(), "{what}");
+            caller.created.insert(
+                latest["id"]
+                    .as_str()
+                    .expect("a consent ledger ID")
+                    .to_owned(),
+            );
         }
         ("post", "/v1/me/password") => {
             let after = ats_core::testing::password_hash(&app.pool, caller.owner).await;
@@ -1634,6 +1891,12 @@ async fn switch(
             assert_ne!(
                 after, before_hash,
                 "the password change stored a new hash: {what}"
+            );
+            assert_password_is(
+                after.as_deref().expect("a stored password hash"),
+                PASSWORDS[1],
+                PASSWORDS[0],
+                &what,
             );
         }
         ("post", "/v1/auth/password-reset") => {
@@ -1661,12 +1924,24 @@ async fn switch(
                 "the mailed reset token is stored: {what}"
             );
             assert_eq!(matching[0]["organization_id"], own_id.as_str(), "{what}");
+            caller.created.insert(
+                matching[0]["id"]
+                    .as_str()
+                    .expect("a password reset token ID")
+                    .to_owned(),
+            );
             caller.reset_token = Some(token);
         }
         ("post", "/v1/auth/password-reset/confirm") => {
             let after = ats_core::testing::password_hash(&app.pool, caller.owner).await;
             assert!(after.is_some(), "the owner keeps a password hash: {what}");
             assert_ne!(after, before_hash, "the reset stored a new hash: {what}");
+            assert_password_is(
+                after.as_deref().expect("a stored password hash"),
+                PASSWORDS[2],
+                PASSWORDS[1],
+                &what,
+            );
             let sessions =
                 rows_where(&app.pool, "sessions", "user_id", &caller.owner.to_string()).await;
             assert!(sessions.is_empty(), "the reset ended every session: {what}");
