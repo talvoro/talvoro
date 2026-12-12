@@ -42,7 +42,9 @@ pub(crate) enum SweepStep {
 }
 
 // Keep batch selection and the check under the candidate lock on the same criteria. A null
-// `expires_at` is no expiry, so such a grant is live here as it is in Rust.
+// `expires_at` is no expiry, so such a grant is live here as it is in Rust. Granted
+// `talent_pool` rows always carry an expiry (the schema requires it), so for that purpose the
+// null case does not occur.
 macro_rules! retention_eligibility {
     () => {
         "
