@@ -60,6 +60,11 @@ generic.sex.preference	S\u{0436}mente homens.
 generic.sex.preference	Somente h\u{09E6}mens.
 generic.age.limit	Candidatos com menos de \u{09E9}\u{09EB} anos de idade.
 none	Ser maior de \u{09E7}\u{09EE} anos.
+# Lawful text wholly in one non-Latin script must not flag, even when a letter of a word folds to Latin and another letter of the same word does not: the mixed-script wildcard is decided by a Latin letter in the original word, so such a word gets no wildcard.
+none	Вход в офис по ключ-карте.
+none	Подъём по лифт-холлу
+none	Καλωσορίζουμε όλους τους υποψηφίους.
+none	Ласкаво просимо всіх кандидатів.
 # Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. Every knockout rule has at least one.
 generic.knockout.pregnancy	Você está grávida?	knockout_question
 generic.knockout.pregnancy	V\u{0436}cê está grávida?	knockout_question

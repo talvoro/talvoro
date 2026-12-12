@@ -431,11 +431,11 @@ fn look_alike_letters_do_not_hide_a_block_phrase() {
     // `every_pack_passes_its_test_vectors`.
 }
 
-/// Repair round 1 (second security review): the mixed-script wildcard also works in the
-/// first word of a phrase, through `JobGuardrail::check`, for a statement and for a knockout
-/// question, and a digit of another script in a mixed-script word cannot hide a phrase
-/// either. Cyrillic zhe (U+0436) and iotified e (U+04D9) have no Latin skeleton in the
-/// table, and Bengali digit zero (U+09E6) is no letter at all.
+/// The mixed-script wildcard also works in the first word of a phrase, through
+/// `JobGuardrail::check`, for a statement and for a knockout question, and a digit of another
+/// script in a mixed-script word cannot hide a phrase either. Cyrillic zhe (U+0436) and
+/// iotified e (U+04D9) have no Latin skeleton in the table, and Bengali digit zero (U+09E6)
+/// is no letter at all.
 #[test]
 fn a_wildcard_in_the_first_word_does_not_hide_a_block_phrase() {
     // A statement: the wildcard stands in the first word of "men only".
@@ -480,6 +480,27 @@ fn a_wildcard_in_the_first_word_does_not_hide_a_block_phrase() {
     assert!(JobGuardrail::check(&content).findings.is_empty());
 }
 
+/// Lawful text wholly in one non-Latin script is not flagged, even when a letter of a word
+/// folds to Latin and another letter of the same word does not: the mixed-script wildcard is
+/// decided by a Latin letter in the original word, so such a word gets no wildcard. The
+/// sentences are Russian (access by key card; access by a lift hall), Greek, and Ukrainian.
+#[test]
+fn lawful_text_wholly_in_one_script_is_not_flagged() {
+    for title in [
+        "\u{0412}\u{0445}\u{043E}\u{0434} \u{0432} \u{043E}\u{0444}\u{0438}\u{0441} \u{043F}\u{043E} \u{043A}\u{043B}\u{044E}\u{0447}-\u{043A}\u{0430}\u{0440}\u{0442}\u{0435}.",
+        "\u{041F}\u{043E}\u{0434}\u{044A}\u{0451}\u{043C} \u{043F}\u{043E} \u{043B}\u{0438}\u{0444}\u{0442}-\u{0445}\u{043E}\u{043B}\u{043B}\u{0443}",
+        "\u{039A}\u{03B1}\u{03BB}\u{03C9}\u{03C3}\u{03BF}\u{03C1}\u{03AF}\u{03B6}\u{03BF}\u{03C5}\u{03BC}\u{03B5} \u{03CC}\u{03BB}\u{03BF}\u{03C5}\u{03C2} \u{03C4}\u{03BF}\u{03C5}\u{03C2} \u{03C5}\u{03C0}\u{03BF}\u{03C8}\u{03B7}\u{03C6}\u{03AF}\u{03BF}\u{03C5}\u{03C2}.",
+        "\u{041B}\u{0430}\u{0441}\u{043A}\u{0430}\u{0432}\u{043E} \u{043F}\u{0440}\u{043E}\u{0441}\u{0438}\u{043C}\u{043E} \u{0432}\u{0441}\u{0456}\u{0445} \u{043A}\u{0430}\u{043D}\u{0434}\u{0438}\u{0434}\u{0430}\u{0442}\u{0456}\u{0432}.",
+    ] {
+        for code in ["US", "DE", "BR", "JP"] {
+            let mut content = compliant_job(code, JobLanguage::EnUs);
+            content.title = title.to_owned();
+            let report = JobGuardrail::check(&content);
+            assert!(report.findings.is_empty(), "{code} {title:?}: {report:?}");
+        }
+    }
+}
+
 /// The look-alike letters a Latin letter can be hidden behind in a checked text: Cyrillic,
 /// Greek, Armenian, and Cherokee letters whose glyph is the Latin letter's glyph. Written
 /// out here rather than read from the matcher's table, so a missing table entry is a failing
@@ -493,10 +514,10 @@ fn look_alikes(c: char) -> Vec<char> {
         'e' => vec!['\u{0435}'],
         'f' => vec!['\u{03DC}'],
         'h' => vec!['\u{04BB}'],
-        'i' => vec!['\u{0456}', '\u{03B9}'],
+        'i' => vec!['\u{0456}', '\u{03B9}', '\u{0406}', '\u{0399}'],
         'j' => vec!['\u{0458}'],
         'k' => vec!['\u{043A}', '\u{03BA}'],
-        'l' => vec!['\u{0406}', '\u{04CF}'],
+        'l' => vec!['\u{04CF}'],
         'm' => vec!['\u{039C}'],
         'n' => vec!['\u{03B7}'],
         'o' => vec!['\u{043E}', '\u{03BF}', '\u{0585}'],

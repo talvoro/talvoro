@@ -14,16 +14,16 @@
 //!    the style of Unicode UTS #39: a letter is in it when its confusables skeleton is one
 //!    Latin letter, or the Greek letters whose glyph is that Latin letter. This is folding for
 //!    matching, not a finding of its own: a mixed-script word gets no finding unless the
-//!    folded word is a phrase word. A word that also has a Latin letter and still holds a
-//!    character that is neither a Latin letter nor an ASCII digit (a non-Latin letter the
-//!    table does not fold, or a digit or numeral of another script) gets
-//!    [`MIXED_SCRIPT_WILDCARD`] in that character's place, which matches any one letter of a
-//!    phrase word, the first word of a phrase included. An ASCII `0` or `1` in a word that
-//!    has a letter likewise folds to `o` or `l`; a word of digits only is left alone, so
-//!    `{number}` still matches it. A word in which no letter folds to Latin and which has no
-//!    Latin letter is left with its own letters, so text wholly in another script is flagged
-//!    only when its folded form is a phrase word run, as an ordinary wholly Cyrillic sentence
-//!    is not.
+//!    folded word is a phrase word. A word that also has a Latin letter in the original text
+//!    (before the fold) and still holds a character that is neither a Latin letter nor an
+//!    ASCII digit (a non-Latin letter the table does not fold, or a digit or numeral of
+//!    another script) gets [`MIXED_SCRIPT_WILDCARD`] in that character's place, which matches
+//!    any one letter of a phrase word, the first word of a phrase included. An ASCII `0` or
+//!    `1` in a word that has a letter likewise folds to `o` or `l`; a word of digits only is
+//!    left alone, so `{number}` still matches it. A word with no Latin letter in the original
+//!    text gets no wildcard, even when a letter of it folds to Latin: its remaining letters
+//!    stay as they are, so text wholly in another script is flagged only when its folded form
+//!    is a phrase word run, as an ordinary wholly Cyrillic sentence is not.
 //! 2. **Tokenize** into words: maximal runs of alphanumeric output characters. Everything else
 //!    separates words. An input character that normalizes to nothing (a combining mark or a
 //!    default-ignorable code point) joins the word it is in instead of splitting it, so
@@ -49,7 +49,11 @@ use unicode_normalization::char::{decompose_compatible, is_combining_mark};
 /// - 5: the wildcard also matches in the first word of a phrase, and a digit or numeral of
 ///   another script in a word that also has a Latin letter matches any one letter of a phrase
 ///   word. A word of digits only is unchanged, so `{number}` still matches it.
-pub const MATCHER_VERSION: u32 = 5;
+/// - 6: the wildcard is decided by a Latin letter in the original word, before the fold, so a
+///   word wholly in another script gets no wildcard even when a letter of it folds to Latin;
+///   the capital Greek iota and the capital Cyrillic i fold to `i`, like their lowercase
+///   forms.
+pub const MATCHER_VERSION: u32 = 6;
 
 /// The character a word carries where a character that is neither a Latin letter nor an
 /// ASCII digit stands in a word that also has a Latin letter (step 1a): a non-Latin letter
@@ -230,7 +234,7 @@ const CONFUSABLES: &[(char, char)] = &[
     ('\u{0396}', 'z'),
     ('\u{0397}', 'h'),
     ('\u{0398}', 'o'),
-    ('\u{0399}', 'l'),
+    ('\u{0399}', 'i'),
     ('\u{039A}', 'k'),
     ('\u{039C}', 'm'),
     ('\u{039D}', 'n'),
@@ -275,7 +279,7 @@ const CONFUSABLES: &[(char, char)] = &[
     ('\u{03FA}', 'm'),
     ('\u{0404}', 'e'),
     ('\u{0405}', 's'),
-    ('\u{0406}', 'l'),
+    ('\u{0406}', 'i'),
     ('\u{0408}', 'j'),
     ('\u{0410}', 'a'),
     ('\u{0411}', 'b'),
@@ -569,12 +573,13 @@ fn is_latin_letter(c: char) -> bool {
 }
 
 /// Finishes a word (step 1a): an ASCII `0` or `1` in a word that has a letter folds to `o` or
-/// `l`; in a word that has a Latin letter, every character that is neither a Latin letter nor
-/// an ASCII digit becomes [`MIXED_SCRIPT_WILDCARD`], so a digit or numeral of another script
-/// standing for a letter cannot hide the word either. A word with no Latin letter keeps its
-/// remaining characters, so a word of digits only still matches `{number}` and text wholly
-/// in another script is left as it is.
-fn finish_word(mut word: Word) -> Word {
+/// `l`; in a word that held a Latin letter in the original text (`has_latin_original`, decided
+/// before the fold), every character that is neither a Latin letter nor an ASCII digit becomes
+/// [`MIXED_SCRIPT_WILDCARD`], so a digit or numeral of another script standing for a letter
+/// cannot hide the word either. A word with no Latin letter in the original text keeps its
+/// remaining characters, even when a letter of it folded to Latin, so a word of digits only
+/// still matches `{number}` and text wholly in another script is left as it is.
+fn finish_word(mut word: Word, has_latin_original: bool) -> Word {
     if word.text.chars().any(|c| c.is_alphabetic()) {
         word.text = word
             .text
@@ -586,11 +591,7 @@ fn finish_word(mut word: Word) -> Word {
             })
             .collect();
     }
-    let has_latin = word
-        .text
-        .chars()
-        .any(|c| c.is_alphabetic() && is_latin_letter(c));
-    if has_latin {
+    if has_latin_original {
         word.text = word
             .text
             .chars()
@@ -609,14 +610,17 @@ fn finish_word(mut word: Word) -> Word {
 /// Appends the normalized form of `c` to `out` (step 1): nothing for a default-ignorable code
 /// point, otherwise its compatibility decomposition with look-alike letters folded (step 1a),
 /// lowercased, without combining marks and default-ignorable code points. A combining mark
-/// alone produces nothing.
-fn normalize_char(c: char, out: &mut Vec<char>) {
+/// alone produces nothing. For each appended character, `latin` records whether the decomposed
+/// character it came from was a Latin letter before the fold, so [`finish_word`] can decide the
+/// mixed-script wildcard from the original word.
+fn normalize_char(c: char, out: &mut Vec<char>, latin: &mut Vec<bool>) {
     if is_default_ignorable(c) {
         return;
     }
     decompose_compatible(c, |d| {
         if let Some(folded) = skeleton_letter(d) {
             out.push(folded);
+            latin.push(is_latin_letter(d));
             return;
         }
         for lower in d.to_lowercase() {
@@ -626,6 +630,7 @@ fn normalize_char(c: char, out: &mut Vec<char>) {
             // The lowercased form can be the folded one when only it is in the table (the
             // match is case-insensitive, so a case pair folds together).
             out.push(skeleton_letter(lower).unwrap_or(lower));
+            latin.push(is_latin_letter(d) || is_latin_letter(lower));
         }
     });
 }
@@ -633,16 +638,20 @@ fn normalize_char(c: char, out: &mut Vec<char>) {
 /// The words of `text`, in order (steps 1 and 2).
 pub fn words(text: &str) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
-    // The word being built, if the last output character was alphanumeric.
+    // The word being built, if the last output character was alphanumeric, and whether it held
+    // a Latin letter in the original text, before the fold (step 1a).
     let mut current: Option<Word> = None;
+    let mut current_has_latin = false;
     let mut utf16 = 0;
     let mut normalized = Vec::with_capacity(4);
+    let mut latin = Vec::with_capacity(4);
     for (byte, c) in text.char_indices() {
         let start_utf16 = utf16;
         utf16 += c.len_utf16();
         let end_byte = byte + c.len_utf8();
         normalized.clear();
-        normalize_char(c, &mut normalized);
+        latin.clear();
+        normalize_char(c, &mut normalized, &mut latin);
         if normalized.is_empty() {
             // A combining mark or a default-ignorable code point belongs to the word it is in,
             // and does not split it.
@@ -652,8 +661,12 @@ pub fn words(text: &str) -> Vec<Word> {
             }
             continue;
         }
-        for &n in &normalized {
+        for (&n, &is_latin) in normalized.iter().zip(&latin) {
             if n.is_alphanumeric() {
+                if current.is_none() {
+                    current_has_latin = false;
+                }
+                current_has_latin |= is_latin;
                 let word = current.get_or_insert_with(|| Word {
                     text: String::new(),
                     start_utf16,
@@ -665,11 +678,14 @@ pub fn words(text: &str) -> Vec<Word> {
                 word.end_utf16 = utf16;
                 word.end_byte = end_byte;
             } else if let Some(word) = current.take() {
-                words.push(finish_word(word));
+                words.push(finish_word(word, current_has_latin));
+                current_has_latin = false;
             }
         }
     }
-    words.extend(current.map(finish_word));
+    if let Some(word) = current.take() {
+        words.push(finish_word(word, current_has_latin));
+    }
     words
 }
 
@@ -972,6 +988,53 @@ mod tests {
             find("under {number} years old", "under \u{663}\u{665} years old"),
             [(0, 18)]
         );
+    }
+
+    #[test]
+    fn capital_look_alikes_of_i_fold_to_i() {
+        // Capital Cyrillic i (U+0406) and capital Greek iota (U+0399) fold to `i`, as their
+        // lowercase forms do.
+        assert_eq!(texts("NO K\u{0406}DS"), ["no", "kids"]);
+        assert_eq!(texts("G\u{0406}RLS ONLY"), ["girls", "only"]);
+        assert_eq!(texts("AGE L\u{0406}M\u{0406}T 35"), ["age", "limit", "35"]);
+        assert_eq!(texts("G\u{0399}RLS ONLY"), ["girls", "only"]);
+        assert_eq!(find("no kids", "NO K\u{0406}DS"), [(0, 7)]);
+        assert_eq!(find("girls only", "G\u{0399}RLS ONLY").len(), 1);
+        assert_eq!(
+            find("age limit {number}", "AGE L\u{0406}M\u{0406}T 35"),
+            [(0, 12)]
+        );
+    }
+
+    #[test]
+    fn a_word_with_no_latin_letter_in_the_original_text_gets_no_wildcard() {
+        // A wholly Cyrillic word in which one letter folds to Latin is not a mixed-script
+        // word: its letters the fold does not cover stay as they are, so `Вход` (capital Ve,
+        // kha, o, de) is `bxo` plus de, and `офис` keeps fe and i.
+        assert_eq!(texts("\u{0412}\u{0445}\u{043E}\u{0434}"), ["bxo\u{0434}"]);
+        assert_eq!(
+            texts("\u{043E}\u{0444}\u{0438}\u{0441}"),
+            ["o\u{0444}\u{0438}c"]
+        );
+        // The iotified e (U+0451) decomposes to the Cyrillic e and a combining diaeresis, so
+        // it folds to `e`; de and the hard sign stay as they are.
+        assert_eq!(
+            texts("\u{041F}\u{043E}\u{0434}\u{044A}\u{0451}\u{043C}"),
+            ["no\u{0434}\u{044A}em"]
+        );
+        // The same holds for a wholly Greek and a wholly Ukrainian word.
+        assert_eq!(
+            texts("\u{03BB}\u{03BF}\u{03B3}\u{03BF}\u{03C2}"),
+            ["\u{03BB}oyoc"]
+        );
+        assert_eq!(
+            texts("\u{043F}\u{0440}\u{043E}\u{0441}\u{0438}\u{043C}\u{043E}"),
+            ["npoc\u{0438}mo"]
+        );
+        // A word that does hold a Latin letter in the original text still gets the wildcard
+        // for a letter the fold does not cover.
+        assert_eq!(texts("m\u{0436}n only"), ["m\u{FFFD}n", "only"]);
+        assert_eq!(find("men only", "m\u{0436}n only"), [(0, 8)]);
     }
 
     #[test]

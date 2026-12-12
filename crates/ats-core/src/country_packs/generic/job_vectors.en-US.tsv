@@ -53,6 +53,14 @@ generic.sex.preference	m\u{0436}n only.
 generic.sex.preference	Men \u{09E6}nly.
 generic.age.limit	We hire applicants under \u{09E9}\u{09EB}.
 none	Must be at least \u{09E7}\u{09EE} years old.
+# Lawful text wholly in one non-Latin script must not flag, even when a letter of a word folds to Latin and another letter of the same word does not: the mixed-script wildcard is decided by a Latin letter in the original word, so such a word gets no wildcard.
+none	Вход в офис по ключ-карте.
+none	Подъём по лифт-холлу
+none	Καλωσορίζουμε όλους τους υποψηφίους.
+none	Ласкаво просимо всіх кандидатів.
+# The capital Cyrillic i (U+0406) folds to i, as its lowercase form does: it must not hide a block phrase written in capitals.
+generic.family.children	NO K\u{0406}DS.
+generic.age.limit	AGE L\u{0406}M\u{0406}T 35.
 # Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. Every knockout rule has at least one.
 generic.knockout.pregnancy	Are you pregnant?	knockout_question
 generic.knockout.pregnancy	Are you planning to become pregnant in the next year?	knockout_question

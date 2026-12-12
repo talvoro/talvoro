@@ -23,6 +23,9 @@ generic.sex.preference	m\u{0436}n only.
 generic.sex.preference	Men \u{09E6}nly.
 generic.age.limit	We hire applicants under \u{09E9}\u{09EB}.
 none	Must be at least \u{09E7}\u{09EE} years old.
+# The capital Cyrillic i (U+0406) and the capital Greek iota (U+0399) fold to i, as their lowercase forms do: they must not hide a block phrase written in capitals.
+us.sex.preference	G\u{0406}RLS ONLY.
+us.sex.preference	G\u{0399}RLS ONLY.
 # Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. Every knockout rule of the pack has at least one; a rule of scope all may be expected too.
 us.knockout.disability	Do you have a disability?	knockout_question
 us.knockout.disability	Do you have any medical conditions?	knockout_question
