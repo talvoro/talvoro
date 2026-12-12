@@ -34,6 +34,11 @@
 //! 4. The phrase token `{number}` matches any word made only of numeric characters after step 1
 //!    ([`char::is_numeric`]: the decimal digits of every script, such as Arabic-Indic digits, and the few other
 //!    numerals NFKD leaves as they are).
+//! 5. The phrase token `{end}` (ADR 0005 §7) matches no word. As the last token it adds one
+//!    condition to the match: after the phrase's last matched word, the normalized text holds
+//!    no letter or digit before the next terminator (`?`, `!`, `.`, `;`, `:`, or a line break)
+//!    or the end of the field. [`Word::terminator_after`] records, per word, whether such a
+//!    terminator stands between it and the next word.
 
 use unicode_normalization::char::{decompose_compatible, is_combining_mark};
 
@@ -53,7 +58,9 @@ use unicode_normalization::char::{decompose_compatible, is_combining_mark};
 ///   word wholly in another script gets no wildcard even when a letter of it folds to Latin;
 ///   the capital Greek iota and the capital Cyrillic i fold to `i`, like their lowercase
 ///   forms.
-pub const MATCHER_VERSION: u32 = 6;
+/// - 7: the phrase token `{end}` anchors a phrase to the end of its question or sentence
+///   (ADR 0005 §7).
+pub const MATCHER_VERSION: u32 = 7;
 
 /// The character a word carries where a character that is neither a Latin letter nor an
 /// ASCII digit stands in a word that also has a Latin letter (step 1a): a non-Latin letter
@@ -64,6 +71,10 @@ pub const MIXED_SCRIPT_WILDCARD: char = '\u{FFFD}';
 
 /// The placeholder a phrase uses for any whole number.
 pub const NUMBER_PLACEHOLDER: &str = "{number}";
+
+/// The placeholder a phrase ends with to anchor it to the end of its question or sentence
+/// (ADR 0005 §7).
+pub const END_PLACEHOLDER: &str = "{end}";
 
 /// One word of a checked text, with where it is in the original.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +91,9 @@ pub struct Word {
     /// The same range in bytes of the original UTF-8 text.
     pub start_byte: usize,
     pub end_byte: usize,
+    /// Whether a terminator (step 5) stands in the normalized text between this word and the
+    /// next word, or after it at the end of the field.
+    pub terminator_after: bool,
 }
 
 /// One token of a phrase.
@@ -89,6 +103,10 @@ pub enum PhraseToken {
     Word(String),
     /// `{number}`: any word made only of numeric characters.
     Number,
+    /// `{end}`: no word; as the last token it anchors the phrase (step 5). [`matches_at`]
+    /// decides it from the words around the match, never from one word alone, so this token
+    /// matches no word by itself.
+    End,
 }
 
 impl PhraseToken {
@@ -104,6 +122,7 @@ impl PhraseToken {
                         .all(|(want, got)| want == got || got == MIXED_SCRIPT_WILDCARD)
             }
             Self::Number => !word.is_empty() && word.chars().all(char::is_numeric),
+            Self::End => false,
         }
     }
 }
@@ -635,6 +654,16 @@ fn normalize_char(c: char, out: &mut Vec<char>, latin: &mut Vec<bool>) {
     });
 }
 
+/// Whether `c` ends a sentence or question in the normalized text (step 5, ADR 0005 §7):
+/// `?`, `!`, `.`, `;`, `:`, or a line break. Asked only of normalized output characters, so a
+/// fullwidth `？`, which step 1 folds to `?`, counts.
+fn is_terminator(c: char) -> bool {
+    matches!(
+        c,
+        '?' | '!' | '.' | ';' | ':' | '\n' | '\r' | '\u{2028}' | '\u{2029}'
+    )
+}
+
 /// The words of `text`, in order (steps 1 and 2).
 pub fn words(text: &str) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
@@ -673,13 +702,24 @@ pub fn words(text: &str) -> Vec<Word> {
                     end_utf16: utf16,
                     start_byte: byte,
                     end_byte,
+                    terminator_after: false,
                 });
                 word.text.push(n);
                 word.end_utf16 = utf16;
                 word.end_byte = end_byte;
-            } else if let Some(word) = current.take() {
-                words.push(finish_word(word, current_has_latin));
-                current_has_latin = false;
+            } else {
+                if let Some(word) = current.take() {
+                    words.push(finish_word(word, current_has_latin));
+                    current_has_latin = false;
+                }
+                // Step 5: a terminator in the normalized text closes the sentence or
+                // question before the next word, whatever punctuation stands between
+                // the word and it.
+                if is_terminator(n)
+                    && let Some(last) = words.last_mut()
+                {
+                    last.terminator_after = true;
+                }
             }
         }
     }
@@ -689,27 +729,69 @@ pub fn words(text: &str) -> Vec<Word> {
     words
 }
 
-/// The tokens of a phrase (step 3): its words, normalized like a checked text, with
-/// `{number}` as [`PhraseToken::Number`]. Empty when the phrase has no word.
+/// The tokens of a phrase (steps 3 to 5): its words, normalized like a checked text, with
+/// `{number}` as [`PhraseToken::Number`] and `{end}` as [`PhraseToken::End`], in the order
+/// written. Empty when the phrase has no word.
 pub fn phrase_tokens(phrase: &str) -> Vec<PhraseToken> {
     let mut tokens = Vec::new();
-    for (index, part) in phrase.split(NUMBER_PLACEHOLDER).enumerate() {
-        if index > 0 {
-            tokens.push(PhraseToken::Number);
-        }
-        tokens.extend(words(part).into_iter().map(|w| PhraseToken::Word(w.text)));
+    let mut rest = phrase;
+    loop {
+        let (at, token, placeholder) =
+            match (rest.find(NUMBER_PLACEHOLDER), rest.find(END_PLACEHOLDER)) {
+                (Some(number), Some(end)) if end < number => {
+                    (end, PhraseToken::End, END_PLACEHOLDER)
+                }
+                (Some(number), _) => (number, PhraseToken::Number, NUMBER_PLACEHOLDER),
+                (None, Some(end)) => (end, PhraseToken::End, END_PLACEHOLDER),
+                (None, None) => {
+                    tokens.extend(words(rest).into_iter().map(|w| PhraseToken::Word(w.text)));
+                    break;
+                }
+            };
+        tokens.extend(
+            words(&rest[..at])
+                .into_iter()
+                .map(|w| PhraseToken::Word(w.text)),
+        );
+        tokens.push(token);
+        rest = &rest[at + placeholder.len()..];
     }
     tokens
 }
 
-/// Whether `tokens` match the words of `words` starting at `at`.
+/// The number of tokens of `tokens` that match a word (`{end}` matches none).
+pub fn word_token_count(tokens: &[PhraseToken]) -> usize {
+    tokens
+        .iter()
+        .filter(|token| !matches!(token, PhraseToken::End))
+        .count()
+}
+
+/// Whether `tokens` match the words of `words` starting at `at`. A trailing `{end}` matches
+/// no word and adds the condition of step 5; an `{end}` anywhere else never matches.
 pub fn matches_at(tokens: &[PhraseToken], words: &[Word], at: usize) -> bool {
-    words.get(at..at + tokens.len()).is_some_and(|run| {
-        tokens
-            .iter()
-            .zip(run)
-            .all(|(token, word)| token.matches(&word.text))
-    })
+    let (word_tokens, anchored) = match tokens.last() {
+        Some(PhraseToken::End) => (&tokens[..tokens.len() - 1], true),
+        _ => (tokens, false),
+    };
+    if word_tokens.is_empty() || word_tokens.iter().any(|t| matches!(t, PhraseToken::End)) {
+        return false;
+    }
+    let Some(run) = words.get(at..at + word_tokens.len()) else {
+        return false;
+    };
+    if !word_tokens
+        .iter()
+        .zip(run)
+        .all(|(token, word)| token.matches(&word.text))
+    {
+        return false;
+    }
+    if !anchored {
+        return true;
+    }
+    let last = at + word_tokens.len() - 1;
+    last + 1 == words.len() || words[last].terminator_after
 }
 
 #[cfg(test)]
@@ -722,15 +804,14 @@ mod tests {
 
     fn find(phrase: &str, text: &str) -> Vec<(usize, usize)> {
         let tokens = phrase_tokens(phrase);
+        let word_count = tokens
+            .iter()
+            .filter(|t| !matches!(t, PhraseToken::End))
+            .count();
         let words = words(text);
         (0..words.len())
             .filter(|&at| matches_at(&tokens, &words, at))
-            .map(|at| {
-                (
-                    words[at].start_utf16,
-                    words[at + tokens.len() - 1].end_utf16,
-                )
-            })
+            .map(|at| (words[at].start_utf16, words[at + word_count - 1].end_utf16))
             .collect()
     }
 
@@ -1041,5 +1122,113 @@ mod tests {
     fn a_phrase_without_words_has_no_tokens() {
         assert!(phrase_tokens(" - , ").is_empty());
         assert_eq!(phrase_tokens("{number}"), [PhraseToken::Number]);
+    }
+
+    #[test]
+    fn the_end_anchor_matches_only_at_a_terminator_or_the_end_of_the_field() {
+        assert_eq!(
+            phrase_tokens("are you a parent {end}"),
+            [
+                PhraseToken::Word("are".into()),
+                PhraseToken::Word("you".into()),
+                PhraseToken::Word("a".into()),
+                PhraseToken::Word("parent".into()),
+                PhraseToken::End,
+            ]
+        );
+        // The question ends there: the terminator is not part of the match.
+        assert_eq!(
+            find("are you a parent {end}", "Are you a parent?"),
+            [(0, 16)]
+        );
+        assert_eq!(
+            find("are you a parent {end}", "Are you a parent"),
+            [(0, 16)]
+        );
+        assert_eq!(
+            find(
+                "are you a parent {end}",
+                "Are you a parent? Answer yes or no."
+            ),
+            [(0, 16)]
+        );
+        for terminator in [
+            "?", "!", ".", ";", ":", "\n", "\r\n", "\u{2028}", "\u{2029}",
+        ] {
+            assert_eq!(
+                find(
+                    "are you a parent {end}",
+                    &format!("Are you a parent{terminator} Answer yes or no.")
+                ),
+                [(0, 16)],
+                "{terminator:?}"
+            );
+        }
+        // A fullwidth question mark folds to `?` under step 1 (ADR 0005 section 7).
+        assert_eq!(
+            find(
+                "are you a parent {end}",
+                "Are you a parent\u{FF1F} Answer yes or no."
+            ),
+            [(0, 16)]
+        );
+        // Punctuation with no letter or digit before the terminator does not stop the match.
+        assert_eq!(
+            find(
+                "are you a parent {end}",
+                "(Are you a parent - ?) Answer yes or no."
+            ),
+            [(1, 17)]
+        );
+        // A lawful continuation, a hyphenated continuation, and a word split by an
+        // apostrophe each stop the match (ADR 0005 section 4, step 2).
+        assert_eq!(
+            find(
+                "are you a parent {end}",
+                "Are you a parent liaison with school experience?"
+            ),
+            []
+        );
+        assert_eq!(
+            find(
+                "are you a parent {end}",
+                "Are you a parent-teacher association member?"
+            ),
+            []
+        );
+        assert_eq!(
+            find(
+                "do you have children {end}",
+                "Do you have children's education product experience?"
+            ),
+            []
+        );
+        assert_eq!(
+            find("do you have children {end}", "Do you have children?"),
+            [(0, 20)]
+        );
+        // Without `{end}` the same continuations still match.
+        assert_eq!(
+            find(
+                "are you a parent",
+                "Are you a parent liaison with school experience?"
+            ),
+            [(0, 16)]
+        );
+    }
+
+    #[test]
+    fn the_end_anchor_after_a_number_matches_only_at_the_end() {
+        assert_eq!(
+            find("are you over {number} {end}", "Are you over 40?"),
+            [(0, 15)]
+        );
+        assert_eq!(
+            find(
+                "are you over {number} {end}",
+                "Are you over 40 years of experience?"
+            ),
+            []
+        );
     }
 }

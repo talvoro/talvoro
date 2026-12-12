@@ -215,6 +215,7 @@ fn a_phrase_starting_with_a_wildcard_first_word_is_found() {
             .map(|phrase| match &phrase.tokens[0] {
                 PhraseToken::Word(first) => first.as_str(),
                 PhraseToken::Number => "{number}",
+                PhraseToken::End => "{end}",
             })
             .collect::<Vec<_>>()
     };
@@ -291,6 +292,62 @@ fn a_phrase_without_a_word_fails() {
     parse(
         PackId("x"),
         &files(RULES, "# h\nx.sex.only\t{number} - !\n"),
+        None,
+    );
+}
+
+/// ADR 0005 section 7: a phrase may end with `{end}`; the token is loaded like `{number}`.
+#[test]
+fn an_end_anchor_at_the_end_of_a_phrase_parses() {
+    let rules = parse(
+        PackId("x"),
+        &files(RULES, "# h\nx.sex.only\tare you a parent {end}\n"),
+        None,
+    );
+    let phrases = rules.phrases(JobLanguage::EnUs);
+    assert_eq!(
+        phrases[0].tokens,
+        [
+            PhraseToken::Word("are".into()),
+            PhraseToken::Word("you".into()),
+            PhraseToken::Word("a".into()),
+            PhraseToken::Word("parent".into()),
+            PhraseToken::End,
+        ]
+    );
+    assert_eq!(
+        rules
+            .phrases_starting_with(JobLanguage::EnUs, "are")
+            .count(),
+        1
+    );
+}
+
+/// ADR 0005 section 7, loading: `{end}` as the only token fails.
+#[test]
+#[should_panic(expected = "is the only token")]
+fn an_end_anchor_as_the_only_token_fails() {
+    parse(PackId("x"), &files(RULES, "# h\nx.sex.only\t{end}\n"), None);
+}
+
+/// ADR 0005 section 7, loading: `{end}` twice fails.
+#[test]
+#[should_panic(expected = "twice")]
+fn an_end_anchor_twice_fails() {
+    parse(
+        PackId("x"),
+        &files(RULES, "# h\nx.sex.only\tmen {end} {end}\n"),
+        None,
+    );
+}
+
+/// ADR 0005 section 7, loading: `{end}` before the last token fails.
+#[test]
+#[should_panic(expected = "not the last token")]
+fn an_end_anchor_before_the_last_token_fails() {
+    parse(
+        PackId("x"),
+        &files(RULES, "# h\nx.sex.only\t{end} men only\n"),
         None,
     );
 }

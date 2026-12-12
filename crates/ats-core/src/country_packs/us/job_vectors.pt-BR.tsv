@@ -18,3 +18,8 @@ us.knockout.disability	Você tem alguma deficiência?	knockout_question
 us.knockout.disability	Voce tem alguma deficiencia?	knockout_question
 us.citizenship.requirement	Você é cidadão americano?	knockout_question
 none	Você tem autorização para trabalhar nos Estados Unidos?	knockout_question
+# Anchored phrases (ADR 0005 section 7): a must-flag question ending at the anchor, and a must-not-flag lawful continuation, for each phrase that gained {end}.
+us.knockout.disability	Você tem algum problema de saúde?	knockout_question
+us.knockout.disability	Você possui algum problema de saúde?	knockout_question
+none	Você sabe orientar um passageiro que tem algum problema de saúde durante o voo?	knockout_question
+none	Você sabe orientar um passageiro que possui algum problema de saúde durante o voo?	knockout_question

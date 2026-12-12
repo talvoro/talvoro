@@ -131,7 +131,7 @@ fn excerpt_is_a_phrase(excerpt: &str, rule_id: &str, language: JobLanguage) -> b
         set.phrases_starting_with(language, &first.text)
             .any(|phrase| {
                 phrase.rule_id == rule_id
-                    && phrase.tokens.len() == words.len()
+                    && matcher::word_token_count(&phrase.tokens) == words.len()
                     && matcher::matches_at(&phrase.tokens, &words, 0)
             })
     })
@@ -252,9 +252,19 @@ fn source_phrases() -> Vec<SourcePhrase> {
     all
 }
 
-/// A text with `phrase` written out: `{number}` as 42.
+/// A text with `phrase` written out: `{number}` as 42, and a trailing `{end}` as the `?` that
+/// ends the question there (ADR 0005 §7), so the anchored phrase matches wherever this text is
+/// inserted between spaces.
 fn written(phrase: &str) -> String {
-    phrase.replace(matcher::NUMBER_PLACEHOLDER, "42")
+    let anchored = phrase.contains(matcher::END_PLACEHOLDER);
+    let text = phrase
+        .replace(matcher::NUMBER_PLACEHOLDER, "42")
+        .replace(matcher::END_PLACEHOLDER, "");
+    if anchored {
+        format!("{}?", text.trim_end())
+    } else {
+        text
+    }
 }
 
 /// `text` without its accents.

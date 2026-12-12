@@ -31,9 +31,9 @@ us.citizenship.requirement	american citizens
 us.citizenship.requirement	american citizenship
 us.citizenship.requirement	green card holders only
 # Knockout phrases (spec §6.3, S2b): the ADA's ban on disability questions before an offer. Scope knockout_question (ADR 0005 §6).
-us.knockout.disability	do you have a disability
-us.knockout.disability	do you have any disability
-us.knockout.disability	do you have any disabilities
+us.knockout.disability	do you have a disability {end}
+us.knockout.disability	do you have any disability {end}
+us.knockout.disability	do you have any disabilities {end}
 us.knockout.disability	do you have a handicap
 us.knockout.disability	are you disabled
 us.knockout.disability	are you handicapped

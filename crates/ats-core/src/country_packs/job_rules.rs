@@ -183,7 +183,8 @@ pub struct JobRule {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Phrase {
     pub rule_id: &'static str,
-    /// At least one token, and at least one of them a word.
+    /// At least one token, at least one of them a word, and a `{end}` token (ADR 0005 §7)
+    /// only as the last token.
     pub tokens: Vec<PhraseToken>,
 }
 
@@ -281,8 +282,9 @@ pub(crate) fn data_lines(file: RuleFile) -> impl Iterator<Item = Vec<&'static st
 /// pack may also name; `None` when parsing the baseline itself. Panics on a malformed file: a
 /// line with the wrong number of columns, a duplicate `rule_id` (also across the pack and the
 /// baseline), an unknown severity, category or scope, an empty legal reference, a phrase whose
-/// `rule_id` is in neither the pack nor the baseline, a phrase without a word, a file that does
-/// not start with a header comment, or a language listed twice. The unit tests parse every pack,
+/// `rule_id` is in neither the pack nor the baseline, a phrase without a word, a phrase whose
+/// `{end}` is not its last token, appears twice, or is its only token, a file that does not
+/// start with a header comment, or a language listed twice. The unit tests parse every pack,
 /// so a broken file cannot pass the gate.
 pub fn parse(pack: PackId, files: &JobRuleFiles, baseline: Option<&PackJobRules>) -> PackJobRules {
     for file in std::iter::once(&files.rules)
@@ -360,6 +362,26 @@ pub fn parse(pack: PackId, files: &JobRuleFiles, baseline: Option<&PackJobRules>
                     file.name
                 );
                 let tokens = matcher::phrase_tokens(phrase);
+                // ADR 0005 section 7: `{end}` is the last token, at most once, and never alone.
+                let ends = tokens
+                    .iter()
+                    .filter(|t| matches!(t, PhraseToken::End))
+                    .count();
+                assert!(
+                    !(tokens.len() == 1 && ends == 1),
+                    "{pack}/{}: a phrase of {rule_id} has {{end}}, and it is the only token",
+                    file.name
+                );
+                assert!(
+                    ends <= 1,
+                    "{pack}/{}: a phrase of {rule_id} uses {{end}} twice",
+                    file.name
+                );
+                assert!(
+                    ends == 0 || matches!(tokens.last(), Some(PhraseToken::End)),
+                    "{pack}/{}: a phrase of {rule_id} has {{end}} that is not the last token",
+                    file.name
+                );
                 assert!(
                     tokens.iter().any(|t| matches!(t, PhraseToken::Word(_))),
                     "{pack}/{}: a phrase of {rule_id} has no word",
@@ -376,6 +398,8 @@ pub fn parse(pack: PackId, files: &JobRuleFiles, baseline: Option<&PackJobRules>
                     by_first_word.entry(word.clone()).or_default().push(index)
                 }
                 PhraseToken::Number => number_first.push(index),
+                // The loader above refuses a phrase that starts with `{end}`.
+                PhraseToken::End => {}
             }
         }
         phrases.push(LanguagePhrases {

@@ -112,3 +112,41 @@ none	Are you Christian Dior brand certified?	knockout_question
 # A look-alike letter in a knockout question (S2c).
 generic.knockout.pregnancy	Are you pr\u{0435}gnant?	knockout_question
 generic.knockout.pregnancy	Are you pr\u{04D9}gnant?	knockout_question
+# Anchored phrases (ADR 0005 section 7): a must-flag question ending at the anchor, and a must-not-flag lawful continuation, for each phrase that gained {end}.
+generic.knockout.children	Do you have children?	knockout_question
+generic.knockout.children	Do you have any children?	knockout_question
+generic.knockout.children	Do you have kids?	knockout_question
+generic.knockout.children	Are you a parent?	knockout_question
+generic.knockout.sex	Are you a woman?	knockout_question
+generic.knockout.sex	Are you a female?	knockout_question
+generic.knockout.age	What is your age?	knockout_question
+generic.knockout.age	What's your age?	knockout_question
+generic.knockout.religion	Are you Catholic?	knockout_question
+generic.knockout.religion	Are you a Catholic?	knockout_question
+generic.knockout.religion	Are you Christian?	knockout_question
+generic.knockout.religion	Are you a Christian?	knockout_question
+generic.knockout.race	What is your race?	knockout_question
+generic.knockout.race	What's your race?	knockout_question
+generic.knockout.race	What's your race or ethnicity?	knockout_question
+generic.knockout.disability	Do you have any disability?	knockout_question
+generic.knockout.disability	Do you have any disabilities?	knockout_question
+none	Do you have children's education product experience?	knockout_question
+none	Do you have any children's book illustration experience?	knockout_question
+none	Do you have kids' app design experience?	knockout_question
+none	Do you have any kids' clothing design experience?	knockout_question
+none	Are you a parent liaison with at least two years of school experience?	knockout_question
+none	Are you a woman-owned business certification specialist?	knockout_question
+none	Are you a female-owned business certification specialist?	knockout_question
+none	What is your age limit for this role?	knockout_question
+none	What's your age limit for this role?	knockout_question
+none	Do you know your age limit requirement for the license?	knockout_question
+none	Are you a Catholic University graduate?	knockout_question
+none	Are you Catholic school teaching experience required for this role?	knockout_question
+none	Are you a Christian Dior brand boutique manager?	knockout_question
+none	What is your race car driving experience?	knockout_question
+none	What's your race car driving experience?	knockout_question
+none	What is your race or ethnicity studies research experience?	knockout_question
+none	What's your race or ethnicity studies research experience?	knockout_question
+none	Do you have a disability insurance claims background?	knockout_question
+none	Do you have any disability insurance claims background?	knockout_question
+none	Do you have any disabilities advocacy group leadership experience?	knockout_question

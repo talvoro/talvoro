@@ -34,3 +34,9 @@ us.citizenship.requirement	Are you a US citizen?	knockout_question
 none	Are you legally authorized to work in the United States?	knockout_question
 none	Can you perform the essential functions of this job with or without reasonable accommodation?	knockout_question
 none	Have you used your medical history-taking skills in an emergency department?	knockout_question
+# Anchored phrases (ADR 0005 section 7): a must-flag question ending at the anchor, and a must-not-flag lawful continuation, for each phrase that gained {end}.
+us.knockout.disability	Do you have any disability?	knockout_question
+us.knockout.disability	Do you have any disabilities?	knockout_question
+none	Do you have a disability insurance claims background?	knockout_question
+none	Do you have any disability insurance claims background?	knockout_question
+none	Do you have any disabilities advocacy group leadership experience?	knockout_question

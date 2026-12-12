@@ -130,3 +130,46 @@ none	Há quantos anos tem carteira de motorista?	knockout_question
 none	Ha quantos anos tem carteira de motorista?	knockout_question
 # A look-alike letter in a knockout question (S2c).
 generic.knockout.pregnancy	Você está gr\u{0430}vida?	knockout_question
+# Anchored phrases (ADR 0005 section 7): a must-flag question ending at the anchor, and a must-not-flag lawful continuation, for each phrase that gained {end}.
+generic.knockout.children	Você possui filhos?	knockout_question
+generic.knockout.age	Qual é a sua idade?	knockout_question
+generic.knockout.age	Qual a sua idade?	knockout_question
+generic.knockout.age	Qual sua idade?	knockout_question
+generic.knockout.marital_status	Você é casado?	knockout_question
+generic.knockout.marital_status	Você é casada?	knockout_question
+generic.knockout.race	Qual é a sua raça?	knockout_question
+generic.knockout.race	Qual a sua raça?	knockout_question
+generic.knockout.race	Qual sua raça?	knockout_question
+generic.knockout.race	Qual a sua raça ou cor?	knockout_question
+generic.knockout.race	Qual sua raça ou cor?	knockout_question
+generic.knockout.race	Qual a sua cor ou raça?	knockout_question
+generic.knockout.race	Qual sua cor ou raça?	knockout_question
+generic.knockout.disability	Você tem algum problema de saúde?	knockout_question
+generic.knockout.disability	Você possui algum problema de saúde?	knockout_question
+none	Você tem filhos atendidos na clínica escola?	knockout_question
+none	Você tem experiência atendendo famílias que têm filhos com deficiência?	knockout_question
+none	Você possui filhos de clientes cadastrados no sistema?	knockout_question
+none	Sua unidade possui filhos de funcionários no programa?	knockout_question
+none	Há quantos anos você tem CNH?	knockout_question
+none	Quantos anos você tem de experiência com vendas?	knockout_question
+none	Qual é a sua idade mínima para o cargo?	knockout_question
+none	Qual a sua idade mínima exigida no edital?	knockout_question
+none	Qual sua idade mínima exigida no edital?	knockout_question
+none	Você leu sua idade mínima no edital do concurso?	knockout_question
+none	Você é casado há anos com o papel na novela?	knockout_question
+none	Você é casada há anos com o papel na novela?	knockout_question
+none	Você já atendeu um cliente que é casado há décadas?	knockout_question
+none	Você já atendeu uma cliente que é casada há décadas?	knockout_question
+none	Qual é a sua raça do cachorro de estimação?	knockout_question
+none	Qual a sua raça do cachorro de estimação?	knockout_question
+none	Qual sua raça do cachorro de estimação?	knockout_question
+none	Como você descreve sua raça do cachorro de estimação?	knockout_question
+none	Qual é a sua raça ou cor do cachorro de estimação?	knockout_question
+none	Qual a sua raça ou cor do cachorro de estimação?	knockout_question
+none	Qual sua raça ou cor do cachorro de estimação?	knockout_question
+none	Qual é a sua cor ou raça do cachorro de estimação?	knockout_question
+none	Qual a sua cor ou raça do cachorro de estimação?	knockout_question
+none	Qual sua cor ou raça do cachorro de estimação?	knockout_question
+none	Como você descreve sua cor ou raça do cachorro de estimação?	knockout_question
+none	Você sabe orientar um passageiro que tem algum problema de saúde durante o voo?	knockout_question
+none	Você sabe orientar um passageiro que possui algum problema de saúde durante o voo?	knockout_question

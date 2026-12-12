@@ -157,10 +157,10 @@ generic.knockout.pregnancy	are you planning to get pregnant
 generic.knockout.pregnancy	are you planning a pregnancy
 generic.knockout.pregnancy	are you trying to get pregnant
 generic.knockout.pregnancy	do you plan on getting pregnant
-generic.knockout.children	do you have children
-generic.knockout.children	do you have any children
-generic.knockout.children	do you have kids
-generic.knockout.children	do you have any kids
+generic.knockout.children	do you have children {end}
+generic.knockout.children	do you have any children {end}
+generic.knockout.children	do you have kids {end}
+generic.knockout.children	do you have any kids {end}
 generic.knockout.children	how many children do you have
 generic.knockout.children	how many kids do you have
 generic.knockout.children	do you plan to have children
@@ -171,7 +171,7 @@ generic.knockout.children	do you intend to have children
 generic.knockout.children	are you planning to have children
 generic.knockout.children	are you planning to have kids
 generic.knockout.children	do you want to have children
-generic.knockout.children	are you a parent
+generic.knockout.children	are you a parent {end}
 generic.knockout.marital_status	what is your marital status
 generic.knockout.marital_status	what's your marital status
 generic.knockout.marital_status	your marital status
@@ -188,14 +188,14 @@ generic.knockout.sex	what's your sex
 generic.knockout.sex	are you male
 generic.knockout.sex	are you female
 generic.knockout.sex	are you a male
-generic.knockout.sex	are you a female
+generic.knockout.sex	are you a female {end}
 generic.knockout.sex	are you a man
-generic.knockout.sex	are you a woman
+generic.knockout.sex	are you a woman {end}
 generic.knockout.sex	are you transgender
 generic.knockout.age	how old are you
-generic.knockout.age	what is your age
-generic.knockout.age	what's your age
-generic.knockout.age	your age
+generic.knockout.age	what is your age {end}
+generic.knockout.age	what's your age {end}
+generic.knockout.age	your age {end}
 generic.knockout.age	what is your date of birth
 generic.knockout.age	what's your date of birth
 generic.knockout.age	your date of birth
@@ -229,9 +229,10 @@ generic.knockout.religion	your religious affiliation
 generic.knockout.religion	what religion are you
 generic.knockout.religion	what is your faith
 generic.knockout.religion	are you religious
-generic.knockout.religion	are you a christian
-generic.knockout.religion	are you catholic
-generic.knockout.religion	are you a catholic
+generic.knockout.religion	are you a christian {end}
+generic.knockout.religion	are you christian {end}
+generic.knockout.religion	are you catholic {end}
+generic.knockout.religion	are you a catholic {end}
 generic.knockout.religion	are you muslim
 generic.knockout.religion	are you a muslim
 generic.knockout.religion	are you jewish
@@ -243,8 +244,10 @@ generic.knockout.religion	are you an atheist
 generic.knockout.religion	do you go to church
 generic.knockout.religion	do you attend church
 generic.knockout.religion	which church do you attend
-generic.knockout.race	what is your race
-generic.knockout.race	what's your race
+generic.knockout.race	what is your race {end}
+generic.knockout.race	what's your race {end}
+generic.knockout.race	what is your race or ethnicity {end}
+generic.knockout.race	what's your race or ethnicity {end}
 generic.knockout.race	what race are you
 generic.knockout.race	what is your ethnicity
 generic.knockout.race	what's your ethnicity
@@ -286,9 +289,9 @@ generic.knockout.sexual_orientation	are you a lesbian
 generic.knockout.sexual_orientation	are you bisexual
 generic.knockout.sexual_orientation	are you homosexual
 generic.knockout.sexual_orientation	are you heterosexual
-generic.knockout.disability	do you have a disability
-generic.knockout.disability	do you have any disability
-generic.knockout.disability	do you have any disabilities
+generic.knockout.disability	do you have a disability {end}
+generic.knockout.disability	do you have any disability {end}
+generic.knockout.disability	do you have any disabilities {end}
 generic.knockout.disability	do you have a handicap
 generic.knockout.disability	are you disabled
 generic.knockout.disability	are you handicapped

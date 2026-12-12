@@ -134,10 +134,10 @@ generic.knockout.pregnancy	quer engravidar
 generic.knockout.pregnancy	tem planos de engravidar
 generic.knockout.pregnancy	está tentando engravidar
 generic.knockout.pregnancy	pensa em engravidar
-generic.knockout.children	você tem filhos
-generic.knockout.children	tem filhos
-generic.knockout.children	você possui filhos
-generic.knockout.children	possui filhos
+generic.knockout.children	você tem filhos {end}
+generic.knockout.children	tem filhos {end}
+generic.knockout.children	você possui filhos {end}
+generic.knockout.children	possui filhos {end}
 generic.knockout.children	quantos filhos
 generic.knockout.children	pretende ter filhos
 generic.knockout.children	planeja ter filhos
@@ -151,16 +151,16 @@ generic.knockout.marital_status	qual é o seu estado civil
 generic.knockout.marital_status	qual o seu estado civil
 generic.knockout.marital_status	qual seu estado civil
 generic.knockout.marital_status	seu estado civil
-generic.knockout.marital_status	você é casado
-generic.knockout.marital_status	você é casada
+generic.knockout.marital_status	você é casado {end}
+generic.knockout.marital_status	você é casada {end}
 generic.knockout.marital_status	você é solteiro
 generic.knockout.marital_status	você é solteira
 generic.knockout.marital_status	você é divorciado
 generic.knockout.marital_status	você é divorciada
 generic.knockout.marital_status	você é viúvo
 generic.knockout.marital_status	você é viúva
-generic.knockout.marital_status	é casado
-generic.knockout.marital_status	é casada
+generic.knockout.marital_status	é casado {end}
+generic.knockout.marital_status	é casada {end}
 generic.knockout.marital_status	é solteiro
 generic.knockout.marital_status	é solteira
 generic.knockout.sex	qual é o seu sexo
@@ -175,11 +175,11 @@ generic.knockout.sex	qual sua identidade de gênero
 generic.knockout.sex	você é homem
 generic.knockout.sex	você é mulher
 generic.knockout.sex	você é transgênero
-generic.knockout.age	quantos anos você tem
-generic.knockout.age	qual é a sua idade
-generic.knockout.age	qual a sua idade
-generic.knockout.age	qual sua idade
-generic.knockout.age	sua idade
+generic.knockout.age	quantos anos você tem {end}
+generic.knockout.age	qual é a sua idade {end}
+generic.knockout.age	qual a sua idade {end}
+generic.knockout.age	qual sua idade {end}
+generic.knockout.age	sua idade {end}
 generic.knockout.age	sua data de nascimento
 generic.knockout.age	seu ano de nascimento
 generic.knockout.age	em que ano você nasceu
@@ -219,14 +219,17 @@ generic.knockout.religion	é ateu
 generic.knockout.religion	é ateia
 generic.knockout.religion	frequenta alguma igreja
 generic.knockout.religion	qual igreja você frequenta
-generic.knockout.race	qual é a sua raça
-generic.knockout.race	qual a sua raça
-generic.knockout.race	qual sua raça
-generic.knockout.race	sua raça
-generic.knockout.race	qual é a sua cor ou raça
-generic.knockout.race	qual a sua cor ou raça
-generic.knockout.race	qual sua cor ou raça
-generic.knockout.race	sua cor ou raça
+generic.knockout.race	qual é a sua raça {end}
+generic.knockout.race	qual a sua raça {end}
+generic.knockout.race	qual sua raça {end}
+generic.knockout.race	sua raça {end}
+generic.knockout.race	qual é a sua raça ou cor {end}
+generic.knockout.race	qual a sua raça ou cor {end}
+generic.knockout.race	qual sua raça ou cor {end}
+generic.knockout.race	qual é a sua cor ou raça {end}
+generic.knockout.race	qual a sua cor ou raça {end}
+generic.knockout.race	qual sua cor ou raça {end}
+generic.knockout.race	sua cor ou raça {end}
 generic.knockout.race	qual é a cor da sua pele
 generic.knockout.race	qual a cor da sua pele
 generic.knockout.race	qual é a sua cor de pele
@@ -288,8 +291,8 @@ generic.knockout.disability	é pcd
 generic.knockout.disability	é pessoa com deficiência
 generic.knockout.disability	você é deficiente
 generic.knockout.disability	é deficiente
-generic.knockout.disability	tem algum problema de saúde
-generic.knockout.disability	possui algum problema de saúde
+generic.knockout.disability	tem algum problema de saúde {end}
+generic.knockout.disability	possui algum problema de saúde {end}
 generic.knockout.disability	tem alguma doença
 generic.knockout.disability	possui alguma doença
 generic.knockout.disability	tem alguma condição de saúde
