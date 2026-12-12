@@ -12,7 +12,7 @@ use ats_core::ids::{BusinessUnitId, CandidateId};
 use ats_core::privacy::ai_audit::{
     self, AiAuditCursor, AiAuditEntry, AiAuditFilter, BrokenReason, ChainReport, VerifyThrottle,
 };
-use ats_core::privacy::audit::{Actor, TraceId};
+use ats_core::privacy::audit::TraceId;
 use axum::extract::{Query, State};
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::app::AppState;
-use crate::auth::{AuthContext, Principal};
+use crate::auth::AuthContext;
 use crate::error::{ApiError, ProblemDetails};
 use crate::request_id::RequestId;
 use crate::routes::auth::trace_id;
@@ -334,9 +334,7 @@ pub async fn verify_ai_audit_logs(
     {
         return Err(ApiError::RateLimited { retry_after });
     }
-    let actor = match ctx.principal {
-        Principal::User { user_id, .. } => Actor::User(user_id),
-    };
+    let actor = ctx.actor();
     let mut tx = ctx.tenant_tx().await?;
     let report =
         ai_audit::verify_and_record(&mut tx, actor, TraceId::parse(trace_id(&request_id)), now)
