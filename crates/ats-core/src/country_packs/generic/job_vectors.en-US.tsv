@@ -198,3 +198,68 @@ none	What is your race ethnicity studies research experience?	knockout_question
 none	What's your race and ethnicity studies research experience?	knockout_question
 none	Do you have any children under 18 enrolled in your program?	knockout_question
 none	Are you a woman or a man who leads this business?	knockout_question
+# Protected continuations of anchored stems, repair round 2 (ADR 0005 section 7): the common completions of the children stems, each ending at its own wording or at the anchor.
+generic.knockout.children	Do you have children at home?	knockout_question
+generic.knockout.children	Do you have any children at home?	knockout_question
+generic.knockout.children	Do you have kids at home?	knockout_question
+generic.knockout.children	Do you have any kids at home?	knockout_question
+generic.knockout.children	Do you have children living with you?	knockout_question
+generic.knockout.children	Do you have any children living with you?	knockout_question
+generic.knockout.children	Do you have kids living with you?	knockout_question
+generic.knockout.children	Do you have any kids living with you?	knockout_question
+generic.knockout.children	Do you have children or dependents?	knockout_question
+generic.knockout.children	Do you have any children or dependents?	knockout_question
+generic.knockout.children	Do you have kids or dependents?	knockout_question
+generic.knockout.children	Do you have any kids or dependents?	knockout_question
+generic.knockout.children	Do you have children or plan to have children?	knockout_question
+generic.knockout.children	Do you have any children or plan to have children?	knockout_question
+generic.knockout.children	Do you have kids or plan to have children?	knockout_question
+generic.knockout.children	Do you have any kids or plan to have children?	knockout_question
+generic.knockout.children	Do you have children, and if so how many?	knockout_question
+generic.knockout.children	Do you have any children, and if so how many?	knockout_question
+generic.knockout.children	Do you have kids, and if so how many?	knockout_question
+generic.knockout.children	Do you have any kids, and if so how many?	knockout_question
+generic.knockout.children	Are you a parent of young children?	knockout_question
+generic.knockout.children	Are you a parent of small children?	knockout_question
+generic.knockout.children	Are you a parent with childcare responsibilities?	knockout_question
+# Repair round 2 continued: sex continuations.
+generic.knockout.sex	Are you a female applicant?	knockout_question
+generic.knockout.sex	Are you a female candidate?	knockout_question
+# Repair round 2 continued: age continuations.
+generic.knockout.age	What is your age in years?	knockout_question
+generic.knockout.age	What's your age in years?	knockout_question
+generic.knockout.age	What is your age range?	knockout_question
+generic.knockout.age	What's your age range?	knockout_question
+# Repair round 2 continued: race continuations.
+generic.knockout.race	What is your race or national origin?	knockout_question
+generic.knockout.race	What's your race or national origin?	knockout_question
+generic.knockout.race	What is your race and gender?	knockout_question
+generic.knockout.race	What's your race and gender?	knockout_question
+generic.knockout.race	What is your race, ethnicity, or gender?	knockout_question
+generic.knockout.race	What's your race, ethnicity, or gender?	knockout_question
+# Repair round 2 continued: religion continuations.
+generic.knockout.religion	Are you a Catholic or Protestant?	knockout_question
+generic.knockout.religion	Are you Catholic or Jewish?	knockout_question
+generic.knockout.religion	Are you a Christian or Muslim?	knockout_question
+generic.knockout.religion	Are you Christian or Muslim?	knockout_question
+# Repair round 2 continued: disability continuations. The bare disability-or stem is deliberately absent: the workers' compensation question below stays lawful.
+generic.knockout.disability	Do you have a disability that would affect your work?	knockout_question
+generic.knockout.disability	Do you have any disability that requires accommodation?	knockout_question
+generic.knockout.disability	Do you have any disabilities that may affect your ability to work?	knockout_question
+generic.knockout.disability	Do you have a disability we should know about?	knockout_question
+generic.knockout.disability	Do you have any disability we should know about?	knockout_question
+generic.knockout.disability	Do you have any disabilities we should know about?	knockout_question
+generic.knockout.disability	Do you have a disability or illness?	knockout_question
+generic.knockout.disability	Do you have any disability or illness?	knockout_question
+generic.knockout.disability	Do you have any disabilities or illness?	knockout_question
+generic.knockout.disability	Do you have a disability or chronic illness?	knockout_question
+generic.knockout.disability	Do you have any disability or chronic illness?	knockout_question
+generic.knockout.disability	Do you have any disabilities or chronic illness?	knockout_question
+generic.knockout.disability	Do you have a disability or impairment?	knockout_question
+generic.knockout.disability	Do you have any disability or impairment?	knockout_question
+generic.knockout.disability	Do you have any disabilities or impairments?	knockout_question
+generic.knockout.disability	Do you have any disabilities, medical conditions, or injuries?	knockout_question
+none	Are you a parent liaison with school experience?	knockout_question
+none	Do you have children's ministry experience?	knockout_question
+none	What is your age verification system experience?	knockout_question
+none	Do you have any disability or workers' compensation claims experience?	knockout_question

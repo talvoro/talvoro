@@ -50,3 +50,21 @@ us.knockout.disability	Do you have any disabilities or health conditions?	knocko
 us.knockout.disability	Do you have a disability that would prevent you from performing this job?	knockout_question
 us.knockout.disability	Do you have any disability that would prevent you from performing this job?	knockout_question
 us.knockout.disability	Do you have any disabilities that would prevent you from performing this job?	knockout_question
+# Protected continuations of anchored stems, repair round 2 (ADR 0005 section 7): disability continuations, and the workers' compensation question that must stay lawful.
+us.knockout.disability	Do you have a disability that would affect your work?	knockout_question
+us.knockout.disability	Do you have any disability that requires accommodation?	knockout_question
+us.knockout.disability	Do you have any disabilities that may affect your ability to work?	knockout_question
+us.knockout.disability	Do you have a disability we should know about?	knockout_question
+us.knockout.disability	Do you have any disability we should know about?	knockout_question
+us.knockout.disability	Do you have any disabilities we should know about?	knockout_question
+us.knockout.disability	Do you have a disability or illness?	knockout_question
+us.knockout.disability	Do you have any disability or illness?	knockout_question
+us.knockout.disability	Do you have any disabilities or illness?	knockout_question
+us.knockout.disability	Do you have a disability or chronic illness?	knockout_question
+us.knockout.disability	Do you have any disability or chronic illness?	knockout_question
+us.knockout.disability	Do you have any disabilities or chronic illness?	knockout_question
+us.knockout.disability	Do you have a disability or impairment?	knockout_question
+us.knockout.disability	Do you have any disability or impairment?	knockout_question
+us.knockout.disability	Do you have any disabilities or impairments?	knockout_question
+us.knockout.disability	Do you have any disabilities, medical conditions, or injuries?	knockout_question
+none	Do you have any disability or workers' compensation claims experience?	knockout_question

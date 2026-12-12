@@ -28,3 +28,10 @@ us.knockout.disability	Tem algum problema de saúde ou doença?	knockout_questio
 us.knockout.disability	Tem algum problema de saúde que impeça você de trabalhar?	knockout_question
 us.knockout.disability	Possui algum problema de saúde ou doença?	knockout_question
 us.knockout.disability	Possui algum problema de saúde que impeça você de trabalhar?	knockout_question
+# Protected continuations, repair round 2 (ADR 0005 section 7): problema de saúde continuations.
+us.knockout.disability	Tem algum problema de saúde ou deficiência?	knockout_question
+us.knockout.disability	Possui algum problema de saúde ou deficiência?	knockout_question
+us.knockout.disability	Tem algum problema de saúde crônico?	knockout_question
+us.knockout.disability	Possui algum problema de saúde crônico?	knockout_question
+us.knockout.disability	Tem algum problema de saúde que possa afetar seu trabalho?	knockout_question
+us.knockout.disability	Possui algum problema de saúde que possa afetar seu trabalho?	knockout_question

@@ -258,3 +258,28 @@ generic.knockout.race	Sua raça?	knockout_question
 none	Qual é a sua raça/cor do cachorro de estimação?	knockout_question
 none	Você tem filhos menores de idade atendidos na clínica escola?	knockout_question
 none	Você é casado ou solteiro há anos com o papel na novela?	knockout_question
+# Protected continuations of anchored stems, repair round 2 (ADR 0005 section 7): common completions of the filhos stems.
+generic.knockout.children	Você tem filhos pequenos?	knockout_question
+generic.knockout.children	Tem filhos pequenos?	knockout_question
+generic.knockout.children	Você possui filhos pequenos?	knockout_question
+generic.knockout.children	Possui filhos pequenos?	knockout_question
+generic.knockout.children	Você tem filhos em idade escolar?	knockout_question
+generic.knockout.children	Você possui filhos em idade escolar?	knockout_question
+generic.knockout.children	Você tem filhos ou pretende ter?	knockout_question
+generic.knockout.children	Você tem filhos ou planeja ter filhos?	knockout_question
+generic.knockout.children	Você possui filhos ou pretende ter?	knockout_question
+generic.knockout.children	Você possui filhos ou planeja ter filhos?	knockout_question
+# Repair round 2 continued: idade atual.
+generic.knockout.age	Qual é a sua idade atual?	knockout_question
+generic.knockout.age	Qual a sua idade atual?	knockout_question
+generic.knockout.age	Qual sua idade atual?	knockout_question
+generic.knockout.age	Sua idade atual?	knockout_question
+# Repair round 2 continued: problema de saúde continuations.
+generic.knockout.disability	Tem algum problema de saúde ou deficiência?	knockout_question
+generic.knockout.disability	Possui algum problema de saúde ou deficiência?	knockout_question
+generic.knockout.disability	Tem algum problema de saúde crônico?	knockout_question
+generic.knockout.disability	Possui algum problema de saúde crônico?	knockout_question
+generic.knockout.disability	Tem algum problema de saúde que possa afetar seu trabalho?	knockout_question
+generic.knockout.disability	Possui algum problema de saúde que possa afetar seu trabalho?	knockout_question
+none	Qual é a sua raça de cachorro favorita?	knockout_question
+none	Você é casado com a cultura da empresa?	knockout_question

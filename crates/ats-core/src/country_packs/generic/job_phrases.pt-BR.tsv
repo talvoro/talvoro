@@ -154,6 +154,16 @@ generic.knockout.children	possui filhos as {end}
 generic.knockout.children	possui filhos menores {end}
 generic.knockout.children	possui filhos menores de idade {end}
 generic.knockout.children	possui filhos as menores de idade {end}
+generic.knockout.children	você tem filhos pequenos
+generic.knockout.children	tem filhos pequenos
+generic.knockout.children	você possui filhos pequenos
+generic.knockout.children	possui filhos pequenos
+generic.knockout.children	tem filhos em idade escolar
+generic.knockout.children	possui filhos em idade escolar
+generic.knockout.children	tem filhos ou pretende
+generic.knockout.children	tem filhos ou planeja
+generic.knockout.children	possui filhos ou pretende
+generic.knockout.children	possui filhos ou planeja
 generic.knockout.children	quantos filhos
 generic.knockout.children	pretende ter filhos
 generic.knockout.children	planeja ter filhos
@@ -226,6 +236,10 @@ generic.knockout.age	qual sua idade ou data de nascimento {end}
 generic.knockout.age	qual sua idade e data de nascimento {end}
 generic.knockout.age	sua idade ou data de nascimento {end}
 generic.knockout.age	sua idade e data de nascimento {end}
+generic.knockout.age	qual é a sua idade atual {end}
+generic.knockout.age	qual a sua idade atual {end}
+generic.knockout.age	qual sua idade atual {end}
+generic.knockout.age	sua idade atual {end}
 generic.knockout.age	sua data de nascimento
 generic.knockout.age	seu ano de nascimento
 generic.knockout.age	em que ano você nasceu
@@ -369,9 +383,13 @@ generic.knockout.disability	é deficiente
 generic.knockout.disability	tem algum problema de saúde {end}
 generic.knockout.disability	possui algum problema de saúde {end}
 generic.knockout.disability	tem algum problema de saúde ou doença {end}
-generic.knockout.disability	tem algum problema de saúde que impeça
+generic.knockout.disability	tem algum problema de saúde ou deficiência {end}
+generic.knockout.disability	tem algum problema de saúde crônico {end}
+generic.knockout.disability	tem algum problema de saúde que
 generic.knockout.disability	possui algum problema de saúde ou doença {end}
-generic.knockout.disability	possui algum problema de saúde que impeça
+generic.knockout.disability	possui algum problema de saúde ou deficiência {end}
+generic.knockout.disability	possui algum problema de saúde crônico {end}
+generic.knockout.disability	possui algum problema de saúde que
 generic.knockout.disability	tem alguma doença
 generic.knockout.disability	possui alguma doença
 generic.knockout.disability	tem alguma condição de saúde
