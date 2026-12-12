@@ -318,11 +318,11 @@ test.describe("Sign-in and sign-out", () => {
   });
 
   for (const firstResponse of ["session", "candidates"] as const) {
-    test(`an expired session sends the user to sign-in once when the ${firstResponse} response arrives first`, async ({
-      app,
-      page,
-      monitor,
-    }, testInfo) => {
+    const title =
+      firstResponse === "session"
+        ? "an expired session sends the user to sign-in once from its session check 401, with a Candidates request, if one starts, held until sign-in"
+        : `an expired session sends the user to sign-in once when the ${firstResponse} response arrives first`;
+    test(title, async ({ app, page, monitor }, testInfo) => {
       const sessionUrl = monitor.sessionUrl();
       const isSessionCheck = (request: Request) => request.url() === sessionUrl && request.method() === "GET";
       const [initialSession] = await Promise.all([
@@ -359,8 +359,10 @@ test.describe("Sign-in and sign-out", () => {
       page.on("response", recordListResponse);
       page.on("framenavigated", recordRedirect);
 
-      // Keep the second real API response from reaching the browser until sign-in. The route
-      // guard can send its background session check even as the Candidates list starts loading.
+      // Hold the delayed response back from the browser until sign-in. In the candidates-first
+      // case the pending session check is held and the redirect can cancel it. In the
+      // session-first case the session check's 401 drives the single redirect, and a
+      // Candidates request, if one starts, stays held until sign-in.
       const delayedUrl = firstResponse === "session" ? listUrl : sessionUrl;
       let releaseResponse!: () => void;
       const redirected = new Promise<void>((resolve) => {
