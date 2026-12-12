@@ -45,9 +45,13 @@
 //! another organization's unit, so foreign IDs enter through grant requests and
 //! paths, as the plans carry them): a
 //! foreign ID answers `404` on the plans that carry one and changes no row, and every
-//! operation x grant pair must be exercised by a request that passed authentication (a
-//! `401` counts for nothing, and the §7.5 `users.manage` operations closed to keys
-//! until S8a3 are not in that set). Keys are primed with one use at the fixed test
+//! operation x grant pair must be exercised by a request that proves scope resolution
+//! ran: a `2xx`, or the foreign plan's `404 not-found` (item 16; a `401` counts for
+//! nothing, and so does a permission `403`, which is answered before any scope
+//! resolution — the §7.5 `users.manage` operations closed to keys until S8a3 are not
+//! in that set, and the own-phase operations a key can never pass the permission check
+//! of are declared in `run_key_case`, dropped from the expected pairs, and asserted
+//! as `403 forbidden` separately). Keys are primed with one use at the fixed test
 //! clock first, so recording a use in the same minute writes nothing further.
 //!
 //! Since ATS-002 S5 (AC 13) the test AI feature scores the first candidate of every generated
@@ -1108,12 +1112,51 @@ async fn send_as_key(app: &AuthApp, presented: &str, plan: &Plan) -> common::Tes
     common::send(&app.router, request).await
 }
 
+/// Own-phase operations no API key can pass the permission check of (item 16): the
+/// permission is one `available_to_api_keys` is false for (`api_keys.manage`,
+/// `llm_credentials.manage`, `privacy.manage`), so every key answers `403 forbidden`
+/// before any scope resolution. No pair of these operations is counted; their `403`
+/// is asserted separately in the own phase.
+const KEY_FORBIDDEN_EVERY_KEY: [(&str, &str); 5] = [
+    ("delete", "/v1/llm-credentials"),
+    ("get", "/v1/api-keys"),
+    ("get", "/v1/llm-credentials"),
+    ("post", "/v1/ai-audit-logs/verify"),
+    ("put", "/v1/llm-credentials"),
+];
+
+/// Own-phase operations an organization-wide key passes but a business-unit key never
+/// does (item 16): they need an organization permission beyond the `organization.read`
+/// a unit key holds (`business_units.manage`, `organization.manage`, `roles.read`,
+/// `users.read`, `privacy.read`). The admin pair is counted on its `2xx`; the unit
+/// pairs are dropped from the expected set and their `403` is asserted separately.
+const KEY_ADMIN_ONLY: [(&str, &str); 7] = [
+    ("get", "/v1/ai-audit-logs"),
+    ("get", "/v1/audit-logs"),
+    ("get", "/v1/privacy-requests"),
+    ("get", "/v1/roles"),
+    ("get", "/v1/users"),
+    ("patch", "/v1/organization"),
+    ("post", "/v1/business-units"),
+];
+
+/// Whether the permission check answers `403 forbidden` for `(kind, method, path)`
+/// before any scope resolution, so the pair must not be counted (item 16). Declared
+/// statically from the permission matrix, never from a response: the own phase asserts
+/// this predicate against every `403` it sees, and the final comparison fails when an
+/// expected pair has no counted case.
+fn key_permission_forbidden(kind: &str, method: &str, path: &str) -> bool {
+    KEY_FORBIDDEN_EVERY_KEY.contains(&(method, path))
+        || (kind != "admin" && KEY_ADMIN_ONLY.contains(&(method, path)))
+}
+
 /// Calls every operation open to key principals with keys of each §5.5 grant kind
 /// (ATS-001 S8a2 items 5 and 16), reusing the session plans:
 /// the first foreign plan of each operation asserts `404` and no change anywhere, and
 /// the first own plan of the operations without a foreign ID asserts no other
-/// organization changes. Every (operation, grant kind) pair must be exercised by an
-/// authenticated request in every case.
+/// organization changes. A pair is counted only on a response that proves scope
+/// resolution ran — the foreign plan's `404 not-found`, or an own-phase `2xx` — and
+/// every expected pair must have a counted case in every case (item 16).
 async fn run_key_case(
     app: &AuthApp,
     digest: &TenantDigest,
@@ -1186,7 +1229,30 @@ async fn run_key_case(
         .filter(|(method, path)| key_open(method, path))
         .collect();
     assert!(!operations.is_empty());
+    // The declared permission-403 pairs are own-phase operations of this set, and the
+    // two declarations are disjoint (item 16).
+    for (method, path) in KEY_FORBIDDEN_EVERY_KEY
+        .into_iter()
+        .chain(KEY_ADMIN_ONLY.iter().copied())
+    {
+        assert!(
+            operations.iter().any(|(m, p)| *m == method && p == path),
+            "declared key-forbidden operation {method} {path} is not open to keys"
+        );
+    }
+    for pair in KEY_FORBIDDEN_EVERY_KEY {
+        assert!(
+            !KEY_ADMIN_ONLY.contains(&pair),
+            "key-forbidden operation {pair:?} is declared twice"
+        );
+    }
+    // The session phase may already have created `New {n}` in this organization, which
+    // would answer the admin key's create with `409` instead of the counted `201`
+    // (item 16 counts only a `2xx` or the foreign `404`): the key phases plan with
+    // their own numbering, outside the session phase's.
+    let n = n + 1_000_000;
     let mut exercised: BTreeSet<(String, String, String)> = BTreeSet::new();
+    let mut forbidden: BTreeSet<(String, String, String)> = BTreeSet::new();
 
     // Foreign phase: one foreign plan per operation and key changes no row anywhere.
     let before = digest.read(&app.pool).await;
@@ -1253,21 +1319,54 @@ async fn run_key_case(
                     "another organization's ID {id}: {what}"
                 );
             }
-            if let Some(kind) = principal.kind {
-                exercised.insert((kind.to_owned(), method.to_string(), path.clone()));
+            // Item 16: a pair counts only on a `2xx`. A permission `403` is answered
+            // before any scope resolution, so it is asserted separately — against the
+            // statically declared pairs — and never counted.
+            if response.status.is_success() {
+                if let Some(kind) = principal.kind {
+                    exercised.insert((kind.to_owned(), method.to_string(), path.clone()));
+                }
+            } else if response.status.as_u16() == 403 {
+                assert_eq!(
+                    response.json()["type"],
+                    "urn:talvoro:problem:forbidden",
+                    "{what}"
+                );
+                let kind = principal.kind.unwrap_or("none");
+                assert!(
+                    key_permission_forbidden(kind, method, path),
+                    "undeclared permission 403 answered before scope resolution: {what}"
+                );
+                forbidden.insert((kind.to_owned(), method.to_string(), path.clone()));
+            } else {
+                panic!("own-phase key request answered neither 2xx nor a permission 403: {what}");
             }
         }
     }
     let after = digest.read(&app.pool).await;
     assert_others_unchanged(&before, &after, own, "key own operations");
 
-    // Every (operation, grant kind) pair was exercised by an authenticated request.
+    // Every expected (operation, grant kind) pair was exercised by a counted case
+    // (item 16): a foreign `404 not-found` or an own-phase `2xx`. The statically
+    // declared permission-403 pairs are not expected and were asserted separately
+    // above; the comparison fails when an expected pair has no counted case, and
+    // when a declared pair did not answer `403`.
     let mut expected: BTreeSet<(String, String, String)> = BTreeSet::new();
+    let mut expected_forbidden: BTreeSet<(String, String, String)> = BTreeSet::new();
     for kind in ["admin", "recruiter", "hiring_manager", "interviewer"] {
         for (method, path) in &operations {
-            expected.insert((kind.to_owned(), method.to_string(), path.clone()));
+            let pair = (kind.to_owned(), method.to_string(), path.clone());
+            if key_permission_forbidden(kind, method, path) {
+                expected_forbidden.insert(pair);
+            } else {
+                expected.insert(pair);
+            }
         }
     }
+    assert_eq!(
+        forbidden, expected_forbidden,
+        "permission-403 operation x grant pairs"
+    );
     assert_eq!(exercised, expected, "unexercised operation x grant pairs");
 }
 
