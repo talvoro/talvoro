@@ -1251,6 +1251,40 @@ pub fn check_shard(shard: usize) {
     check(SHARD_SEEDS[shard], CASES_PER_SHARD);
 }
 
+/// The number of cases the fresh-seed shard runs, on top of the [`CASES`] of the fixed shards:
+/// it adds cases, it never replaces fixed ones, and it keeps its own runtime well inside the
+/// per-test budget of the fixed shards.
+pub const FRESH_CASES: u32 = 8;
+
+/// The seed of the fresh shard: the `TALVORO_ISOLATION_SEED` environment variable (decimal, or
+/// hexadecimal with a `0x` prefix) when set, so a failure that prints its seed reproduces by
+/// rerunning with that value; otherwise a fresh seed from the system clock and this process.
+/// A set but unparsable value is a failure, not a silent fresh seed.
+pub fn fresh_seed() -> u64 {
+    if let Ok(value) = std::env::var("TALVORO_ISOLATION_SEED") {
+        let value = value.trim();
+        let parsed = if let Some(hex) = value.strip_prefix("0x") {
+            u64::from_str_radix(hex, 16)
+        } else {
+            value.parse()
+        };
+        return parsed
+            .unwrap_or_else(|_| panic!("TALVORO_ISOLATION_SEED is not a u64 seed: {value:?}"));
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or_default();
+    nanos ^ (std::process::id() as u64).rotate_left(32) ^ 0x0005_eedf_12e5_u64
+}
+
+/// Runs the fresh-seed shard of the property: [`FRESH_CASES`] cases generated from
+/// [`fresh_seed`]. A failure prints the seed; rerunning with `TALVORO_ISOLATION_SEED` set to
+/// that seed reproduces the same generated cases.
+pub fn check_fresh_shard() {
+    check(fresh_seed(), FRESH_CASES);
+}
+
 /// Runs the property: `cases` cases generated from `seed`, as a role that cannot bypass
 /// row-level security.
 ///
@@ -1303,10 +1337,14 @@ fn check(seed: u64, cases: u32) {
         Ok(())
     });
     if let Err(err) = result {
-        panic!("{err}");
+        panic!("isolation seed {seed:#018x} ({seed}): {err}");
     }
     // Every case ran, none more (a failing case would have shrunk, and panicked above).
-    assert_eq!(counter.load(Ordering::SeqCst), cases);
+    assert_eq!(
+        counter.load(Ordering::SeqCst),
+        cases,
+        "isolation seed {seed:#018x} ({seed})"
+    );
 }
 
 #[test]
