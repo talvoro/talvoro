@@ -113,15 +113,27 @@ fn assert_offsets(content: &JobContent, report: &ComplianceReport) {
     }
 }
 
-/// Whether the normalized words of `excerpt` are exactly a phrase of `rule_id` in `language`.
+/// Whether the normalized words of `excerpt` are exactly a phrase of `rule_id` in `language`,
+/// found through the same first-word lookup the guardrail uses
+/// ([`PackJobRules::phrases_starting_with`]), so a wildcard first word is checked the way a
+/// finding is found.
 fn excerpt_is_a_phrase(excerpt: &str, rule_id: &str, language: JobLanguage) -> bool {
     let words = matcher::words(excerpt);
-    CountryPackRegistry::packs().iter().any(|pack| {
-        pack.job_rules().phrases(language).iter().any(|phrase| {
-            phrase.rule_id == rule_id
-                && phrase.tokens.len() == words.len()
-                && matcher::matches_at(&phrase.tokens, &words, 0)
-        })
+    let Some(first) = words.first() else {
+        return false;
+    };
+    let sets: Vec<&crate::country_packs::job_rules::PackJobRules> = CountryPackRegistry::packs()
+        .iter()
+        .map(|pack| pack.job_rules())
+        .chain([CountryPackRegistry::baseline_job_rules()])
+        .collect();
+    sets.iter().any(|set| {
+        set.phrases_starting_with(language, &first.text)
+            .any(|phrase| {
+                phrase.rule_id == rule_id
+                    && phrase.tokens.len() == words.len()
+                    && matcher::matches_at(&phrase.tokens, &words, 0)
+            })
     })
 }
 
@@ -417,6 +429,55 @@ fn look_alike_letters_do_not_hide_a_block_phrase() {
     // Lawful text in one script produces no finding: the wholly Cyrillic and accented
     // pt-BR sentences are committed vectors (country_packs), run by
     // `every_pack_passes_its_test_vectors`.
+}
+
+/// Repair round 1 (second security review): the mixed-script wildcard also works in the
+/// first word of a phrase, through `JobGuardrail::check`, for a statement and for a knockout
+/// question, and a digit of another script in a mixed-script word cannot hide a phrase
+/// either. Cyrillic zhe (U+0436) and iotified e (U+04D9) have no Latin skeleton in the
+/// table, and Bengali digit zero (U+09E6) is no letter at all.
+#[test]
+fn a_wildcard_in_the_first_word_does_not_hide_a_block_phrase() {
+    // A statement: the wildcard stands in the first word of "men only".
+    for title in ["m\u{0436}n only", "Men \u{09E6}nly", "M\u{09E6}n only"] {
+        let mut content = compliant_job("US", JobLanguage::EnUs);
+        content.title = title.to_owned();
+        let report = JobGuardrail::check(&content);
+        assert_eq!(
+            report
+                .findings
+                .iter()
+                .map(|f| (f.rule_id, f.severity, f.pointer.as_str()))
+                .collect::<Vec<_>>(),
+            [("generic.sex.preference", Severity::Block, "/title")],
+            "{title:?}"
+        );
+        assert!(report.blocking, "{title:?}");
+        assert_offsets(&content, &report);
+    }
+
+    // A knockout question: the wildcard stands in "pregnant", in every pack.
+    for code in ["US", "DE", "BR", "JP"] {
+        let mut content = compliant_job(code, JobLanguage::EnUs);
+        content.knockout_questions = vec![question("Are you pr\u{04D9}gnant?")];
+        let report = JobGuardrail::check(&content);
+        assert_eq!(
+            summary(&report),
+            [(
+                "/knockout_questions/0/question",
+                "generic.knockout.pregnancy",
+                Some((0, 16))
+            )],
+            "{code}"
+        );
+        assert_offsets(&content, &report);
+    }
+
+    // A number in another script's digits is still a number, so a lawful minimum age in
+    // Bengali digits produces no block finding as text.
+    let mut content = compliant_job("US", JobLanguage::EnUs);
+    content.title = "Must be at least \u{09E7}\u{09EE} years old".to_owned();
+    assert!(JobGuardrail::check(&content).findings.is_empty());
 }
 
 /// The look-alike letters a Latin letter can be hidden behind in a checked text: Cyrillic,

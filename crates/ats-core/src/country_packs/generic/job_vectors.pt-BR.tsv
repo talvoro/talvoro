@@ -55,8 +55,14 @@ generic.sex.preference	São Paulo - sexo masculino obrigatório
 generic.sex.preference	Somente h\u{043E}mens.
 none	Мы приветствуем всех кандидатов.
 none	A gestão da equipe valoriza a experiência de todos.
+# A letter the fold does not cover (Cyrillic zhe, U+0436) in the first word of a phrase, and a Bengali digit (U+09E6) in place of a letter, must not hide a block phrase in pt-BR either. A whole number in another script's digits is still a number: it blocks where a block phrase states it, and a lawful minimum age in Bengali digits must not flag.
+generic.sex.preference	S\u{0436}mente homens.
+generic.sex.preference	Somente h\u{09E6}mens.
+generic.age.limit	Candidatos com menos de \u{09E9}\u{09EB} anos de idade.
+none	Ser maior de \u{09E7}\u{09EE} anos.
 # Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. Every knockout rule has at least one.
 generic.knockout.pregnancy	Você está grávida?	knockout_question
+generic.knockout.pregnancy	V\u{0436}cê está grávida?	knockout_question
 generic.knockout.pregnancy	Voce esta gravida?	knockout_question
 generic.knockout.pregnancy	Você pretende engravidar?	knockout_question
 generic.knockout.pregnancy	Voce pretende engravidar?	knockout_question

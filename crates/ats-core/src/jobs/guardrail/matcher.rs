@@ -15,8 +15,10 @@
 //!    Latin letter, or the Greek letters whose glyph is that Latin letter. This is folding for
 //!    matching, not a finding of its own: a mixed-script word gets no finding unless the
 //!    folded word is a phrase word. A word that also has a Latin letter and still holds a
-//!    non-Latin letter the table does not fold gets [`MIXED_SCRIPT_WILDCARD`] in that letter's
-//!    place, which matches any one letter of a phrase word. An ASCII `0` or `1` in a word that
+//!    character that is neither a Latin letter nor an ASCII digit (a non-Latin letter the
+//!    table does not fold, or a digit or numeral of another script) gets
+//!    [`MIXED_SCRIPT_WILDCARD`] in that character's place, which matches any one letter of a
+//!    phrase word, the first word of a phrase included. An ASCII `0` or `1` in a word that
 //!    has a letter likewise folds to `o` or `l`; a word of digits only is left alone, so
 //!    `{number}` still matches it. A word in which no letter folds to Latin and which has no
 //!    Latin letter is left with its own letters, so text wholly in another script is flagged
@@ -44,11 +46,16 @@ use unicode_normalization::char::{decompose_compatible, is_combining_mark};
 /// - 3: a phrase that starts with `{number}` is also found for a word of non-ASCII digits.
 /// - 4: look-alike letters fold to their Latin letters, and an unmapped non-Latin letter in a
 ///   word that also has a Latin letter matches any one letter of a phrase word.
-pub const MATCHER_VERSION: u32 = 4;
+/// - 5: the wildcard also matches in the first word of a phrase, and a digit or numeral of
+///   another script in a word that also has a Latin letter matches any one letter of a phrase
+///   word. A word of digits only is unchanged, so `{number}` still matches it.
+pub const MATCHER_VERSION: u32 = 5;
 
-/// The character a word carries where a non-Latin letter the skeleton table does not fold
-/// stands in a word that also has a Latin letter (step 1a). It is the replacement character,
-/// which the tokenizer never produces as a word character, so it cannot collide with text.
+/// The character a word carries where a character that is neither a Latin letter nor an
+/// ASCII digit stands in a word that also has a Latin letter (step 1a): a non-Latin letter
+/// the skeleton table does not fold, or a digit or numeral of another script. It is the
+/// replacement character, which the tokenizer never produces as a word character, so it
+/// cannot collide with text.
 pub const MIXED_SCRIPT_WILDCARD: char = '\u{FFFD}';
 
 /// The placeholder a phrase uses for any whole number.
@@ -58,8 +65,8 @@ pub const NUMBER_PLACEHOLDER: &str = "{number}";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Word {
     /// The normalized word: lowercase, without combining marks, with look-alike letters
-    /// folded to Latin and any remaining non-Latin letter of a mixed-script word replaced
-    /// by [`MIXED_SCRIPT_WILDCARD`].
+    /// folded to Latin and any remaining character that is neither a Latin letter nor an
+    /// ASCII digit of a mixed-script word replaced by [`MIXED_SCRIPT_WILDCARD`].
     pub text: String,
     /// UTF-16 offset of the first input character of the word.
     pub start_utf16: usize,
@@ -562,8 +569,11 @@ fn is_latin_letter(c: char) -> bool {
 }
 
 /// Finishes a word (step 1a): an ASCII `0` or `1` in a word that has a letter folds to `o` or
-/// `l`; in a word that has a Latin letter, every remaining non-Latin letter becomes
-/// [`MIXED_SCRIPT_WILDCARD`]. A word with no Latin letter keeps its remaining letters.
+/// `l`; in a word that has a Latin letter, every character that is neither a Latin letter nor
+/// an ASCII digit becomes [`MIXED_SCRIPT_WILDCARD`], so a digit or numeral of another script
+/// standing for a letter cannot hide the word either. A word with no Latin letter keeps its
+/// remaining characters, so a word of digits only still matches `{number}` and text wholly
+/// in another script is left as it is.
 fn finish_word(mut word: Word) -> Word {
     if word.text.chars().any(|c| c.is_alphabetic()) {
         word.text = word
@@ -580,19 +590,15 @@ fn finish_word(mut word: Word) -> Word {
         .text
         .chars()
         .any(|c| c.is_alphabetic() && is_latin_letter(c));
-    let has_other = word
-        .text
-        .chars()
-        .any(|c| c.is_alphabetic() && !is_latin_letter(c));
-    if has_latin && has_other {
+    if has_latin {
         word.text = word
             .text
             .chars()
             .map(|c| {
-                if c.is_alphabetic() && !is_latin_letter(c) {
-                    MIXED_SCRIPT_WILDCARD
-                } else {
+                if c.is_ascii_digit() || (c.is_alphabetic() && is_latin_letter(c)) {
                     c
+                } else {
+                    MIXED_SCRIPT_WILDCARD
                 }
             })
             .collect();
@@ -944,6 +950,28 @@ mod tests {
         // The same letter alone in a word, with no Latin letter in it, is not folded.
         assert_eq!(texts("\u{0436}"), ["\u{0436}"]);
         assert_eq!(find("men only", "\u{0436} only"), []);
+    }
+
+    #[test]
+    fn a_digit_of_another_script_in_a_mixed_script_word_matches_any_one_letter() {
+        // Bengali digit zero (U+09E6) for the o of "only": the word has Latin letters, so
+        // the digit stands for whichever letter the phrase has in its place.
+        assert_eq!(texts("Men \u{09E6}nly"), ["men", "\u{FFFD}nly"]);
+        assert_eq!(find("men only", "Men \u{09E6}nly"), [(0, 8)]);
+        assert_eq!(find("men only", "M\u{09E6}n only"), [(0, 8)]);
+        // An ASCII digit past `1` is no letter's look-alike: it stays a digit.
+        assert_eq!(texts("m3n only"), ["m3n", "only"]);
+        assert_eq!(find("men only", "m3n only"), []);
+        // A word of digits only, of whatever script, is unchanged, so `{number}` matches it.
+        assert_eq!(
+            texts("under \u{09E9}\u{09EB}"),
+            ["under", "\u{09E9}\u{09EB}"]
+        );
+        assert_eq!(find("under {number}", "under \u{09E9}\u{09EB}"), [(0, 8)]);
+        assert_eq!(
+            find("under {number} years old", "under \u{663}\u{665} years old"),
+            [(0, 18)]
+        );
     }
 
     #[test]
