@@ -294,3 +294,7 @@ generic.knockout.children	Tem filhos menores de 18 anos?	knockout_question
 generic.knockout.marital_status	Você é casado atualmente?	knockout_question
 generic.knockout.marital_status	Você é casada atualmente?	knockout_question
 generic.knockout.age	Quantos anos você tem atualmente?	knockout_question
+# Board bound continuations (closed word list): filhos sim/menores de anos, saúde que.
+generic.knockout.children	Você tem filhos (sim/não)?	knockout_question
+generic.knockout.disability	Tem algum problema de saúde que limite o trabalho?	knockout_question
+generic.knockout.children	Você tem filhos menores de 12 anos?	knockout_question

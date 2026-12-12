@@ -279,3 +279,11 @@ generic.knockout.age	What's your age group?	knockout_question
 generic.knockout.race	What is your race or ethnic background?	knockout_question
 generic.knockout.race	What's your race or ethnic background?	knockout_question
 none	Are you Christian or Islamic studies faculty with experience supervising graduate research?	knockout_question
+# Board bound continuations (closed word list): disability that/of, children yes, parent of, age under.
+generic.knockout.disability	Do you have a disability or medical condition that would limit your ability to do this job?	knockout_question
+generic.knockout.disability	Do you have a disability of any kind?	knockout_question
+generic.knockout.children	Do you have children (Yes/No)?	knockout_question
+generic.knockout.children	Do you have children, yes or no?	knockout_question
+generic.knockout.children	Are you a parent of two?	knockout_question
+generic.knockout.age	Is your age under 35?	knockout_question
+none	Are you a parent raising two boys?	knockout_question
