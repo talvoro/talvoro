@@ -363,21 +363,42 @@ test.describe("Sign-in and sign-out", () => {
       // case the pending session check is held and the redirect can cancel it. In the
       // session-first case the session check's 401 drives the single redirect, and a
       // Candidates request, if one starts, stays held until sign-in.
+      //
+      // The handler snapshots the fetched upstream response (status, content type and problem
+      // body) before holding it and before any release or discard, so a browser cancellation
+      // (`net::ERR_ABORTED`) cannot leave that attempt's contract unasserted: the snapshot is
+      // asserted in the test flow below whether or not the browser ever receives the response.
       const delayedUrl = firstResponse === "session" ? listUrl : sessionUrl;
       let releaseResponse!: () => void;
       const redirected = new Promise<void>((resolve) => {
         releaseResponse = resolve;
       });
+      const heldUpstream: { status: number; contentType: string | undefined; problem: unknown }[] = [];
+      let heldRequested = false;
+      let settleHeldUpstream!: () => void;
+      const heldUpstreamSettled = new Promise<void>((resolve) => {
+        settleHeldUpstream = resolve;
+      });
       await page.route(delayedUrl, async (route) => {
-        const response = await route.fetch();
+        heldRequested = true;
         try {
-          await redirected;
-          // Chromium can cancel the intercepted request while the response is held.
-          if (!route.request().failure()) {
-            await route.fulfill({ response });
+          const response = await route.fetch();
+          try {
+            heldUpstream.push({
+              status: response.status(),
+              contentType: response.headers()["content-type"],
+              problem: await response.json().catch(() => null),
+            });
+            await redirected;
+            // Chromium can cancel the intercepted request while the response is held.
+            if (!route.request().failure()) {
+              await route.fulfill({ response });
+            }
+          } finally {
+            await response.dispose();
           }
         } finally {
-          await response.dispose();
+          settleHeldUpstream();
         }
       });
       let sessionRequest: Request;
@@ -408,10 +429,34 @@ test.describe("Sign-in and sign-out", () => {
       const sessionFailure = sessionRequest.failure();
       const sessionResponse = await sessionRequest.response();
       if (sessionResponse) {
+        // Delivered to the browser: the session check itself carries the full contract.
         expect(sessionResponse.status()).toBe(401);
+        expect(await sessionResponse.headerValue("content-type")).toBe("application/problem+json");
+        expect(await sessionResponse.json()).toMatchObject({
+          type: "urn:talvoro:problem:unauthenticated",
+          status: 401,
+        });
       }
       if (sessionFailure || !sessionResponse) {
         expect(sessionFailure?.errorText).toBe("net::ERR_ABORTED");
+      }
+
+      // The held attempt's upstream response, snapshotted before it was held, released or
+      // discarded. This runs even when the redirect canceled browser delivery above, so the
+      // expired-session contract is asserted for every fetched upstream response.
+      if (heldRequested) {
+        await heldUpstreamSettled;
+      }
+      if (firstResponse === "candidates") {
+        // The held session check is the one session check counted above: it always started.
+        expect(heldUpstream, "upstream responses fetched for the held session check").toHaveLength(1);
+      } else {
+        expect(heldUpstream.length).toBeLessThanOrEqual(1);
+      }
+      for (const upstream of heldUpstream) {
+        expect(upstream.status).toBe(401);
+        expect(upstream.contentType).toBe("application/problem+json");
+        expect(upstream.problem).toMatchObject({ type: "urn:talvoro:problem:unauthenticated", status: 401 });
       }
       testInfo.annotations.push({
         type: "Expired session check",
