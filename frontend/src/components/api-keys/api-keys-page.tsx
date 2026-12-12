@@ -28,7 +28,7 @@ const CODE_CLASSES = "font-mono text-xs tabular-nums";
 
 function useFormatDate(): (iso: string) => string {
   const { i18n } = useTranslation();
-  const format = new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium" });
+  const format = new Intl.DateTimeFormat(i18n.language, { dateStyle: "short" });
   return (iso) => format.format(new Date(iso));
 }
 
@@ -85,12 +85,11 @@ function KeysTable({ keys, onRevoke }: { keys: ApiKey[]; onRevoke: (apiKey: ApiK
   const { t } = useTranslation();
 
   return (
-    <div className="bg-card overflow-x-auto rounded-md border">
+    <div className="bg-card rounded-md border">
       <Table data-testid="api-keys-table">
         <TableHeader>
           <TableRow>
             <TableHead>{t("settings.apiKeys.columns.name")}</TableHead>
-            <TableHead>{t("settings.apiKeys.columns.key")}</TableHead>
             <TableHead>{t("settings.apiKeys.columns.grant")}</TableHead>
             <TableHead>{t("settings.apiKeys.columns.created")}</TableHead>
             <TableHead>{t("settings.apiKeys.columns.lastUsed")}</TableHead>
@@ -124,13 +123,15 @@ function KeyRow({ apiKey, onRevoke }: { apiKey: ApiKey; onRevoke: (apiKey: ApiKe
 
   return (
     <TableRow data-testid={`api-key-row-${apiKey.id}`} data-status={status}>
-      <TableCell className="max-w-56">
+      <TableCell className="max-w-44">
         <span className="block truncate font-medium" data-testid="api-key-row-name" {...USER_CONTENT}>
           {apiKey.name}
         </span>
-      </TableCell>
-      <TableCell>
-        <span className={CODE_CLASSES} data-testid="api-key-row-prefix" {...USER_CONTENT}>
+        <span
+          className={`${CODE_CLASSES} text-muted-foreground block truncate`}
+          data-testid="api-key-row-prefix"
+          {...USER_CONTENT}
+        >
           {apiKey.display_prefix}
         </span>
       </TableCell>
@@ -143,7 +144,7 @@ function KeyRow({ apiKey, onRevoke }: { apiKey: ApiKey; onRevoke: (apiKey: ApiKe
           </span>
         )}
         {apiKey.grant.business_unit_id != null ? (
-          <span className="text-muted-foreground block max-w-56 truncate" {...USER_CONTENT}>
+          <span className="text-muted-foreground block max-w-40 truncate" {...USER_CONTENT}>
             {unitName ?? apiKey.grant.business_unit_id}
           </span>
         ) : null}

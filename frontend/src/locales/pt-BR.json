@@ -995,7 +995,6 @@
       },
       "columns": {
         "name": "Nome",
-        "key": "Chave",
         "grant": "Permissão",
         "created": "Criada",
         "lastUsed": "Último uso",
