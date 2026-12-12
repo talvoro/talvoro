@@ -2067,3 +2067,154 @@ email to ["paula@candidates.example"]: "Your privacy portal link for Acme Recrui
 <   },
 <   "key": "<api-key>"
 < }
+
+## 63. create an organization-wide API key
+
+> POST /v1/api-keys
+> cookie: session
+> {
+>   "grant": {
+>     "role": "admin"
+>   },
+>   "name": "Parity admin key"
+> }
+< 201 application/json
+< {
+<   "api_key": {
+<     "created_at": "<timestamp>",
+<     "created_by": "<id-7>",
+<     "display_prefix": "<api-key>",
+<     "expires_at": null,
+<     "grant": {
+<       "business_unit_id": null,
+<       "role": "admin"
+<     },
+<     "id": "<id-39>",
+<     "last_used_at": null,
+<     "name": "Parity admin key",
+<     "revoked_at": null
+<   },
+<   "key": "<api-key>"
+< }
+
+## 64. GET /v1/me with the organization-wide API key
+
+> GET /v1/me
+> authorization: Bearer <api-key>
+< 200 application/json
+< {
+<   "api_key": {
+<     "display_prefix": "<api-key>",
+<     "grant": {
+<       "business_unit_id": null,
+<       "role": "admin"
+<     },
+<     "id": "<id-39>",
+<     "name": "Parity admin key"
+<   },
+<   "business_units": [
+<     {
+<       "archived": false,
+<       "country_code": "BR",
+<       "currency_code": "BRL",
+<       "distance_unit": "km",
+<       "id": "<id-8>",
+<       "is_external_client": true,
+<       "name": "Acme Client Agency Brazil",
+<       "role": null
+<     },
+<     {
+<       "archived": false,
+<       "country_code": "US",
+<       "currency_code": "USD",
+<       "distance_unit": "mi",
+<       "id": "<id-9>",
+<       "is_external_client": false,
+<       "name": "Acme Engineering",
+<       "role": null
+<     },
+<     {
+<       "archived": false,
+<       "country_code": "DE",
+<       "currency_code": "EUR",
+<       "distance_unit": "km",
+<       "id": "<id-6>",
+<       "is_external_client": false,
+<       "name": "Acme Recruiting",
+<       "role": null
+<     }
+<   ],
+<   "edition": "<edition>",
+<   "organization": {
+<     "id": "<id-1>",
+<     "name": "Acme Recruiting",
+<     "slug": "acme"
+<   },
+<   "permissions": {
+<     "business_units": {
+<       "<id-6>": [
+<         "business_unit.read",
+<         "jobs.read",
+<         "jobs.manage",
+<         "candidates.read",
+<         "candidates.manage",
+<         "candidates.pii.read",
+<         "interviews.feedback.write"
+<       ],
+<       "<id-8>": [
+<         "business_unit.read",
+<         "jobs.read",
+<         "jobs.manage",
+<         "candidates.read",
+<         "candidates.manage",
+<         "candidates.pii.read",
+<         "interviews.feedback.write"
+<       ],
+<       "<id-9>": [
+<         "business_unit.read",
+<         "jobs.read",
+<         "jobs.manage",
+<         "candidates.read",
+<         "candidates.manage",
+<         "candidates.pii.read",
+<         "interviews.feedback.write"
+<       ]
+<     },
+<     "organization": [
+<       "organization.read",
+<       "organization.manage",
+<       "users.read",
+<       "users.manage",
+<       "business_units.manage",
+<       "roles.read",
+<       "privacy.read"
+<     ]
+<   },
+<   "user": null
+< }
+
+## 65. the organization-wide key creates a business unit without Origin
+
+> POST /v1/business-units
+> authorization: Bearer <api-key>
+> (no Origin)
+> {
+>   "country_code": "DE",
+>   "name": "Acme Integrations"
+> }
+< 201 application/json
+< {
+<   "archived": false,
+<   "archived_at": null,
+<   "branding_config": {},
+<   "country_code": "DE",
+<   "created_at": "<timestamp>",
+<   "currency_code": "EUR",
+<   "distance_unit": "km",
+<   "id": "<id-40>",
+<   "is_external_client": false,
+<   "name": "Acme Integrations",
+<   "privacy_contact_email": null,
+<   "retention_days": null,
+<   "tax_id": null
+< }

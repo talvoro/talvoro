@@ -15,7 +15,6 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::Principal;
 use crate::auth::csrf::cross_site_read;
 use crate::auth::portal::PortalContext;
 use crate::auth::scope::BusinessUnitScope;
@@ -224,7 +223,8 @@ pub async fn staff_export(
         .await?
         .ok_or(ApiError::NotFound)?;
     scope.ctx.require(OrgPermission::PrivacyManage)?;
-    let Principal::User { user_id, .. } = scope.ctx.principal;
+    // `privacy.manage` is users-only, so a key never reaches this line.
+    let user_id = scope.ctx.user_id().ok_or(ApiError::Forbidden)?;
     let document = registry::export(
         &mut tx,
         &CandidateRef {

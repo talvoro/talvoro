@@ -268,7 +268,7 @@ pub async fn confirm_password_reset(
     responses(
         (status = 204, description = "The password is changed; every other session of the user has ended."),
         (status = 401, description = "Unauthenticated: no session, or it expired or ended; or Invalid Credentials: the current password is wrong.", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Forbidden: the request is authenticated by an API key, which never changes its creator's password; or CSRF Rejected: `Origin` is missing or not the public origin.", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation Failed. Codes: `new_password.too_short`, `new_password.too_long`, `new_password.equals_email`; or a field is missing, unknown, or of the wrong type.", body = ProblemDetails, content_type = "application/problem+json"),
         (
             status = 429,
@@ -287,7 +287,9 @@ pub async fn change_password(
     ApiJson(request): ApiJson<PasswordChange>,
 ) -> Result<StatusCode, ApiError> {
     let trace_id = trace_id(&request_id);
-    let session = *ctx.session();
+    // Self-service writes need a user session (§7.3): an API key gets `403` and changes
+    // nothing, whoever created it.
+    let session = *ctx.session().ok_or(ApiError::Forbidden)?;
     let mut tx = ctx.tenant_tx().await?;
     let organization = repo::organizations::current(&mut tx)
         .await?
