@@ -452,6 +452,54 @@ test.describe("Sign-in and sign-out", () => {
     });
   }
 
+  test("an expired session's Candidates list request completes with 401 unauthenticated", async ({
+    app,
+    page,
+    monitor,
+  }) => {
+    // Separate deterministic contract check, outside the browser journeys above: those let the
+    // redirect cancel the Candidates GET during session cleanup, so its response assertions can go
+    // unexercised. Here nothing navigates while the request is in flight, and the awaited `fetch`
+    // must complete against the real API before any assertion runs.
+    const sessionUrl = monitor.sessionUrl();
+    const [initialSession] = await Promise.all([
+      page.waitForResponse((response) => response.url() === sessionUrl && response.request().method() === "GET"),
+      app.open("/jobs"),
+    ]);
+    await expect(page.getByTestId("page-jobs")).toBeVisible();
+    const me = (await initialSession.json()) as Me;
+    // This fresh browser uses the first available unit.
+    const unitId = me.business_units.find((unit) => !unit.archived)?.id;
+    expect(unitId, "the signed-in account has an active business unit").toBeDefined();
+    const listUrl = new URL(`v1/business-units/${unitId}/candidates?limit=100`, monitor.apiBase).href;
+    await monitor.idle();
+
+    // The session ends in the API (an expiry, or a sign-out on another tab).
+    await endSessionThroughApi(page, monitor.appOrigin);
+    app.signedOut();
+    monitor.expectErrorResponse({ url: listUrl, status: 401 });
+
+    const expired = await page.evaluate(async (url) => {
+      const response = await fetch(url, {
+        headers: { Accept: "application/json, application/problem+json" },
+      });
+      return {
+        url: response.url,
+        status: response.status,
+        contentType: response.headers.get("content-type"),
+        problem: (await response.json().catch(() => null)) as { type?: unknown; status?: unknown } | null,
+      };
+    }, listUrl);
+
+    expect(expired.url).toBe(listUrl);
+    expect(expired.status).toBe(401);
+    expect(expired.contentType).toBe("application/problem+json");
+    expect(expired.problem).toMatchObject({ type: "urn:talvoro:problem:unauthenticated", status: 401 });
+    await monitor.idle();
+    expect(monitor.apiRequests().filter((url) => url === listUrl)).toHaveLength(1);
+    expect(monitor.errorResponses.filter(({ url, status }) => url === listUrl && status === 401)).toHaveLength(1);
+  });
+
   test("when the API cannot answer the session check, an app page shows a retry, never its content", async ({
     app,
     page,
