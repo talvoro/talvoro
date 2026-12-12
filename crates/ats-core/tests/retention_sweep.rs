@@ -10,7 +10,7 @@ use std::sync::Arc;
 use ats_core::country_packs::Purpose;
 use ats_core::db;
 use ats_core::ids::{BusinessUnitId, CandidateId};
-use ats_core::privacy::consents::{ConsentAction, ConsentRecord};
+use ats_core::privacy::consents::{ConsentAction, ConsentRecord, ConsentState, ConsentStatus};
 use ats_core::privacy::erasure::{ErasureStatus, Requester};
 use ats_core::privacy::jobs::{self, DELETE_OBJECTS_JOB};
 use ats_core::privacy::registry::CandidateRef;
@@ -231,6 +231,57 @@ async fn consent_expiry_writes_one_expired_row_for_a_grant_that_is_still_the_lat
     assert_eq!(
         sweep_at(&world, t0 + days(400)).await,
         SweepReport::default()
+    );
+}
+
+/// A `talent_pool` grant with no expiry is live in Rust, so it is live in the sweeper too: a
+/// null `expires_at` means no expiry (as the other purposes), never a lapsed grant. The same
+/// grant goes through the Rust status and the sweeper's selection at `now`.
+#[tokio::test]
+async fn a_talent_pool_grant_without_expiry_is_live_in_rust_and_in_the_sweeper() {
+    let (_db, pool, root) = database().await;
+    let world = World::new(&pool, "null-expiry", root).await;
+    let t0 = start();
+    let now = t0 + days(20);
+    let candidate = plain_candidate(&world, world.eu, t0, t0 + days(10)).await;
+    append_consent(
+        &pool,
+        world.org,
+        world.eu,
+        candidate,
+        Purpose::TalentPool,
+        ConsentAction::Granted,
+        1,
+        None,
+        t0,
+    )
+    .await;
+
+    // The Rust status of the grant the sweeper's selection must also see as live.
+    let grant = latest(&world, world.eu, candidate, Purpose::TalentPool)
+        .await
+        .unwrap();
+    assert_eq!(grant.expires_at, None);
+    let state = ConsentState::of(Some(&grant), now, 1, false);
+    assert_eq!(state.status, ConsentStatus::Active);
+
+    // The same grant keeps the candidate out of the sweep: the organization is not due, the
+    // sweep writes no `expired` row, and the candidate is not anonymized for ended retention.
+    assert!(
+        sweep::organizations_due(&pool, now)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a live talent_pool grant without expiry is not due work"
+    );
+    assert_eq!(sweep_at(&world, now).await, SweepReport::default());
+    assert!(anonymized_at(&world, world.eu, candidate).await.is_none());
+    assert_eq!(
+        latest(&world, world.eu, candidate, Purpose::TalentPool)
+            .await
+            .unwrap()
+            .action,
+        ConsentAction::Granted
     );
 }
 
