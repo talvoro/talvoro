@@ -581,8 +581,8 @@ mod tests {
     fn secret_matches_rejects_a_wrong_length_stored_hash() {
         let presented = [7u8; 32];
         assert!(secret_matches(&presented, &presented));
-        // A stored length whose difference from 32 truncates to zero as `u8`
-        // (288 ^ 32 = 256) must not match on its first 32 bytes.
+        // 288 exceeds 32 by 256, which truncates to zero as `u8`: a length check
+        // folded into a `u8` would accept this stored hash on its first 32 bytes.
         let mut stored = vec![7u8; 288];
         assert!(!secret_matches(&stored, &presented));
         stored.truncate(31);

@@ -503,7 +503,7 @@ async fn only_a_valid_key_skips_the_origin_check_on_a_key_route() {
     // S8a2 rule 3: the item 9 (i)/(ii) cases run on `POST /v1/business-units` here.
     let app = AuthApp::new().await;
     let acme = org(&app, "acme-origin").await;
-    let (valid_id, valid) = created(&app, &acme.owner_token, json!({ "role": "admin" })).await;
+    let (_, valid) = created(&app, &acme.owner_token, json!({ "role": "admin" })).await;
     let (revoked_id, revoked) = created(&app, &acme.owner_token, json!({ "role": "admin" })).await;
     revoke(&app, &acme.owner_token, &revoked_id).await;
     let start: Timestamp = common::start_time();
@@ -536,6 +536,36 @@ async fn only_a_valid_key_skips_the_origin_check_on_a_key_route() {
         .map(|(key, _)| key.clone())
         .collect();
     cases.push(expired);
+    // Rule 3 changes nothing: snapshot the stored units and the expired key's
+    // `last_used_at` before the refused cases.
+    let units_before = call(
+        &app.router,
+        "GET",
+        "/v1/business-units",
+        &acme.owner_token,
+        None,
+    )
+    .await
+    .json()["business_units"]
+        .as_array()
+        .unwrap()
+        .len();
+    let expired_key = cases.last().unwrap().clone();
+    let expired_id = {
+        let row_id = &expired_key[4..20];
+        let listed = call(&app.router, "GET", "/v1/api-keys", &acme.owner_token, None).await;
+        let listed = listed.json();
+        listed["api_keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["display_prefix"] == format!("tlv_{row_id}"))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let expired_before = last_used(&app.pool, acme.id, &expired_id).await;
     for key in &cases {
         for origin in [Some(FOREIGN_ORIGIN), None] {
             let response = key_send(
@@ -551,36 +581,41 @@ async fn only_a_valid_key_skips_the_origin_check_on_a_key_route() {
             assert_problem(&response, 403, "csrf-rejected");
         }
     }
-    // The expired key with the correct `Origin` gets `401`, and records no use.
-    let expired_key = cases.last().unwrap();
-    let expired_id = {
-        let row_id = &expired_key[4..20];
-        let listed = call(&app.router, "GET", "/v1/api-keys", &acme.owner_token, None).await;
-        let listed = listed.json();
-        listed["api_keys"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|k| k["display_prefix"] == format!("tlv_{row_id}"))
-            .unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let before = last_used(&app.pool, acme.id, &expired_id).await;
+    // The eight `403` cases stored no unit, and the expired key (foreign and missing
+    // `Origin`) recorded no use.
+    let units_after = call(
+        &app.router,
+        "GET",
+        "/v1/business-units",
+        &acme.owner_token,
+        None,
+    )
+    .await
+    .json()["business_units"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(units_after, units_before);
+    assert_eq!(
+        last_used(&app.pool, acme.id, &expired_id).await,
+        expired_before
+    );
+    // The expired key with the correct `Origin` gets `401`, and records no use either.
     let response = key_send(
         &app,
         "POST",
         "/v1/business-units",
-        Some(&bearer(expired_key)),
+        Some(&bearer(&expired_key)),
         None,
         Some(ORIGIN),
         Some(body()),
     )
     .await;
     assert_problem(&response, 401, "unauthenticated");
-    assert_eq!(last_used(&app.pool, acme.id, &expired_id).await, before);
-    let _ = valid_id;
+    assert_eq!(
+        last_used(&app.pool, acme.id, &expired_id).await,
+        expired_before
+    );
 
     // Control: the valid key with no `Origin` header gets `201`.
     let made = key_send(
@@ -612,6 +647,12 @@ async fn team_operations_are_closed_to_every_key_until_s8a3() {
     )
     .await;
     testing::insert_membership(&app.pool, acme.id, member, acme.unit, Role::Recruiter).await;
+    let memberships_before = {
+        let mut tx = testing::tenant_tx(&app.pool, acme.id).await;
+        let memberships = repo::memberships::for_user(&mut tx, member).await.unwrap();
+        tx.commit().await.unwrap();
+        memberships
+    };
     let member_token = session_for(&app.pool, acme.id, member).await;
     let (invitation_id, _) = testing::insert_invitation(
         &app.pool,
@@ -760,7 +801,15 @@ async fn team_operations_are_closed_to_every_key_until_s8a3() {
         assert_problem(&response, 401, "unauthenticated");
     }
 
-    // Nothing changed: the member, the pending invitation, and the mail.
+    // Nothing changed: the member, their memberships (rule 4), the pending invitation,
+    // and the mail.
+    let memberships_after = {
+        let mut tx = testing::tenant_tx(&app.pool, acme.id).await;
+        let memberships = repo::memberships::for_user(&mut tx, member).await.unwrap();
+        tx.commit().await.unwrap();
+        memberships
+    };
+    assert_eq!(memberships_after, memberships_before);
     let row = user_row(&app, acme.id, member).await;
     assert_eq!(row.display_name, "Test User");
     assert_eq!(row.org_role, OrgRole::Member);
@@ -860,7 +909,22 @@ async fn session_routes_refuse_any_authorization_header_after_the_origin_check()
         assert_no_set_cookie(&response);
         assert_eq!(sessions_of(app.pool.clone(), acme.owner).await, before);
     }
-    // Mixed credentials on sign-in are `401` too (item 9 (iii)).
+    // Mixed credentials on sign-in are `401` too (item 9 (iii)): no `Set-Cookie`, no new
+    // session for the owner, no user created, and the existing session still valid.
+    let users_of = |pool: PgPool, organization: OrganizationId| async move {
+        let mut connection = pool.acquire().await.unwrap();
+        let mut tx = begin_tenant_transaction(organization, &mut connection).await;
+        let count =
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users WHERE organization_id = $1")
+                .bind(organization.as_uuid())
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
+        count
+    };
+    let sessions_before = sessions_of(app.pool.clone(), acme.owner).await;
+    let users_before = users_of(app.pool.clone(), acme.id).await;
     let response = key_send(
         &app,
         "POST",
@@ -872,6 +936,14 @@ async fn session_routes_refuse_any_authorization_header_after_the_origin_check()
     )
     .await;
     assert_problem(&response, 401, "unauthenticated");
+    assert_no_set_cookie(&response);
+    assert_eq!(
+        sessions_of(app.pool.clone(), acme.owner).await,
+        sessions_before
+    );
+    assert_eq!(users_of(app.pool.clone(), acme.id).await, users_before);
+    let me = common::me(&app.router, &acme.owner_token).await;
+    assert_eq!(me.status, 200, "{}", me.text);
 
     // Sign-out: the header is refused after the `Origin` check, and the session stays.
     for (authorization, origin, status, slug) in [
@@ -883,6 +955,12 @@ async fn session_routes_refuse_any_authorization_header_after_the_origin_check()
         ),
         (bearer(&admin_key), Some(ORIGIN), 401, "unauthenticated"),
         (bearer(&revoked_key), Some(ORIGIN), 401, "unauthenticated"),
+        (
+            bearer(&revoked_key),
+            Some(FOREIGN_ORIGIN),
+            403,
+            "csrf-rejected",
+        ),
         (bearer(&unknown_key()), Some(ORIGIN), 401, "unauthenticated"),
         (
             bearer(&wrong_secret(&admin_key)),
@@ -1535,6 +1613,22 @@ async fn a_business_unit_keys_unit_comes_before_every_permission_check() {
         }
 
         // Its own unit: management operations `403` and change nothing; reads succeed.
+        let unit_before = {
+            let read = call(
+                &app.router,
+                "GET",
+                &format!("/v1/business-units/{}", acme.unit),
+                &acme.owner_token,
+                None,
+            )
+            .await;
+            assert_eq!(read.status, 200, "{}", read.text);
+            let unit = read.json();
+            (
+                unit["name"].as_str().unwrap().to_owned(),
+                unit["archived"].as_bool().unwrap(),
+            )
+        };
         let patch = key_send(
             &app,
             "PATCH",
@@ -1559,6 +1653,24 @@ async fn a_business_unit_keys_unit_comes_before_every_permission_check() {
             .await;
             assert_problem(&response, 403, "forbidden");
         }
+        // The refused `PATCH`, archive and unarchive changed nothing.
+        let unit_after = {
+            let read = call(
+                &app.router,
+                "GET",
+                &format!("/v1/business-units/{}", acme.unit),
+                &acme.owner_token,
+                None,
+            )
+            .await;
+            assert_eq!(read.status, 200, "{}", read.text);
+            let unit = read.json();
+            (
+                unit["name"].as_str().unwrap().to_owned(),
+                unit["archived"].as_bool().unwrap(),
+            )
+        };
+        assert_eq!(unit_after, unit_before, "{role_name}");
         let read = key_send(
             &app,
             "GET",
@@ -2013,6 +2125,33 @@ async fn last_used_at_writes_once_a_minute_and_never_before_acceptance() {
         )
         .await;
         assert_problem(&refused, 401, "unauthenticated");
+        // Mixed credentials on acceptance (item 9 (iii)): no `Set-Cookie`, no new
+        // session for the owner, no user created, the existing session still valid,
+        // and the token still accepted afterwards without the header.
+        let email = format!("invitee-{}@acme-accept.example", 42 + index);
+        let users_of = |pool: PgPool, email: String, organization: OrganizationId| async move {
+            let mut connection = pool.acquire().await.unwrap();
+            let mut tx = begin_tenant_transaction(organization, &mut connection).await;
+            let count = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM users WHERE organization_id = $1 AND email = $2",
+            )
+            .bind(organization.as_uuid())
+            .bind(email)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            count
+        };
+        let sessions_of = |pool: PgPool, owner: UserId| async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions WHERE user_id = $1")
+                .bind(owner.as_uuid())
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let sessions_before = sessions_of(app.pool.clone(), acme.owner).await;
+        let users_before = users_of(app.pool.clone(), email.clone(), acme.id).await;
         let token = fresh_invitation(&app, &acme, 42 + index as u32).await;
         let refused = key_send(
             &app,
@@ -2022,13 +2161,39 @@ async fn last_used_at_writes_once_a_minute_and_never_before_acceptance() {
             cookie,
             Some(ORIGIN),
             Some(json!({
-                "token": token,
+                "token": token.clone(),
                 "display_name": "Nope",
                 "password": "a long new password",
             })),
         )
         .await;
         assert_problem(&refused, 401, "unauthenticated");
+        assert_no_set_cookie(&refused);
+        assert_eq!(
+            sessions_of(app.pool.clone(), acme.owner).await,
+            sessions_before
+        );
+        assert_eq!(
+            users_of(app.pool.clone(), email, acme.id).await,
+            users_before
+        );
+        let me = common::me(&app.router, &acme.owner_token).await;
+        assert_eq!(me.status, 200, "{}", me.text);
+        let accepted = key_send(
+            &app,
+            "POST",
+            "/v1/invitations/accept",
+            None,
+            None,
+            Some(ORIGIN),
+            Some(json!({
+                "token": token,
+                "display_name": "Nope",
+                "password": "a long new password",
+            })),
+        )
+        .await;
+        assert_eq!(accepted.status, 200, "{}", accepted.text);
     }
     assert_eq!(last_used(&app.pool, acme.id, &id).await, stored);
     assert_eq!(uses(id).await, 0);
@@ -2039,9 +2204,18 @@ async fn logs_of_a_key_authenticated_request_never_contain_the_secret() {
     let app = AuthApp::new().await;
     let logs = common::CapturedLogs::default();
     let _guard = logs.install();
+    // Under parallel `cargo test` the handler can run on a thread the thread-local
+    // subscriber does not cover; the process-wide default captures its events too.
+    let _ = tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish(),
+    );
     let acme = org(&app, "acme-bearer-logs").await;
-    let (id, key) = created(&app, &acme.owner_token, json!({ "role": "admin" })).await;
     let before = logs.contents().len();
+    let (_, key) = created(&app, &acme.owner_token, json!({ "role": "admin" })).await;
     let me = key_send(&app, "GET", "/v1/me", Some(&bearer(&key)), None, None, None).await;
     assert_eq!(me.status, 200, "{}", me.text);
     let made = key_send(
@@ -2055,8 +2229,13 @@ async fn logs_of_a_key_authenticated_request_never_contain_the_secret() {
     )
     .await;
     assert_eq!(made.status, 201, "{}", made.text);
-    let _ = id;
     let events = &logs.contents()[before..];
+    // Positive check: the window proves capture saw the key creation event, so the
+    // negative assertions below are not vacuous.
+    assert!(
+        events.contains("event=\"api_key.created\""),
+        "no api_key.created event captured: {events}"
+    );
     assert!(!events.contains(&key), "the full key in a log: {events}");
     assert!(
         !events.contains(&key[21..]),
@@ -2162,10 +2341,10 @@ async fn a_guarded_session_write_held_past_expiry_changes_nothing() {
 #[tokio::test]
 async fn guarded_session_writes_never_move_the_times_backwards() {
     // Item 11 (guarded session activity write, case (ii)): two due writes at two
-    // different times are released in the reverse order -- the later request's write is
-    // held behind the row lock and released first, then the earlier request's write runs
-    // -- each reading its own time, so the stored times are the later request's and a
-    // backward write by the earlier one would be visible.
+    // different times are both held behind the row lock, the later request's write
+    // queued first and the earlier one's second, each reading its own time. Releasing
+    // the blocker runs the later write first, so the stored times are the later
+    // request's and a backward write by the earlier one would be visible.
     let app = AuthApp::new().await;
     let acme = org(&app, "acme-guarded-order").await;
     let start = common::start_time();
@@ -2176,7 +2355,6 @@ async fn guarded_session_writes_never_move_the_times_backwards() {
         .unwrap();
     let earlier = start + SignedDuration::from_secs(120);
     let later = start + SignedDuration::from_secs(240);
-    let settings = ats_core::auth::SessionSettings::default();
 
     let mut blocker = testing::tenant_tx(&app.pool, acme.id).await;
     repo::sessions::lock_times(&mut blocker, session.session_id)
@@ -2184,15 +2362,16 @@ async fn guarded_session_writes_never_move_the_times_backwards() {
         .unwrap()
         .unwrap();
     let pid = testing::backend_pid(&mut blocker).await;
+    // First held write: the later request, reading its own later time.
     let later_clock = ManualClock::new(later);
     let pool = app.pool.clone();
     let principal = session;
-    let held = tokio::spawn(async move {
+    let held_later = tokio::spawn(async move {
         sessions::extend_guarded(
             &pool,
             &principal,
             &later_clock,
-            &settings,
+            &ats_core::auth::SessionSettings::default(),
             Duration::from_secs(30),
         )
         .await
@@ -2203,32 +2382,41 @@ async fn guarded_session_writes_never_move_the_times_backwards() {
     )
     .await
     .expect("the later deferred write waits on the held row");
+    // Second held write: the earlier request, reading its own earlier time, queued
+    // behind the later one on the same held row.
+    let earlier_clock = ManualClock::new(earlier);
+    let pool = app.pool.clone();
+    let principal = session;
+    let held_earlier = tokio::spawn(async move {
+        sessions::extend_guarded(
+            &pool,
+            &principal,
+            &earlier_clock,
+            &ats_core::auth::SessionSettings::default(),
+            Duration::from_secs(30),
+        )
+        .await
+    });
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        testing::until_waiters_on(&app.pool, pid, 2),
+    )
+    .await
+    .expect("the earlier deferred write waits behind the later one on the held row");
+    // Releasing the blocker runs the later write first; the earlier write then re-reads
+    // the stored times under the lock, is not due against them, and writes nothing.
     blocker.commit().await.unwrap();
-    let extension = tokio::time::timeout(Duration::from_secs(10), held)
+    let extension = tokio::time::timeout(Duration::from_secs(10), held_later)
         .await
         .expect("the later held write completes after release")
         .unwrap()
         .unwrap();
     assert_eq!(extension, sessions::Extension::Extended);
-    let times = session_times(&app.pool, acme.id, session.session_id).await;
-    assert_eq!(times.last_seen_at, later);
-    assert_eq!(
-        times.idle_expires_at,
-        later + SignedDuration::from_secs(12 * 3600)
-    );
-
-    // The earlier request's write, reading its own earlier time after the later one
-    // landed, is not due against the stored times and writes nothing.
-    let earlier_clock = ManualClock::new(earlier);
-    let extension = sessions::extend_guarded(
-        &app.pool,
-        &session,
-        &earlier_clock,
-        &settings,
-        Duration::from_secs(30),
-    )
-    .await
-    .unwrap();
+    let extension = tokio::time::timeout(Duration::from_secs(10), held_earlier)
+        .await
+        .expect("the earlier held write completes after release")
+        .unwrap()
+        .unwrap();
     assert_eq!(extension, sessions::Extension::NotDue);
     let times = session_times(&app.pool, acme.id, session.session_id).await;
     assert_eq!(times.last_seen_at, later);

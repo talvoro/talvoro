@@ -1140,6 +1140,10 @@ const KEY_ADMIN_ONLY: [(&str, &str); 7] = [
     ("post", "/v1/business-units"),
 ];
 
+/// Added to the session phase's plan numbering so the key phases create units, users
+/// and jobs under names the session phase never used (item 16).
+const KEY_PHASE_NUMBERING_OFFSET: u32 = 1_000_000;
+
 /// Whether the permission check answers `403 forbidden` for `(kind, method, path)`
 /// before any scope resolution, so the pair must not be counted (item 16). Declared
 /// statically from the permission matrix, never from a response: the own phase asserts
@@ -1250,7 +1254,7 @@ async fn run_key_case(
     // would answer the admin key's create with `409` instead of the counted `201`
     // (item 16 counts only a `2xx` or the foreign `404`): the key phases plan with
     // their own numbering, outside the session phase's.
-    let n = n + 1_000_000;
+    let n = n + KEY_PHASE_NUMBERING_OFFSET;
     let mut exercised: BTreeSet<(String, String, String)> = BTreeSet::new();
     let mut forbidden: BTreeSet<(String, String, String)> = BTreeSet::new();
 
