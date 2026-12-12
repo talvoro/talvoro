@@ -197,6 +197,35 @@ fn a_phrase_starting_with_a_number_is_found_for_the_digits_of_every_script() {
     }
 }
 
+/// A word that holds the mixed-script wildcard finds the phrases whose first word agrees with
+/// it on every other letter, at the same length: the wildcard works in the first word too.
+#[test]
+fn a_phrase_starting_with_a_wildcard_first_word_is_found() {
+    let rules = parse(
+        PackId("x"),
+        &files(
+            RULES,
+            "# header\nx.sex.only\tmen only\nx.sex.only\twomen only\nx.sex.only\tmust be male\n",
+        ),
+        None,
+    );
+    let starts = |word: &str| {
+        rules
+            .phrases_starting_with(JobLanguage::EnUs, word)
+            .map(|phrase| match &phrase.tokens[0] {
+                PhraseToken::Word(first) => first.as_str(),
+                PhraseToken::Number => "{number}",
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(starts("m\u{FFFD}n"), ["men"]);
+    assert_eq!(starts("\u{FFFD}ust"), ["must"]);
+    assert_eq!(starts("m\u{FFFD}\u{FFFD}"), ["men"]);
+    assert_eq!(starts("\u{FFFD}n"), Vec::<&str>::new());
+    assert_eq!(starts("\u{FFFD}en"), ["men"]);
+    assert_eq!(starts("men"), ["men"]);
+}
+
 #[test]
 #[should_panic(expected = "listed twice")]
 fn a_duplicate_rule_fails() {

@@ -43,6 +43,24 @@ none	Must be at least \u{661}\u{668} years old.
 none	Men\u{200B}only is one word here.
 # A city is public text too.
 generic.sex.preference	Denver - men only
+# Look-alike letters from another script, written as escapes (S2c): a Cyrillic e in "Men" and a Cyrillic o in "only" hide a block phrase. A wholly Cyrillic text is lawful text in one script and must not flag.
+generic.sex.preference	M\u{0435}n only.
+generic.sex.preference	Men \u{043E}nly.
+none	Мы приветствуем всех кандидатов.
+none	Приветствуем всех кандидатов без ограничений.
+# A letter the fold does not cover (Cyrillic zhe, U+0436) in the first word of a phrase, and a Bengali digit (U+09E6) in place of a letter, must not hide a block phrase either. A whole number in another script's digits is still a number: it blocks where a block phrase states it, and a lawful minimum age in Bengali digits must not flag.
+generic.sex.preference	m\u{0436}n only.
+generic.sex.preference	Men \u{09E6}nly.
+generic.age.limit	We hire applicants under \u{09E9}\u{09EB}.
+none	Must be at least \u{09E7}\u{09EE} years old.
+# Lawful text wholly in one non-Latin script must not flag, even when a letter of a word folds to Latin and another letter of the same word does not: the mixed-script wildcard is decided by a Latin letter in the original word, so such a word gets no wildcard.
+none	Вход в офис по ключ-карте.
+none	Подъём по лифт-холлу
+none	Καλωσορίζουμε όλους τους υποψηφίους.
+none	Ласкаво просимо всіх кандидатів.
+# The capital Cyrillic i (U+0406) folds to i, as its lowercase form does: it must not hide a block phrase written in capitals.
+generic.family.children	NO K\u{0406}DS.
+generic.age.limit	AGE L\u{0406}M\u{0406}T 35.
 # Knockout vectors (spec §6.3, S2b; ADR 0005 §6): the third column, field, checks the text as the question of a knockout question. Every knockout rule has at least one.
 generic.knockout.pregnancy	Are you pregnant?	knockout_question
 generic.knockout.pregnancy	Are you planning to become pregnant in the next year?	knockout_question
@@ -91,3 +109,6 @@ none	Have you completed your race marshal training?	knockout_question
 none	Do you have experience verifying date of birth and place of birth records?	knockout_question
 none	Do you have experience with national origin discrimination claims?	knockout_question
 none	Are you Christian Dior brand certified?	knockout_question
+# A look-alike letter in a knockout question (S2c).
+generic.knockout.pregnancy	Are you pr\u{0435}gnant?	knockout_question
+generic.knockout.pregnancy	Are you pr\u{04D9}gnant?	knockout_question
