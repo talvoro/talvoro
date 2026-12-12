@@ -34,6 +34,15 @@ us.citizenship.requirement	green card holders only
 us.knockout.disability	do you have a disability {end}
 us.knockout.disability	do you have any disability {end}
 us.knockout.disability	do you have any disabilities {end}
+us.knockout.disability	do you have a disability or medical condition {end}
+us.knockout.disability	do you have any disability or medical condition {end}
+us.knockout.disability	do you have any disabilities or medical conditions {end}
+us.knockout.disability	do you have a disability or health condition {end}
+us.knockout.disability	do you have any disability or health condition {end}
+us.knockout.disability	do you have any disabilities or health conditions {end}
+us.knockout.disability	do you have a disability that would prevent
+us.knockout.disability	do you have any disability that would prevent
+us.knockout.disability	do you have any disabilities that would prevent
 us.knockout.disability	do you have a handicap
 us.knockout.disability	are you disabled
 us.knockout.disability	are you handicapped

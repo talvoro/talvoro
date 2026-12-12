@@ -172,6 +172,20 @@ generic.knockout.children	are you planning to have children
 generic.knockout.children	are you planning to have kids
 generic.knockout.children	do you want to have children
 generic.knockout.children	are you a parent {end}
+generic.knockout.children	are you a parent or guardian {end}
+generic.knockout.children	are you a parent or legal guardian {end}
+generic.knockout.children	do you have children under {number} {end}
+generic.knockout.children	do you have children under the age of {number} {end}
+generic.knockout.children	do you have children under {number} years old {end}
+generic.knockout.children	do you have any children under {number} {end}
+generic.knockout.children	do you have any children under the age of {number} {end}
+generic.knockout.children	do you have any children under {number} years old {end}
+generic.knockout.children	do you have kids under {number} {end}
+generic.knockout.children	do you have kids under the age of {number} {end}
+generic.knockout.children	do you have kids under {number} years old {end}
+generic.knockout.children	do you have any kids under {number} {end}
+generic.knockout.children	do you have any kids under the age of {number} {end}
+generic.knockout.children	do you have any kids under {number} years old {end}
 generic.knockout.marital_status	what is your marital status
 generic.knockout.marital_status	what's your marital status
 generic.knockout.marital_status	your marital status
@@ -191,11 +205,21 @@ generic.knockout.sex	are you a male
 generic.knockout.sex	are you a female {end}
 generic.knockout.sex	are you a man
 generic.knockout.sex	are you a woman {end}
+generic.knockout.sex	are you a woman or a man {end}
+generic.knockout.sex	are you a woman or man {end}
+generic.knockout.sex	are you a female or male {end}
+generic.knockout.sex	are you a female or a male {end}
 generic.knockout.sex	are you transgender
 generic.knockout.age	how old are you
 generic.knockout.age	what is your age {end}
 generic.knockout.age	what's your age {end}
 generic.knockout.age	your age {end}
+generic.knockout.age	what is your age or date of birth {end}
+generic.knockout.age	what is your age and date of birth {end}
+generic.knockout.age	what's your age or date of birth {end}
+generic.knockout.age	what's your age and date of birth {end}
+generic.knockout.age	your age or date of birth {end}
+generic.knockout.age	your age and date of birth {end}
 generic.knockout.age	what is your date of birth
 generic.knockout.age	what's your date of birth
 generic.knockout.age	your date of birth
@@ -233,6 +257,12 @@ generic.knockout.religion	are you a christian {end}
 generic.knockout.religion	are you christian {end}
 generic.knockout.religion	are you catholic {end}
 generic.knockout.religion	are you a catholic {end}
+generic.knockout.religion	are you a christian or catholic {end}
+generic.knockout.religion	are you christian or catholic {end}
+generic.knockout.religion	are you a christian or a catholic {end}
+generic.knockout.religion	are you catholic or christian {end}
+generic.knockout.religion	are you a catholic or christian {end}
+generic.knockout.religion	are you a catholic or a christian {end}
 generic.knockout.religion	are you muslim
 generic.knockout.religion	are you a muslim
 generic.knockout.religion	are you jewish
@@ -248,6 +278,10 @@ generic.knockout.race	what is your race {end}
 generic.knockout.race	what's your race {end}
 generic.knockout.race	what is your race or ethnicity {end}
 generic.knockout.race	what's your race or ethnicity {end}
+generic.knockout.race	what is your race ethnicity {end}
+generic.knockout.race	what is your race and ethnicity {end}
+generic.knockout.race	what's your race ethnicity {end}
+generic.knockout.race	what's your race and ethnicity {end}
 generic.knockout.race	what race are you
 generic.knockout.race	what is your ethnicity
 generic.knockout.race	what's your ethnicity
@@ -292,6 +326,15 @@ generic.knockout.sexual_orientation	are you heterosexual
 generic.knockout.disability	do you have a disability {end}
 generic.knockout.disability	do you have any disability {end}
 generic.knockout.disability	do you have any disabilities {end}
+generic.knockout.disability	do you have a disability or medical condition {end}
+generic.knockout.disability	do you have any disability or medical condition {end}
+generic.knockout.disability	do you have any disabilities or medical conditions {end}
+generic.knockout.disability	do you have a disability or health condition {end}
+generic.knockout.disability	do you have any disability or health condition {end}
+generic.knockout.disability	do you have any disabilities or health conditions {end}
+generic.knockout.disability	do you have a disability that would prevent
+generic.knockout.disability	do you have any disability that would prevent
+generic.knockout.disability	do you have any disabilities that would prevent
 generic.knockout.disability	do you have a handicap
 generic.knockout.disability	are you disabled
 generic.knockout.disability	are you handicapped

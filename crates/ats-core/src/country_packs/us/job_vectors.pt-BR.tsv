@@ -23,3 +23,8 @@ us.knockout.disability	Você tem algum problema de saúde?	knockout_question
 us.knockout.disability	Você possui algum problema de saúde?	knockout_question
 none	Você sabe orientar um passageiro que tem algum problema de saúde durante o voo?	knockout_question
 none	Você sabe orientar um passageiro que possui algum problema de saúde durante o voo?	knockout_question
+# Protected continuations of anchored phrases (ADR 0005 section 7): each added phrase, ending at the anchor or at its own wording.
+us.knockout.disability	Tem algum problema de saúde ou doença?	knockout_question
+us.knockout.disability	Tem algum problema de saúde que impeça você de trabalhar?	knockout_question
+us.knockout.disability	Possui algum problema de saúde ou doença?	knockout_question
+us.knockout.disability	Possui algum problema de saúde que impeça você de trabalhar?	knockout_question

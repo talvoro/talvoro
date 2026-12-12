@@ -731,7 +731,7 @@ pub fn words(text: &str) -> Vec<Word> {
 
 /// The tokens of a phrase (steps 3 to 5): its words, normalized like a checked text, with
 /// `{number}` as [`PhraseToken::Number`] and `{end}` as [`PhraseToken::End`], in the order
-/// written. Empty when the phrase has no word.
+/// written. Empty only when the phrase has no word, number or end token.
 pub fn phrase_tokens(phrase: &str) -> Vec<PhraseToken> {
     let mut tokens = Vec::new();
     let mut rest = phrase;

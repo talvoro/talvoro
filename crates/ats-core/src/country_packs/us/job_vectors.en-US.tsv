@@ -40,3 +40,13 @@ us.knockout.disability	Do you have any disabilities?	knockout_question
 none	Do you have a disability insurance claims background?	knockout_question
 none	Do you have any disability insurance claims background?	knockout_question
 none	Do you have any disabilities advocacy group leadership experience?	knockout_question
+# Protected continuations of anchored phrases (ADR 0005 section 7): each added phrase, ending at the anchor or at its own wording.
+us.knockout.disability	Do you have a disability or medical condition?	knockout_question
+us.knockout.disability	Do you have any disability or medical condition?	knockout_question
+us.knockout.disability	Do you have any disabilities or medical conditions?	knockout_question
+us.knockout.disability	Do you have a disability or health condition?	knockout_question
+us.knockout.disability	Do you have any disability or health condition?	knockout_question
+us.knockout.disability	Do you have any disabilities or health conditions?	knockout_question
+us.knockout.disability	Do you have a disability that would prevent you from performing this job?	knockout_question
+us.knockout.disability	Do you have any disability that would prevent you from performing this job?	knockout_question
+us.knockout.disability	Do you have any disabilities that would prevent you from performing this job?	knockout_question

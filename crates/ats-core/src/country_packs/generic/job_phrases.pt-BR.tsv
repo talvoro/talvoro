@@ -138,6 +138,22 @@ generic.knockout.children	você tem filhos {end}
 generic.knockout.children	tem filhos {end}
 generic.knockout.children	você possui filhos {end}
 generic.knockout.children	possui filhos {end}
+generic.knockout.children	você tem filhos as {end}
+generic.knockout.children	você tem filhos menores {end}
+generic.knockout.children	você tem filhos menores de idade {end}
+generic.knockout.children	você tem filhos as menores de idade {end}
+generic.knockout.children	tem filhos as {end}
+generic.knockout.children	tem filhos menores {end}
+generic.knockout.children	tem filhos menores de idade {end}
+generic.knockout.children	tem filhos as menores de idade {end}
+generic.knockout.children	você possui filhos as {end}
+generic.knockout.children	você possui filhos menores {end}
+generic.knockout.children	você possui filhos menores de idade {end}
+generic.knockout.children	você possui filhos as menores de idade {end}
+generic.knockout.children	possui filhos as {end}
+generic.knockout.children	possui filhos menores {end}
+generic.knockout.children	possui filhos menores de idade {end}
+generic.knockout.children	possui filhos as menores de idade {end}
 generic.knockout.children	quantos filhos
 generic.knockout.children	pretende ter filhos
 generic.knockout.children	planeja ter filhos
@@ -161,6 +177,28 @@ generic.knockout.marital_status	você é viúvo
 generic.knockout.marital_status	você é viúva
 generic.knockout.marital_status	é casado {end}
 generic.knockout.marital_status	é casada {end}
+generic.knockout.marital_status	você é casado a {end}
+generic.knockout.marital_status	você é casada a {end}
+generic.knockout.marital_status	você é casado ou solteiro {end}
+generic.knockout.marital_status	você é casada ou solteira {end}
+generic.knockout.marital_status	você é casado a ou solteiro a {end}
+generic.knockout.marital_status	você é casado solteiro {end}
+generic.knockout.marital_status	você é casada solteira {end}
+generic.knockout.marital_status	você é casado a solteiro a {end}
+generic.knockout.marital_status	você é casado solteiro divorciado ou viúvo {end}
+generic.knockout.marital_status	você é casada solteira divorciada ou viúva {end}
+generic.knockout.marital_status	você é casado a solteiro a divorciado a ou viúvo a {end}
+generic.knockout.marital_status	é casado a {end}
+generic.knockout.marital_status	é casada a {end}
+generic.knockout.marital_status	é casado ou solteiro {end}
+generic.knockout.marital_status	é casada ou solteira {end}
+generic.knockout.marital_status	é casado a ou solteiro a {end}
+generic.knockout.marital_status	é casado solteiro {end}
+generic.knockout.marital_status	é casada solteira {end}
+generic.knockout.marital_status	é casado a solteiro a {end}
+generic.knockout.marital_status	é casado solteiro divorciado ou viúvo {end}
+generic.knockout.marital_status	é casada solteira divorciada ou viúva {end}
+generic.knockout.marital_status	é casado a solteiro a divorciado a ou viúvo a {end}
 generic.knockout.marital_status	é solteiro
 generic.knockout.marital_status	é solteira
 generic.knockout.sex	qual é o seu sexo
@@ -180,6 +218,14 @@ generic.knockout.age	qual é a sua idade {end}
 generic.knockout.age	qual a sua idade {end}
 generic.knockout.age	qual sua idade {end}
 generic.knockout.age	sua idade {end}
+generic.knockout.age	qual é a sua idade ou data de nascimento {end}
+generic.knockout.age	qual é a sua idade e data de nascimento {end}
+generic.knockout.age	qual a sua idade ou data de nascimento {end}
+generic.knockout.age	qual a sua idade e data de nascimento {end}
+generic.knockout.age	qual sua idade ou data de nascimento {end}
+generic.knockout.age	qual sua idade e data de nascimento {end}
+generic.knockout.age	sua idade ou data de nascimento {end}
+generic.knockout.age	sua idade e data de nascimento {end}
 generic.knockout.age	sua data de nascimento
 generic.knockout.age	seu ano de nascimento
 generic.knockout.age	em que ano você nasceu
@@ -223,6 +269,27 @@ generic.knockout.race	qual é a sua raça {end}
 generic.knockout.race	qual a sua raça {end}
 generic.knockout.race	qual sua raça {end}
 generic.knockout.race	sua raça {end}
+generic.knockout.race	qual é a sua raça cor {end}
+generic.knockout.race	qual é a sua raça e cor {end}
+generic.knockout.race	qual é a sua raça etnia {end}
+generic.knockout.race	qual é a sua raça e etnia {end}
+generic.knockout.race	qual é a sua raça ou etnia {end}
+generic.knockout.race	qual a sua raça cor {end}
+generic.knockout.race	qual a sua raça e cor {end}
+generic.knockout.race	qual a sua raça etnia {end}
+generic.knockout.race	qual a sua raça e etnia {end}
+generic.knockout.race	qual a sua raça ou etnia {end}
+generic.knockout.race	qual sua raça cor {end}
+generic.knockout.race	qual sua raça e cor {end}
+generic.knockout.race	qual sua raça etnia {end}
+generic.knockout.race	qual sua raça e etnia {end}
+generic.knockout.race	qual sua raça ou etnia {end}
+generic.knockout.race	sua raça cor {end}
+generic.knockout.race	sua raça e cor {end}
+generic.knockout.race	sua raça ou cor {end}
+generic.knockout.race	sua raça etnia {end}
+generic.knockout.race	sua raça e etnia {end}
+generic.knockout.race	sua raça ou etnia {end}
 generic.knockout.race	qual é a sua raça ou cor {end}
 generic.knockout.race	qual a sua raça ou cor {end}
 generic.knockout.race	qual sua raça ou cor {end}
@@ -230,6 +297,14 @@ generic.knockout.race	qual é a sua cor ou raça {end}
 generic.knockout.race	qual a sua cor ou raça {end}
 generic.knockout.race	qual sua cor ou raça {end}
 generic.knockout.race	sua cor ou raça {end}
+generic.knockout.race	qual é a sua cor raça {end}
+generic.knockout.race	qual é a sua cor e raça {end}
+generic.knockout.race	qual a sua cor raça {end}
+generic.knockout.race	qual a sua cor e raça {end}
+generic.knockout.race	qual sua cor raça {end}
+generic.knockout.race	qual sua cor e raça {end}
+generic.knockout.race	sua cor raça {end}
+generic.knockout.race	sua cor e raça {end}
 generic.knockout.race	qual é a cor da sua pele
 generic.knockout.race	qual a cor da sua pele
 generic.knockout.race	qual é a sua cor de pele
@@ -293,6 +368,10 @@ generic.knockout.disability	você é deficiente
 generic.knockout.disability	é deficiente
 generic.knockout.disability	tem algum problema de saúde {end}
 generic.knockout.disability	possui algum problema de saúde {end}
+generic.knockout.disability	tem algum problema de saúde ou doença {end}
+generic.knockout.disability	tem algum problema de saúde que impeça
+generic.knockout.disability	possui algum problema de saúde ou doença {end}
+generic.knockout.disability	possui algum problema de saúde que impeça
 generic.knockout.disability	tem alguma doença
 generic.knockout.disability	possui alguma doença
 generic.knockout.disability	tem alguma condição de saúde

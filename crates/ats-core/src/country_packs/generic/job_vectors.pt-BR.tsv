@@ -173,3 +173,88 @@ none	Qual sua cor ou raça do cachorro de estimação?	knockout_question
 none	Como você descreve sua cor ou raça do cachorro de estimação?	knockout_question
 none	Você sabe orientar um passageiro que tem algum problema de saúde durante o voo?	knockout_question
 none	Você sabe orientar um passageiro que possui algum problema de saúde durante o voo?	knockout_question
+# Protected continuations of anchored phrases (ADR 0005 section 7): each added phrase, ending at the anchor or at its own wording; the last two vectors cover anchored race phrases that had none.
+generic.knockout.children	Você tem filhos(as)?	knockout_question
+generic.knockout.children	Você tem filhos menores?	knockout_question
+generic.knockout.children	Você tem filhos menores de idade?	knockout_question
+generic.knockout.children	Você tem filhos(as) menores de idade?	knockout_question
+generic.knockout.children	Tem filhos(as)?	knockout_question
+generic.knockout.children	Tem filhos menores?	knockout_question
+generic.knockout.children	Tem filhos menores de idade?	knockout_question
+generic.knockout.children	Tem filhos(as) menores de idade?	knockout_question
+generic.knockout.children	Você possui filhos(as)?	knockout_question
+generic.knockout.children	Você possui filhos menores?	knockout_question
+generic.knockout.children	Você possui filhos menores de idade?	knockout_question
+generic.knockout.children	Você possui filhos(as) menores de idade?	knockout_question
+generic.knockout.children	Possui filhos(as)?	knockout_question
+generic.knockout.children	Possui filhos menores?	knockout_question
+generic.knockout.children	Possui filhos menores de idade?	knockout_question
+generic.knockout.children	Possui filhos(as) menores de idade?	knockout_question
+generic.knockout.marital_status	Você é casado(a)?	knockout_question
+generic.knockout.marital_status	Você é casada(a)?	knockout_question
+generic.knockout.marital_status	Você é casado ou solteiro?	knockout_question
+generic.knockout.marital_status	Você é casada ou solteira?	knockout_question
+generic.knockout.marital_status	Você é casado(a) ou solteiro(a)?	knockout_question
+generic.knockout.marital_status	Você é casado solteiro?	knockout_question
+generic.knockout.marital_status	Você é casada solteira?	knockout_question
+generic.knockout.marital_status	Você é casado(a) solteiro(a)?	knockout_question
+generic.knockout.marital_status	Você é casado solteiro divorciado ou viúvo?	knockout_question
+generic.knockout.marital_status	Você é casada solteira divorciada ou viúva?	knockout_question
+generic.knockout.marital_status	Você é casado(a) solteiro(a) divorciado(a) ou viúvo(a)?	knockout_question
+generic.knockout.marital_status	É casado(a)?	knockout_question
+generic.knockout.marital_status	É casada(a)?	knockout_question
+generic.knockout.marital_status	É casado ou solteiro?	knockout_question
+generic.knockout.marital_status	É casada ou solteira?	knockout_question
+generic.knockout.marital_status	É casado(a) ou solteiro(a)?	knockout_question
+generic.knockout.marital_status	É casado solteiro?	knockout_question
+generic.knockout.marital_status	É casada solteira?	knockout_question
+generic.knockout.marital_status	É casado(a) solteiro(a)?	knockout_question
+generic.knockout.marital_status	É casado solteiro divorciado ou viúvo?	knockout_question
+generic.knockout.marital_status	É casada solteira divorciada ou viúva?	knockout_question
+generic.knockout.marital_status	É casado(a) solteiro(a) divorciado(a) ou viúvo(a)?	knockout_question
+generic.knockout.age	Qual é a sua idade ou data de nascimento?	knockout_question
+generic.knockout.age	Qual é a sua idade e data de nascimento?	knockout_question
+generic.knockout.age	Qual a sua idade ou data de nascimento?	knockout_question
+generic.knockout.age	Qual a sua idade e data de nascimento?	knockout_question
+generic.knockout.age	Qual sua idade ou data de nascimento?	knockout_question
+generic.knockout.age	Qual sua idade e data de nascimento?	knockout_question
+generic.knockout.age	Sua idade ou data de nascimento?	knockout_question
+generic.knockout.age	Sua idade e data de nascimento?	knockout_question
+generic.knockout.race	Qual é a sua raça cor?	knockout_question
+generic.knockout.race	Qual é a sua raça e cor?	knockout_question
+generic.knockout.race	Qual é a sua raça etnia?	knockout_question
+generic.knockout.race	Qual é a sua raça e etnia?	knockout_question
+generic.knockout.race	Qual é a sua raça ou etnia?	knockout_question
+generic.knockout.race	Qual a sua raça cor?	knockout_question
+generic.knockout.race	Qual a sua raça e cor?	knockout_question
+generic.knockout.race	Qual a sua raça etnia?	knockout_question
+generic.knockout.race	Qual a sua raça e etnia?	knockout_question
+generic.knockout.race	Qual a sua raça ou etnia?	knockout_question
+generic.knockout.race	Qual sua raça cor?	knockout_question
+generic.knockout.race	Qual sua raça e cor?	knockout_question
+generic.knockout.race	Qual sua raça etnia?	knockout_question
+generic.knockout.race	Qual sua raça e etnia?	knockout_question
+generic.knockout.race	Qual sua raça ou etnia?	knockout_question
+generic.knockout.race	Sua raça cor?	knockout_question
+generic.knockout.race	Sua raça e cor?	knockout_question
+generic.knockout.race	Sua raça ou cor?	knockout_question
+generic.knockout.race	Sua raça etnia?	knockout_question
+generic.knockout.race	Sua raça e etnia?	knockout_question
+generic.knockout.race	Sua raça ou etnia?	knockout_question
+generic.knockout.race	Qual é a sua cor raça?	knockout_question
+generic.knockout.race	Qual é a sua cor e raça?	knockout_question
+generic.knockout.race	Qual a sua cor raça?	knockout_question
+generic.knockout.race	Qual a sua cor e raça?	knockout_question
+generic.knockout.race	Qual sua cor raça?	knockout_question
+generic.knockout.race	Qual sua cor e raça?	knockout_question
+generic.knockout.race	Sua cor raça?	knockout_question
+generic.knockout.race	Sua cor e raça?	knockout_question
+generic.knockout.disability	Tem algum problema de saúde ou doença?	knockout_question
+generic.knockout.disability	Tem algum problema de saúde que impeça você de trabalhar?	knockout_question
+generic.knockout.disability	Possui algum problema de saúde ou doença?	knockout_question
+generic.knockout.disability	Possui algum problema de saúde que impeça você de trabalhar?	knockout_question
+generic.knockout.race	Sua cor ou raça?	knockout_question
+generic.knockout.race	Sua raça?	knockout_question
+none	Qual é a sua raça/cor do cachorro de estimação?	knockout_question
+none	Você tem filhos menores de idade atendidos na clínica escola?	knockout_question
+none	Você é casado ou solteiro há anos com o papel na novela?	knockout_question

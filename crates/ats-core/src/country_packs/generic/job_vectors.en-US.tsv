@@ -141,7 +141,7 @@ none	What is your age limit for this role?	knockout_question
 none	What's your age limit for this role?	knockout_question
 none	Do you know your age limit requirement for the license?	knockout_question
 none	Are you a Catholic University graduate?	knockout_question
-none	Are you Catholic school teaching experience required for this role?	knockout_question
+none	Are you a Catholic school graduate?	knockout_question
 none	Are you a Christian Dior brand boutique manager?	knockout_question
 none	What is your race car driving experience?	knockout_question
 none	What's your race car driving experience?	knockout_question
@@ -150,3 +150,51 @@ none	What's your race or ethnicity studies research experience?	knockout_questio
 none	Do you have a disability insurance claims background?	knockout_question
 none	Do you have any disability insurance claims background?	knockout_question
 none	Do you have any disabilities advocacy group leadership experience?	knockout_question
+# Protected continuations of anchored phrases (ADR 0005 section 7): each added phrase, ending at the anchor or at its own wording.
+generic.knockout.children	Do you have children under 18?	knockout_question
+generic.knockout.children	Do you have children under the age of 18?	knockout_question
+generic.knockout.children	Do you have children under 18 years old?	knockout_question
+generic.knockout.children	Do you have any children under 18?	knockout_question
+generic.knockout.children	Do you have any children under the age of 18?	knockout_question
+generic.knockout.children	Do you have any children under 18 years old?	knockout_question
+generic.knockout.children	Do you have kids under 18?	knockout_question
+generic.knockout.children	Do you have kids under the age of 18?	knockout_question
+generic.knockout.children	Do you have kids under 18 years old?	knockout_question
+generic.knockout.children	Do you have any kids under 18?	knockout_question
+generic.knockout.children	Do you have any kids under the age of 18?	knockout_question
+generic.knockout.children	Do you have any kids under 18 years old?	knockout_question
+generic.knockout.children	Are you a parent or guardian?	knockout_question
+generic.knockout.children	Are you a parent or legal guardian?	knockout_question
+generic.knockout.sex	Are you a woman or a man?	knockout_question
+generic.knockout.sex	Are you a woman or man?	knockout_question
+generic.knockout.sex	Are you a female or male?	knockout_question
+generic.knockout.sex	Are you a female or a male?	knockout_question
+generic.knockout.age	What is your age or date of birth?	knockout_question
+generic.knockout.age	What is your age and date of birth?	knockout_question
+generic.knockout.age	What's your age or date of birth?	knockout_question
+generic.knockout.age	What's your age and date of birth?	knockout_question
+generic.knockout.age	Your age or date of birth?	knockout_question
+generic.knockout.age	Your age and date of birth?	knockout_question
+generic.knockout.religion	Are you a christian or catholic?	knockout_question
+generic.knockout.religion	Are you christian or catholic?	knockout_question
+generic.knockout.religion	Are you a christian or a catholic?	knockout_question
+generic.knockout.religion	Are you catholic or christian?	knockout_question
+generic.knockout.religion	Are you a catholic or christian?	knockout_question
+generic.knockout.religion	Are you a catholic or a christian?	knockout_question
+generic.knockout.race	What is your race ethnicity?	knockout_question
+generic.knockout.race	What is your race and ethnicity?	knockout_question
+generic.knockout.race	What's your race ethnicity?	knockout_question
+generic.knockout.race	What's your race and ethnicity?	knockout_question
+generic.knockout.disability	Do you have a disability or medical condition?	knockout_question
+generic.knockout.disability	Do you have any disability or medical condition?	knockout_question
+generic.knockout.disability	Do you have any disabilities or medical conditions?	knockout_question
+generic.knockout.disability	Do you have a disability or health condition?	knockout_question
+generic.knockout.disability	Do you have any disability or health condition?	knockout_question
+generic.knockout.disability	Do you have any disabilities or health conditions?	knockout_question
+generic.knockout.disability	Do you have a disability that would prevent you from performing this job?	knockout_question
+generic.knockout.disability	Do you have any disability that would prevent you from performing this job?	knockout_question
+generic.knockout.disability	Do you have any disabilities that would prevent you from performing this job?	knockout_question
+none	What is your race ethnicity studies research experience?	knockout_question
+none	What's your race and ethnicity studies research experience?	knockout_question
+none	Do you have any children under 18 enrolled in your program?	knockout_question
+none	Are you a woman or a man who leads this business?	knockout_question
