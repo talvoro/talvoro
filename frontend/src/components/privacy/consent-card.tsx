@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/button";
 import {
   type ConsentDecisionAction,
   type ConsentPurpose,
-  type ConsentReceipt,
   decideConsent,
   endPortalSession,
   isErasureScheduled,
@@ -19,7 +18,6 @@ import {
   type PortalConsentState,
   type PortalMe,
   type PortalNotice,
-  portalReceiptQueryKey,
 } from "@/lib/portal";
 
 import { ConsentStatusBadge } from "./consent-status-badge";
@@ -52,10 +50,8 @@ export function ConsentCard({
   const mutation = useMutation({
     mutationFn: (action: ConsentDecisionAction) => decideConsent(purpose, action, notice),
     onSuccess: (result) => {
+      // The receipt page reads the receipt for the current session itself, so it is not cached here.
       const receipt = result.receipt ?? null;
-      if (receipt) {
-        queryClient.setQueryData<ConsentReceipt>(portalReceiptQueryKey(receipt.consent_id), receipt);
-      }
       queryClient.setQueryData<PortalMe>(PORTAL_ME_QUERY_KEY, (me) =>
         me
           ? {
