@@ -26,9 +26,9 @@ const USER_CONTENT = { "data-user-content": "", translate: "no" } as const;
 
 const CODE_CLASSES = "font-mono text-xs tabular-nums";
 
-function useFormatDateTime(): (iso: string) => string {
+function useFormatDate(): (iso: string) => string {
   const { i18n } = useTranslation();
-  const format = new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" });
+  const format = new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium" });
   return (iso) => format.format(new Date(iso));
 }
 
@@ -85,7 +85,7 @@ function KeysTable({ keys, onRevoke }: { keys: ApiKey[]; onRevoke: (apiKey: ApiK
   const { t } = useTranslation();
 
   return (
-    <div className="bg-card overflow-hidden rounded-md border">
+    <div className="bg-card overflow-x-auto rounded-md border">
       <Table data-testid="api-keys-table">
         <TableHeader>
           <TableRow>
@@ -114,7 +114,7 @@ function KeysTable({ keys, onRevoke }: { keys: ApiKey[]; onRevoke: (apiKey: ApiK
 function KeyRow({ apiKey, onRevoke }: { apiKey: ApiKey; onRevoke: (apiKey: ApiKey) => void }) {
   const { t, i18n } = useTranslation();
   const me = useMe();
-  const formatDateTime = useFormatDateTime();
+  const formatDate = useFormatDate();
   const status = apiKeyStatus(apiKey, new Date());
   const roleKey = `settings.roles.roleNames.${apiKey.grant.role}`;
   const unitName =
@@ -150,13 +150,13 @@ function KeyRow({ apiKey, onRevoke }: { apiKey: ApiKey; onRevoke: (apiKey: ApiKe
       </TableCell>
       <TableCell>
         <span className={CODE_CLASSES} data-testid="api-key-row-created" {...USER_CONTENT}>
-          {formatDateTime(apiKey.created_at)}
+          {formatDate(apiKey.created_at)}
         </span>
       </TableCell>
       <TableCell data-testid="api-key-row-last-used">
         {apiKey.last_used_at != null ? (
           <span className={CODE_CLASSES} {...USER_CONTENT}>
-            {formatDateTime(apiKey.last_used_at)}
+            {formatDate(apiKey.last_used_at)}
           </span>
         ) : (
           <span className="text-muted-foreground">{t("settings.apiKeys.neverUsed")}</span>
@@ -165,7 +165,7 @@ function KeyRow({ apiKey, onRevoke }: { apiKey: ApiKey; onRevoke: (apiKey: ApiKe
       <TableCell data-testid="api-key-row-expires">
         {apiKey.expires_at != null ? (
           <span className={CODE_CLASSES} {...USER_CONTENT}>
-            {formatDateTime(apiKey.expires_at)}
+            {formatDate(apiKey.expires_at)}
           </span>
         ) : (
           <span className="text-muted-foreground">{t("settings.apiKeys.noExpiry")}</span>
