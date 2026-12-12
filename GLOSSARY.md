@@ -143,6 +143,7 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Daily code ceiling**: the most billable code messages an organization sends in a UTC day (default 200), split into a recovery reserve, a quarter for career site confirmations, a quarter for candidate messages (notices), and the public allowance; once the public allowance is spent, public code requests send nothing more until the next day, and only staff can see that.
 - **Recovery code**: a one-time code that a `privacy.manage` user sends to a candidate's phone with the person's identity check recorded in the same step, from a reserve that public requests cannot spend. Its message links to the portal's recovery page with a handle; it opens a phone session for that one candidate, also when the public allowance is spent, and a newer one replaces it once the newer one may have been delivered.
 - **Portal session**: a candidate's sign-in to the privacy portal, separate from staff sessions.
+- **Portal session reference**: an opaque, non-secret value that identifies the portal session that supplied a page's candidate overview.
 - **Privacy request**: an export, erasure, human review, or dispute request, with a due date from the effective profile.
 - **Human review request**: a candidate's request that a person review an AI evaluation about them.
 - **Dispute**: a candidate's statement that data held about them is wrong.
@@ -330,6 +331,9 @@ The shared vocabulary for code, specs, ADRs, and UI copy. Terms are listed alpha
 - **Offer snapshot**: the rendered offer letter and every displayed term of an offer (pay and its period, bonus, variable pay, start date, contract type, additional terms), frozen at submission; its canonical digest is what approvers approve and the candidate signs.
 - **Pay finding**: a non-blocking note on an offer's pay against the job's salary range, shown to approvers.
 - **Offer link**: the private link that lets a candidate read and answer one offer; derived from a key, never stored.
+- **Phone-bound offer**: an offer dispatched to the enrolled, solely held phone of a candidate without an email: a staff user hands over the entry credential and the candidate proves the number with a fresh code before any read or answer.
+- **Entry credential**: the offer link a staff user hands to the candidate of a phone-bound offer; alone it opens the code prompt and no offer content.
+- **Offer proof grant**: the derived, never stored credential a redeemed offer code mints for one offer version and contact binding; the entry credential reads and answers only with it.
 - **Contact binding**: what an offer or onboarding link and the records made through it are bound to: the digest of the candidate's email, or, for a candidate without an email, a keyed digest of their other identity keys; a change of it ends the links.
 - **Active provenance set**: the provenances a checklist's current link holder sees (the contact binding for an emailed link, the share grant and the grants it carries for a shared one); only records in it count for applicability, staff review, and completion.
 - **Scheduled deletion intent**: an `object_deletions` row with a due time and a reason, with or without an erasure request, which the deletion worker consumes once due.
