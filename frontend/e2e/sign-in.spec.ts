@@ -8,8 +8,9 @@
  * `support/target.ts`). It signs in only with the right password, and no assertion of it may print
  * the password: a failing one would put it in the run's output.
  */
-import type { Locator, Page, Response } from "@playwright/test";
+import type { Frame, Locator, Page, Request, Response } from "@playwright/test";
 
+import type { Me } from "../src/lib/session";
 import { type AppDriver, expect, test } from "./support/app-test";
 import { candidatesListRequests } from "./support/candidates";
 import { jobsListRequests } from "./support/jobs-list";
@@ -316,39 +317,140 @@ test.describe("Sign-in and sign-out", () => {
     await app.expectGlobalCriteria("nav.overview");
   });
 
-  test("an expired session sends the user to sign-in once, with the page as redirect", async ({
-    app,
-    page,
-    monitor,
-  }) => {
-    await app.open("/jobs");
-    await expect(page.getByTestId("page-jobs")).toBeVisible();
+  for (const firstResponse of ["session", "candidates"] as const) {
+    const title =
+      firstResponse === "session"
+        ? "an expired session sends the user to sign-in once from its session check 401, with a Candidates request, if one starts, held until sign-in"
+        : `an expired session sends the user to sign-in once when the ${firstResponse} response arrives first`;
+    test(title, async ({ app, page, monitor }, testInfo) => {
+      const sessionUrl = monitor.sessionUrl();
+      const isSessionCheck = (request: Request) => request.url() === sessionUrl && request.method() === "GET";
+      const [initialSession] = await Promise.all([
+        page.waitForResponse((response) => isSessionCheck(response.request())),
+        app.open("/jobs"),
+      ]);
+      await expect(page.getByTestId("page-jobs")).toBeVisible();
+      const me = (await initialSession.json()) as Me;
+      // This fresh browser uses the first available unit.
+      const unitId = me.business_units.find((unit) => !unit.archived)?.id;
+      expect(unitId, "the signed-in account has an active business unit").toBeDefined();
+      const listUrl = new URL(`v1/business-units/${unitId}/candidates?limit=100`, monitor.apiBase).href;
+      await monitor.idle();
 
-    // The session ends in the API (an expiry, or a sign-out on another tab).
-    await endSessionThroughApi(page, monitor.appOrigin);
-    app.signedOut();
+      // The session ends in the API (an expiry, or a sign-out on another tab).
+      await endSessionThroughApi(page, monitor.appOrigin);
+      app.signedOut();
+      monitor.expectErrorResponse({ url: listUrl, status: 401 });
 
-    // AC 6: the next call that gets `401` sends the user to sign-in with the page they opened.
-    const sessionChecks = () => monitor.apiRequests().filter((url) => url === monitor.sessionUrl()).length;
-    const checksBefore = sessionChecks();
-    await page.getByTestId("nav-candidates").click();
-    await expect.poll(() => signInLocation(page)).toEqual({ pathname: "/auth/sign-in", redirect: "/candidates" });
-    await expectSignInPage(app);
+      const sessionChecks = () => monitor.apiRequests().filter((url) => url === sessionUrl).length;
+      const checksBefore = sessionChecks();
+      const listResponses: Response[] = [];
+      const redirects: string[] = [];
+      const recordListResponse = (response: Response) => {
+        if (/\/v1\/business-units\/[^/]+\/candidates\/?$/.test(new URL(response.url()).pathname)) {
+          listResponses.push(response);
+        }
+      };
+      const recordRedirect = (frame: Frame) => {
+        if (frame === page.mainFrame() && new URL(frame.url()).pathname === "/auth/sign-in") {
+          redirects.push(frame.url());
+        }
+      };
+      page.on("response", recordListResponse);
+      page.on("framenavigated", recordRedirect);
 
-    // Once, without a loop: one session check got the `401`; the sign-in page asks nothing more.
-    await monitor.idle();
-    expect(sessionChecks() - checksBefore).toBe(1);
-    expect(signInLocation(page)).toEqual({ pathname: "/auth/sign-in", redirect: "/candidates" });
+      // Hold the delayed response back from the browser until sign-in. In the candidates-first
+      // case the pending session check is held and the redirect can cancel it. In the
+      // session-first case the session check's 401 drives the single redirect, and a
+      // Candidates request, if one starts, stays held until sign-in.
+      const delayedUrl = firstResponse === "session" ? listUrl : sessionUrl;
+      let releaseResponse!: () => void;
+      const redirected = new Promise<void>((resolve) => {
+        releaseResponse = resolve;
+      });
+      await page.route(delayedUrl, async (route) => {
+        const response = await route.fetch();
+        try {
+          await redirected;
+          // Chromium can cancel the intercepted request while the response is held.
+          if (!route.request().failure()) {
+            await route.fulfill({ response });
+          }
+        } finally {
+          await response.dispose();
+        }
+      });
+      let sessionRequest: Request;
+      try {
+        [sessionRequest] = await Promise.all([
+          page.waitForRequest(isSessionCheck),
+          page.getByTestId("nav-candidates").click(),
+        ]);
+        await page.waitForURL(
+          (url) => url.pathname === "/auth/sign-in" && url.searchParams.get("redirect") === "/candidates",
+        );
+        await expectSignInPage(app);
+        if (firstResponse === "session") {
+          expect((await sessionRequest.response())?.status()).toBe(401);
+          expect(listResponses).toHaveLength(0);
+        } else {
+          expect(listResponses).toHaveLength(1);
+        }
+      } finally {
+        releaseResponse();
+        await page.unroute(delayedUrl);
+      }
 
-    // Signing in again returns to that page.
-    expect((await submitSignIn(app, { password: app.account.password })).status()).toBe(200);
-    app.signedIn();
-    await expect(page).toHaveURL("/candidates");
-    await expect(page.getByTestId("page-candidates")).toBeVisible();
-    await app.expectGlobalCriteria("nav.candidates", {
-      apiRequests: [monitor.signInUrl(), ...jobsListRequests(monitor), ...candidatesListRequests(monitor)],
+      // Count browser requests before signing in again. A pending session check can be
+      // canceled by the redirect, so check its terminal event instead of requiring headers.
+      await monitor.idle();
+      expect(sessionChecks() - checksBefore).toBe(1);
+      const sessionFailure = sessionRequest.failure();
+      const sessionResponse = await sessionRequest.response();
+      if (sessionResponse) {
+        expect(sessionResponse.status()).toBe(401);
+      }
+      if (sessionFailure || !sessionResponse) {
+        expect(sessionFailure?.errorText).toBe("net::ERR_ABORTED");
+      }
+      testInfo.annotations.push({
+        type: "Expired session check",
+        description: sessionFailure?.errorText ?? "HTTP 401",
+      });
+      page.off("response", recordListResponse);
+      expect(listResponses.length).toBeLessThanOrEqual(1);
+      for (const response of listResponses) {
+        expect(response.request().method()).toBe("GET");
+        expect(response.url()).toBe(listUrl);
+        expect(response.status()).toBe(401);
+        expect(await response.headerValue("content-type")).toBe("application/problem+json");
+        expect(await response.json()).toMatchObject({ type: "urn:talvoro:problem:unauthenticated" });
+      }
+      const signInUrl = new URL("/auth/sign-in", monitor.appOrigin);
+      signInUrl.searchParams.set("redirect", "/candidates");
+      expect(redirects).toEqual([signInUrl.href]);
+      expect(signInLocation(page)).toEqual({ pathname: "/auth/sign-in", redirect: "/candidates" });
+      await screenshot(page, `expired-${firstResponse}-first-${testInfo.project.name}.png`, (name) =>
+        testInfo.outputPath(name),
+      );
+
+      // Signing in again returns to that page and the same list request succeeds.
+      const candidateList = page.waitForResponse(
+        (response) => response.url() === listUrl && response.request().method() === "GET",
+      );
+      expect((await submitSignIn(app, { password: app.account.password })).status()).toBe(200);
+      app.signedIn();
+      await expect(page).toHaveURL("/candidates");
+      await expect(page.getByTestId("page-candidates")).toBeVisible();
+      expect((await candidateList).status()).toBe(200);
+      await app.expectGlobalCriteria("nav.candidates", {
+        apiRequests: [monitor.signInUrl(), ...jobsListRequests(monitor), ...candidatesListRequests(monitor)],
+      });
+      const listErrors = monitor.errorResponses.filter(({ url, status }) => url === listUrl && status === 401);
+      expect(listErrors).toHaveLength(listResponses.length);
+      expect(redirects).toEqual([signInUrl.href]);
     });
-  });
+  }
 
   test("when the API cannot answer the session check, an app page shows a retry, never its content", async ({
     app,
